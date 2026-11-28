@@ -18,6 +18,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@vxture/service-iam": "workspace:*",
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.1.28",
     "@nestjs/platform-express": "^11.0.0",

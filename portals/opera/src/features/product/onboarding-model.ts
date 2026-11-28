@@ -23,6 +23,7 @@ export type AuthMethod = "client_secret_basic" | "none";
 
 /** `GET /api/oidc-clients?productId=` 的一行（opera-bff `OidcClientRecord` 的子集）。 */
 export interface ClientRecord {
+  realm?: "customer" | "workforce";
   clientId: string;
   releaseChannel: ReleaseChannel;
   state: ClientState;
@@ -48,6 +49,7 @@ export interface WebhookRecord {
 }
 
 export interface ClientDraft {
+  realm?: "customer" | "workforce";
   /** React key。已存在的客户端是 client_id；新添加的是 `new:<渠道>`——client_id 还能改。 */
   key: string;
   isNew: boolean;
@@ -79,6 +81,7 @@ export const DEFAULT_SCOPES = "openid profile email phone";
 export function draftFromClient(c: ClientRecord): ClientDraft {
   return {
     key: c.clientId,
+    realm: c.realm ?? "customer",
     isNew: false,
     clientId: c.clientId,
     releaseChannel: c.releaseChannel,
@@ -107,10 +110,13 @@ export function newClientDraft(
   channel: ReleaseChannel,
   productCode: string,
   productName: string,
+  realm: "customer" | "workforce" = "customer",
 ): ClientDraft {
-  const code = productCode.trim();
+  const code =
+    productCode.trim() + (realm === "workforce" ? "-operations" : "");
   return {
-    key: `new:${channel}`,
+    key: `new:${realm}:${channel}`,
+    realm,
     isNew: true,
     clientId: code ? (channel === "stable" ? code : `${code}-${channel}`) : "",
     releaseChannel: channel,
@@ -150,6 +156,7 @@ export function splitScopes(text: string): string[] {
 export function clientInputFrom(d: ClientDraft) {
   return {
     clientId: d.clientId.trim(),
+    realm: d.realm ?? "customer",
     releaseChannel: d.releaseChannel,
     displayName: d.displayName.trim() || null,
     logoUrl: d.logoUrl.trim() || null,

@@ -91,7 +91,7 @@ CREATE TABLE support.audit_logs (
     id            uuid          NOT NULL DEFAULT gen_random_uuid(),
     actor_type    varchar(32)   NOT NULL,
     actor_id      uuid          NOT NULL,                             -- 裸值，按 actor_type 跨 realm（边界#2/#3）
-    actor_console varchar(32),                                        -- 'opera'|'admin'|NULL(非控制台发起)；见下
+    actor_console varchar(64),                                        -- 'opera'|'admin'|NULL(非控制台发起)；见下
 
     tenant_id     uuid,                                               -- 可空(平台级)；裸值，不建 FK（边界#3）
     action        varchar(128)  NOT NULL,                            -- 'tenant.member.invite'

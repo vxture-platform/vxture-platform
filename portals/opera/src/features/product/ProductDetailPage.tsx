@@ -101,6 +101,7 @@ import { HealthDrawer } from "./HealthDrawer";
 import { LaunchDrawer, type ChecklistEntry } from "./LaunchDrawer";
 import { LoginClientsSection, clientFieldId } from "./LoginClientsSection";
 import { ProductMetricsSection } from "./ProductMetricsSection";
+import { ProductOperationsSection } from "./ProductOperationsSection";
 import { SecretsDrawer } from "./SecretsDrawer";
 import {
   clientInputFrom,
@@ -1690,6 +1691,14 @@ export function ProductDetailPage({
           </div>
 
           {/* ── 计量指标 ─────────────────────────────────────────────────── */}
+          <div id="section-operations">
+            {product && (product.layer === "L2" || product.layer === "L3") ? (
+              <ProductOperationsSection
+                productId={product.id}
+                canManage={canManage}
+              />
+            ) : null}
+          </div>
           <div id="section-metrics">
             <Section icon="gauge" title="计量指标" level={2}>
               <SectionBody>

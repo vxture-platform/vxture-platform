@@ -151,12 +151,12 @@ test("image set: portals/admin → 仅 admin", () => {
 });
 
 test("image set: services/identity/iam → 依赖它的 BFF", () => {
-  // Derived from real package.json deps: only auth-bff + console-bff import
-  // @vxture/service-iam (website-bff does not), so a service-iam change must
-  // rebuild exactly those two.
+  // Derived from real package.json dependencies. Opera now consumes IAM for
+  // product operations authorization; all three consumers must rebuild.
   assert.deepEqual(builtImages(["services/identity/iam/src/x.ts"]), [
     "platform_bff-auth",
     "platform_bff-console",
+    "platform_bff-opera",
   ]);
 });
 

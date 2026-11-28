@@ -142,20 +142,34 @@ export function planClients(
     if (!before) {
       validateClientInput(input, { creating: true, fieldPrefix: prefix });
       const channel = input.releaseChannel ?? "stable";
-      const holder = existing.find((c) => c.releaseChannel === channel);
-      if (holder || seenChannels.has(channel)) {
+      const channelKey = `${input.realm ?? "customer"}:${channel}`;
+      const holder = existing.find(
+        (c) =>
+          c.releaseChannel === channel &&
+          (c.realm ?? "customer") === (input.realm ?? "customer"),
+      );
+      if (holder || seenChannels.has(channelKey)) {
         throw invalidRequest(
           "VALIDATION_CONFLICT",
           `渠道 ${channel} 已经有客户端${holder ? `「${holder.clientId}」` : ""}——一个产品每个渠道只有一个客户端`,
           `${prefix}.releaseChannel`,
         );
       }
-      seenChannels.add(channel);
+      seenChannels.add(channelKey);
       plan.creates.push({ index, input });
       plan.touchesSecurity = true;
       return;
     }
-    seenChannels.add(before.releaseChannel);
+    seenChannels.add(`${before.realm ?? "customer"}:${before.releaseChannel}`);
+    if (
+      input.realm !== undefined &&
+      input.realm !== (before.realm ?? "customer")
+    )
+      throw invalidRequest(
+        "VALIDATION_IMMUTABLE",
+        "Realm is immutable",
+        `${prefix}.realm`,
+      );
 
     if (
       input.releaseChannel !== undefined &&
@@ -184,6 +198,7 @@ export function planClients(
     validateClientInput(
       {
         ...input,
+        realm: before.realm ?? "customer",
         tokenEndpointAuthMethod:
           before.tokenEndpointAuthMethod === "none"
             ? "none"

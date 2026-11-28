@@ -703,3 +703,9 @@ REVOKE UPDATE ON billing.wallet_card_allocations FROM platform_svc;
 GRANT UPDATE (status, principal_lot_id, updated_at) ON billing.wallet_card_allocations TO platform_svc;
 GRANT UPDATE (status, principal_lot_id, updated_at) ON billing.wallet_card_allocations TO svc_admin_bff, svc_console_bff, svc_platform_api;
 GRANT SELECT ON billing.wallet_card_allocations TO svc_auth_bff, reporting_ro;
+
+-- Restrict operations records after the legacy schema-wide role grants.
+REVOKE ALL ON admin.product_operations,admin.product_operations_members,admin.product_operations_events,admin.product_operations_commands FROM svc_console_bff,svc_admin_bff;
+REVOKE UPDATE,DELETE,TRUNCATE ON admin.product_operations_events,admin.product_operations_commands FROM platform_svc,svc_auth_bff;
+GRANT SELECT,INSERT,UPDATE ON admin.product_operations,admin.product_operations_members TO platform_svc,svc_auth_bff;
+GRANT SELECT,INSERT ON admin.product_operations_events,admin.product_operations_commands TO platform_svc,svc_auth_bff;

@@ -1,4 +1,18 @@
 export { IamModule } from "./module/iam.module";
+export {
+  ProductOperationsService,
+  OperationsError,
+  operationsEmployeeId,
+  parseOperationsCommand,
+} from "./operations/product-operations.service";
+export type {
+  OperationsActor,
+  OperationsCommand,
+  OperationsMember,
+  OperationsPreconditions,
+  OperationsRole,
+  OperationsView,
+} from "./operations/product-operations.types";
 export { PgOAuthProviderRepository } from "./repository";
 export type { OAuthProviderConfig } from "./repository";
 export {

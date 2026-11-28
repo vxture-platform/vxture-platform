@@ -1,0 +1,316 @@
+/**
+ * Real HTTP, RS256 and PostgreSQL admission contract.
+ * @package @vxture/bff-auth
+ * @layer Application
+ * @category test
+ * @author AI-Generated
+ * @date 2026-11-29
+ */
+import "reflect-metadata";
+import {
+  Module,
+  UnauthorizedException,
+  type INestApplication,
+} from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import { JwtService } from "@nestjs/jwt";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+// ⚠️ 跨层引用: Exercise the actual IAM repositories and domain service.
+import {
+  PgOidcClientRepository,
+  PgOperatorRepository,
+  ProductOperationsService,
+} from "@vxture/service-iam";
+import { OidcKeyService } from "../oidc/oidc-key.service";
+import { OidcService } from "../oidc/oidc.service";
+import { ProductOperationsRouter } from "./product-operations.router";
+
+// ============================================================================
+// The central session-store boundary is a double. All other checks are real.
+// ============================================================================
+const url = process.env.PRODUCT_OPERATIONS_TEST_URL;
+describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
+  let app: INestApplication, pool: Pool, base: string, keys: OidcKeyService;
+  const product = randomUUID(),
+    otherProduct = randomUUID(),
+    employee = randomUUID(),
+    governor = randomUUID();
+  const client = `ops-${product.slice(0, 8)}`,
+    other = `ops-${otherProduct.slice(0, 8)}`;
+  const customer = `customer-${product.slice(0, 8)}`,
+    platform = `platform-${product.slice(0, 8)}`;
+  let invalidSession = false,
+    blacklisted = false,
+    unavailable = false;
+  const sign = (
+    claims: Record<string, unknown> = {},
+    aud = client,
+    sub = `opr_${employee}`,
+    ttl = 300,
+  ) =>
+    keys.sign(
+      {
+        userType: "operator",
+        roles: [],
+        scope: "openid profile",
+        sid: "operations-http-session",
+        ...claims,
+      },
+      { audience: aud, subject: sub, expiresInSec: ttl },
+    );
+  const basic = (id = client, secret = "test-only-secret") =>
+    `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
+  const post = (
+    path: string,
+    body: unknown,
+    auth: string | null = basic(),
+    headers: Record<string, string> = {},
+  ) =>
+    fetch(`${base}/oidc/operations/${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(auth ? { Authorization: auth } : {}),
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+  beforeAll(async () => {
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(url!).hostname))
+      throw new Error("Loopback database required");
+    pool = new Pool({ connectionString: url, max: 8 });
+    const role = randomUUID();
+    await pool.query(
+      `INSERT INTO admin.operator_role(id,role_code,role_name,role_name_key,created_by)
+      VALUES($1,$2,'HTTP employee','test.employee',$3)`,
+      [role, `test-${role}`, governor],
+    );
+    for (const id of [employee, governor])
+      await pool.query(
+        "INSERT INTO admin.operator_account(id,role_id,username,display_name) VALUES($1,$2,$3,'HTTP employee')",
+        [id, role, `http-${id}`],
+      );
+    for (const id of [product, otherProduct])
+      await pool.query(
+        "INSERT INTO product.products(id,product_code,product_type,product_name,layer) VALUES($1,$2,'undefined','HTTP product','L2')",
+        [id, `http-${id.slice(0, 8)}`],
+      );
+    const secret =
+      "$2b$04$X1LkmbvGPKU0F2yzcRRU2uUgkltXwS2/M/qpBInHjJ8pXdRiOALOK";
+    for (const [id, realm, kind, pid] of [
+      [client, "workforce", "product", product],
+      [other, "workforce", "product", otherProduct],
+      [customer, "customer", "product", product],
+      [platform, "workforce", "platform", null],
+    ])
+      await pool.query(
+        `INSERT INTO appoidc.oidc_clients(client_id,realm,client_kind,product_id,client_secret_hash,redirect_uris,allowed_scopes)
+      VALUES($1,$2,$3,$4,$5,ARRAY['https://example.test/callback'],ARRAY['openid','profile'])`,
+        [id, realm, kind, pid, secret],
+      );
+    const operations = new ProductOperationsService(pool);
+    const actor = { operatorId: governor, console: "opera", governance: true };
+    const first = await operations.mutate(
+      product,
+      actor,
+      {
+        action: "grant",
+        subject: `opr_${employee}`,
+        role: "owner",
+        reason: "HTTP acceptance",
+      },
+      { revision: "0", idempotencyKey: randomUUID() },
+    );
+    await operations.mutate(
+      product,
+      actor,
+      { action: "configure", enabled: true, reason: "HTTP acceptance" },
+      { revision: first.revision, idempotencyKey: randomUUID() },
+    );
+    const signing = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    keys = new OidcKeyService(
+      {
+        auth: {
+          OIDC_ISSUER: "https://accounts.example.test",
+          OIDC_ALGORITHM: "RS256",
+          OIDC_ACTIVE_KID: "operations-http",
+          OIDC_SIGNING_PRIVATE_KEY: signing.privateKey
+            .export({ format: "pem", type: "pkcs8" })
+            .toString(),
+        },
+      } as never,
+      new JwtService(),
+    );
+    const clients = new PgOidcClientRepository(pool),
+      operators = new PgOperatorRepository(pool);
+    const oidc = Object.assign(
+      Object.create(OidcService.prototype) as OidcService,
+      {
+        keys,
+        clients,
+        operators,
+        redis: { isBlacklisted: async () => blacklisted },
+        requireTokenSession: async () => {
+          if (unavailable) throw new Error("Session store offline");
+          if (invalidSession) throw new UnauthorizedException("invalid_token");
+        },
+      },
+    );
+    @Module({
+      controllers: [ProductOperationsRouter],
+      providers: [
+        { provide: "COMMERCE_PG_POOL", useValue: pool },
+        { provide: PgOidcClientRepository, useValue: clients },
+        { provide: OidcKeyService, useValue: keys },
+        { provide: OidcService, useValue: oidc },
+      ],
+    })
+    class OperationsHttpModule {}
+    app = await NestFactory.create(OperationsHttpModule, { logger: false });
+    await app.listen(0, "127.0.0.1");
+    base = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
+  }, 30000);
+  afterAll(async () => {
+    await app?.close();
+    await pool?.end();
+  });
+
+  // ==========================================================================
+  // Invalid credentials and confused-deputy protections
+  // ============================================================================
+  it("admits an owner with exact client binding and no cache", async () => {
+    const response = await post("access", { subject_token: sign() });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({
+      authorized: true,
+      role: "owner",
+      product_id: product,
+    });
+  });
+  it("never implicitly admits a governance employee", async () => {
+    const response = await post("access", {
+      subject_token: sign({}, client, `opr_${governor}`),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      authorized: false,
+      role: null,
+    });
+  });
+  it.each([
+    "missing",
+    "wrong-secret",
+    "customer-client",
+    "platform-client",
+    "bearer",
+  ])("rejects %s caller credentials", async (shape) => {
+    const auth =
+      shape === "missing"
+        ? null
+        : shape === "wrong-secret"
+          ? basic(client, "wrong")
+          : shape === "customer-client"
+            ? basic(customer)
+            : shape === "platform-client"
+              ? basic(platform)
+              : `Bearer ${sign()}`;
+    expect(
+      (await post("access", { subject_token: sign() }, auth)).status,
+    ).toBeGreaterThanOrEqual(400);
+  });
+  it.each([
+    { active_org: randomUUID() },
+    { active_workspace: randomUUID() },
+    { userType: "tenant_user" },
+    { scope: "mgmt:karda", realm: "workforce", mode: "operator" },
+    { stepup: true },
+    { act: { sub: "opera" } },
+    { mode: "service" },
+  ])("rejects mixed or non-session claims %j", async (claims) => {
+    expect((await post("access", { subject_token: sign(claims) })).status).toBe(
+      401,
+    );
+  });
+  it("rejects another client's token, expiration, customer subject and signature changes", async () => {
+    for (const token of [
+      sign({}, other),
+      sign({}, client, undefined, -5),
+      sign({}, client, `usr_${employee}`),
+      sign().slice(0, -10) + "invalidsig",
+    ])
+      expect((await post("access", { subject_token: token })).status).toBe(401);
+  });
+  it("rejects caller-supplied product and query filters", async () => {
+    expect(
+      (
+        await post("access", {
+          subject_token: sign(),
+          product_id: otherProduct,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await post("access?product_id=other", { subject_token: sign() })).status,
+    ).toBe(400);
+  });
+  it("rechecks central session, blacklist and store availability", async () => {
+    invalidSession = true;
+    expect((await post("access", { subject_token: sign() })).status).toBe(401);
+    invalidSession = false;
+    blacklisted = true;
+    expect((await post("access", { subject_token: sign() })).status).toBe(401);
+    blacklisted = false;
+    unavailable = true;
+    const response = await post("access", { subject_token: sign() });
+    unavailable = false;
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ retryable: true });
+  });
+  it("requires write preconditions and denies product recovery/enablement", async () => {
+    expect(
+      (
+        await post("mutate", {
+          subject_token: sign(),
+          action: "grant",
+          command: {
+            subject: `opr_${governor}`,
+            role: "member",
+            reason: "test",
+          },
+        })
+      ).status,
+    ).toBe(428);
+    for (const action of ["recover", "configure"])
+      expect(
+        (await post("mutate", { subject_token: sign(), action, command: {} }))
+          .status,
+      ).toBe(403);
+  });
+  it("reads membership and durable event history through the owner boundary", async () => {
+    const members = await post("members", { subject_token: sign() });
+    expect(members.status).toBe(200);
+    expect(((await members.json()) as { items: unknown[] }).items).toHaveLength(
+      1,
+    );
+    const events = await post("events", {
+      subject_token: sign(),
+      after: "0",
+      limit: 1,
+    });
+    expect(events.status).toBe(200);
+    expect(
+      ((await events.json()) as { nextCursor: string | null }).nextCursor,
+    ).toBe("1");
+  });
+  it("fails closed immediately after the employee is disabled", async () => {
+    await pool.query(
+      "UPDATE admin.operator_account SET status='disabled' WHERE id=$1",
+      [employee],
+    );
+    expect((await post("access", { subject_token: sign() })).status).toBe(401);
+  });
+});

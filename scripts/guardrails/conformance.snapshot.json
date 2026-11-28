@@ -2,8 +2,8 @@
   "note": "由 check-conformance-matrix.mjs --update 生成，勿手改",
   "surfaces": {
     "opera-bff": {
-      "files": 48,
-      "retryable": 29,
+      "files": 49,
+      "retryable": 31,
       "NOT_ENTITLED": 3,
       "POLICY_DENIED": 2,
       "APPROVAL_REQUIRED": 1,

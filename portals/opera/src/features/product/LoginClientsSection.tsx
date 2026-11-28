@@ -18,6 +18,7 @@
  * 密钥不在这里：client_secret 只在「密钥管理」面板里轮换。
  */
 
+import { useTranslations } from "next-intl";
 import {
   Badge,
   Button,
@@ -69,10 +70,16 @@ export function LoginClientsSection({
   onToggleState,
   busyClientId,
 }: LoginClientsSectionProps) {
+  const t = useTranslations("productOperations");
   const host =
     edgeDomain.trim() || `${productCode.trim() || "acme"}.vxture.com`;
-  const missing = RELEASE_CHANNELS.filter(
-    (ch) => !drafts.some((d) => d.releaseChannel === ch),
+  const missing = (["customer", "workforce"] as const).flatMap((realm) =>
+    RELEASE_CHANNELS.filter(
+      (ch) =>
+        !drafts.some(
+          (d) => d.releaseChannel === ch && (d.realm ?? "customer") === realm,
+        ),
+    ).map((channel) => ({ realm, channel })),
   );
 
   function update(index: number, patch: Partial<ClientDraft>) {
@@ -98,7 +105,10 @@ export function LoginClientsSection({
             <div className="flex flex-wrap items-center justify-between gap-sm">
               <div className="flex min-w-0 flex-wrap items-center gap-sm">
                 <Badge variant="outline">
-                  {CHANNEL_LABEL[d.releaseChannel]} · {d.releaseChannel}
+                  {d.realm === "workforce"
+                    ? t("workforceRealm")
+                    : t("customerRealm")}{" "}
+                  · {CHANNEL_LABEL[d.releaseChannel]}
                 </Badge>
                 {d.isNew ? (
                   <StatusBadge tone="info" dot>
@@ -358,20 +368,25 @@ export function LoginClientsSection({
 
       {canManage && missing.length > 0 ? (
         <div className="flex flex-wrap items-center gap-sm">
-          {missing.map((ch) => (
+          {missing.map(({ realm, channel: ch }) => (
             <Button
-              key={ch}
+              key={`${realm}:${ch}`}
               type="button"
               variant="outline"
               onClick={() =>
                 onChange([
                   ...drafts,
-                  newClientDraft(ch, productCode, productName),
+                  newClientDraft(ch, productCode, productName, realm),
                 ])
               }
             >
               <Icon name="plus" size="xs" aria-hidden="true" />
-              添加{CHANNEL_LABEL[ch]}渠道
+              {t(
+                realm === "workforce"
+                  ? "addWorkforceChannel"
+                  : "addCustomerChannel",
+                { channel: CHANNEL_LABEL[ch] },
+              )}
             </Button>
           ))}
         </div>
