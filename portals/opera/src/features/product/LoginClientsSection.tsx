@@ -18,6 +18,7 @@
  * 密钥不在这里：client_secret 只在「密钥管理」面板里轮换。
  */
 
+import { useTranslations } from "next-intl";
 import {
   Badge,
   Button,
@@ -69,6 +70,7 @@ export function LoginClientsSection({
   onToggleState,
   busyClientId,
 }: LoginClientsSectionProps) {
+  const t = useTranslations("productOperations");
   const host =
     edgeDomain.trim() || `${productCode.trim() || "acme"}.vxture.com`;
   const missing = (["customer", "workforce"] as const).flatMap((realm) =>
@@ -103,8 +105,10 @@ export function LoginClientsSection({
             <div className="flex flex-wrap items-center justify-between gap-sm">
               <div className="flex min-w-0 flex-wrap items-center gap-sm">
                 <Badge variant="outline">
-                  {d.realm === "workforce" ? "产品运营" : "租户用户"} ·{" "}
-                  {CHANNEL_LABEL[d.releaseChannel]}
+                  {d.realm === "workforce"
+                    ? t("workforceRealm")
+                    : t("customerRealm")}{" "}
+                  · {CHANNEL_LABEL[d.releaseChannel]}
                 </Badge>
                 {d.isNew ? (
                   <StatusBadge tone="info" dot>
@@ -377,8 +381,12 @@ export function LoginClientsSection({
               }
             >
               <Icon name="plus" size="xs" aria-hidden="true" />
-              添加{realm === "workforce" ? "运营" : "租户"}
-              {CHANNEL_LABEL[ch]}渠道
+              {t(
+                realm === "workforce"
+                  ? "addWorkforceChannel"
+                  : "addCustomerChannel",
+                { channel: CHANNEL_LABEL[ch] },
+              )}
             </Button>
           ))}
         </div>

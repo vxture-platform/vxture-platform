@@ -9,6 +9,7 @@
  * @date 2026-11-29
  */
 import { useCallback, useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
 import {
   Button,
   Input,
@@ -37,14 +38,13 @@ interface View {
   owner_count: number;
   items: Member[];
 }
-const ERROR_MESSAGES: Record<string, string> = {
-  OPERATIONS_LAST_OWNER:
-    "不能移除最后一名有效 owner，请先添加或转交给另一位员工。",
-  OPERATIONS_OWNER_REQUIRED: "启用前至少配置一名有效 owner，建议配置两名。",
-  OPERATIONS_REVISION_CONFLICT: "配置已被其他人更新，请重新读取后再操作。",
-  OPERATIONS_RECOVERY_DENIED: "当前仍有有效 owner，请使用正常授权操作。",
-  OPERATIONS_EMPLOYEE_NOT_ACTIVE: "该员工已停用或不可授权，请重新查询。",
-};
+const ERROR_KEYS = {
+  OPERATIONS_LAST_OWNER: "lastOwner",
+  OPERATIONS_OWNER_REQUIRED: "ownerRequired",
+  OPERATIONS_REVISION_CONFLICT: "revisionConflict",
+  OPERATIONS_RECOVERY_DENIED: "recoveryDenied",
+  OPERATIONS_EMPLOYEE_NOT_ACTIVE: "employeeNotActive",
+} as const;
 
 /** @param props Product identity and governance capability. @returns Personnel configuration panel. */
 export function ProductOperationsSection({
@@ -54,6 +54,7 @@ export function ProductOperationsSection({
   productId: string;
   canManage: boolean;
 }) {
+  const t = useTranslations("productOperations");
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
   const [identifier, setIdentifier] = useState("");
@@ -71,9 +72,9 @@ export function ProductOperationsSection({
       setView(await api.get<View>(`/api/products/${productId}/operations`));
       setError("");
     } catch {
-      setError("运营授权读取失败，请重试。");
+      setError(t("readFailed"));
     }
-  }, [productId]);
+  }, [productId, t]);
   useEffect(() => {
     void reload();
   }, [reload]);
@@ -87,10 +88,9 @@ export function ProductOperationsSection({
         items: { subject: string; display_name: string | null }[];
       }>("/api/workforce/resolve", { identifier });
       setTarget(result.items[0] ?? null);
-      if (!result.items.length)
-        setError("未找到可授权的在职员工，请使用准确的员工账号。");
+      if (!result.items.length) setError(t("employeeNotFound"));
     } catch {
-      setError("员工查询失败，请重试。");
+      setError(t("employeeLookupFailed"));
     } finally {
       setBusy(false);
     }
@@ -98,7 +98,7 @@ export function ProductOperationsSection({
 
   async function mutate(action: string, fields: Record<string, unknown>) {
     if (!view || !reason.trim()) {
-      setError("请填写本次操作原因。");
+      setError(t("reasonRequired"));
       return;
     }
     setBusy(true);
@@ -122,9 +122,10 @@ export function ProductOperationsSection({
       if (!isStepUpCancelled(cause))
         setError(
           cause instanceof OperaApiError
-            ? (ERROR_MESSAGES[cause.code ?? ""] ??
-                "操作未完成，请重新读取配置后重试。")
-            : "操作未完成，请重试。",
+            ? cause.code && cause.code in ERROR_KEYS
+              ? t(ERROR_KEYS[cause.code as keyof typeof ERROR_KEYS])
+              : t("actionReloadFailed")
+            : t("actionFailed"),
         );
     } finally {
       setBusy(false);
@@ -135,13 +136,11 @@ export function ProductOperationsSection({
   // Independent save actions never submit the enclosing product details form.
   // ==========================================================================
   return (
-    <Section title="产品运营授权" level={2}>
+    <Section title={t("title")} level={2}>
       <SectionBody>
         <div className="flex flex-col gap-md">
           <p className="text-body-small text-muted-foreground">
-            owner 管理产品运营人员，member
-            获得运营入口准入；具体业务角色由产品配置。
-            所有发布渠道共用此产品授权，superadmin 也需显式授权。
+            {t("description")}
           </p>
           {error ? <p role="alert">{error}</p> : null}
           <Button
@@ -151,19 +150,21 @@ export function ProductOperationsSection({
             className="self-start"
             onClick={() => void reload()}
           >
-            重新读取
+            {t("reload")}
           </Button>
           {view ? (
             <>
               <p>
-                运营入口：{view.enabled ? "已启用" : "未启用"}；有效 owner：
-                {view.owner_count} 人。
+                {t("status", {
+                  status: view.enabled ? t("enabled") : t("disabled"),
+                  count: view.owner_count,
+                })}
               </p>
               {view.owner_count < 2 ? (
                 <p className="text-body-small text-muted-foreground">
                   {view.owner_missing
-                    ? "缺少有效 owner，运营访问已被拒绝，可配置首位 owner 或执行恢复。"
-                    : "建议配置至少两名 owner，避免人员变动导致无人管理。"}
+                    ? t("ownerMissing")
+                    : t("recommendOwners")}
                 </p>
               ) : null}
               {view.items.length ? (
@@ -174,8 +175,10 @@ export function ProductOperationsSection({
                       className="flex flex-wrap items-center gap-sm"
                     >
                       <span>
-                        {member.display_name ?? "未设置姓名"} · {member.role} ·{" "}
-                        {member.effective ? "有效" : "员工已停用"}
+                        {member.display_name ?? t("unnamed")} · {member.role} ·{" "}
+                        {member.effective
+                          ? t("effective")
+                          : t("employeeDisabled")}
                       </span>
                       {canManage ? (
                         <Button
@@ -186,18 +189,22 @@ export function ProductOperationsSection({
                             void mutate("revoke", { subject: member.subject })
                           }
                         >
-                          撤销授权
+                          {t("revoke")}
                         </Button>
                       ) : null}
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p>尚未配置运营人员。</p>
+                <p>{t("empty")}</p>
               )}
               {canManage ? (
                 <>
-                  <FormField id="operations-reason" label="操作原因" required>
+                  <FormField
+                    id="operations-reason"
+                    label={t("reason")}
+                    required
+                  >
                     <Textarea
                       id="operations-reason"
                       value={reason}
@@ -207,7 +214,10 @@ export function ProductOperationsSection({
                       disabled={busy}
                     />
                   </FormField>
-                  <FormField id="operations-employee" label="员工账号">
+                  <FormField
+                    id="operations-employee"
+                    label={t("employeeAccount")}
+                  >
                     <Input
                       id="operations-employee"
                       value={identifier}
@@ -225,15 +235,17 @@ export function ProductOperationsSection({
                     className="self-start"
                     onClick={() => void resolve()}
                   >
-                    查询员工
+                    {t("lookup")}
                   </Button>
                   {target ? (
                     <p>
-                      已选员工：{target.display_name ?? "未设置姓名"}（
-                      {identifier}）
+                      {t("selectedEmployee", {
+                        name: target.display_name ?? t("unnamed"),
+                        identifier,
+                      })}
                     </p>
                   ) : null}
-                  <FormField id="operations-role" label="产品运营身份">
+                  <FormField id="operations-role" label={t("operationsRole")}>
                     <NativeSelect
                       id="operations-role"
                       value={role}
@@ -255,7 +267,7 @@ export function ProductOperationsSection({
                         void mutate("grant", { subject: target.subject, role })
                       }
                     >
-                      保存授权
+                      {t("grant")}
                     </Button>
                     {view.items.some(
                       (member) =>
@@ -280,7 +292,7 @@ export function ProductOperationsSection({
                           })
                         }
                       >
-                        转交我的 owner 并保留 member
+                        {t("transfer")}
                       </Button>
                     ) : null}
                     {view.owner_missing ? (
@@ -293,7 +305,7 @@ export function ProductOperationsSection({
                           void mutate("recover", { subject: target.subject })
                         }
                       >
-                        恢复产品 owner
+                        {t("recover")}
                       </Button>
                     ) : null}
                     <Button
@@ -304,7 +316,7 @@ export function ProductOperationsSection({
                         void mutate("configure", { enabled: !view.enabled })
                       }
                     >
-                      {view.enabled ? "停用运营入口" : "启用运营入口"}
+                      {view.enabled ? t("disable") : t("enable")}
                     </Button>
                   </div>
                 </>
