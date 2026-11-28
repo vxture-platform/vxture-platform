@@ -99,6 +99,7 @@ CREATE TRIGGER trg_product_operations_commands_immutable
 
 -- Restrict operations records after the legacy schema-wide role grants.
 REVOKE ALL ON admin.product_operations,admin.product_operations_members,admin.product_operations_events,admin.product_operations_commands FROM svc_console_bff,svc_admin_bff;
+REVOKE DELETE,TRUNCATE ON admin.product_operations,admin.product_operations_members FROM platform_svc,svc_auth_bff;
 REVOKE UPDATE,DELETE,TRUNCATE ON admin.product_operations_events,admin.product_operations_commands FROM platform_svc,svc_auth_bff;
 GRANT SELECT,INSERT,UPDATE ON admin.product_operations,admin.product_operations_members TO platform_svc,svc_auth_bff;
 GRANT SELECT,INSERT ON admin.product_operations_events,admin.product_operations_commands TO platform_svc,svc_auth_bff;

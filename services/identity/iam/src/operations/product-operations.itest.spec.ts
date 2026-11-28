@@ -345,6 +345,16 @@ describe.skipIf(!url)("product operations real PostgreSQL", () => {
       max: 2,
     });
     try {
+      const privileges = await pool.query<{ allowed: boolean }>(
+        `SELECT has_table_privilege(r, 'admin.' || t, v) AS allowed
+         FROM unnest(ARRAY['platform_svc','svc_auth_bff']) r,
+              unnest(ARRAY['product_operations','product_operations_members']) t,
+              unnest(ARRAY['DELETE','TRUNCATE']) v`,
+      );
+      expect(privileges.rows.every((row) => !row.allowed)).toBe(true);
+      await expect(
+        identityPool.query("DELETE FROM admin.product_operations_members"),
+      ).rejects.toMatchObject({ code: "42501" });
       const restricted = new ProductOperationsService(identityPool);
       await restricted.mutate(
         product,
