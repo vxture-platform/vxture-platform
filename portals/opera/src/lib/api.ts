@@ -176,6 +176,12 @@ export async function submitOperatorStepUpTotp(
 
 export const api = {
   get: <T>(path: string) => request<T>(path),
+  postWithHeaders: <T>(
+    path: string,
+    body: unknown,
+    headers: Record<string, string>,
+  ) =>
+    request<T>(path, { method: "POST", body: JSON.stringify(body), headers }),
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, {
       method: "POST",

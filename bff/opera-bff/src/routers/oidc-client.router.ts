@@ -9,9 +9,8 @@
  * `product_200_integration.md` §7 新产品接入 checklist 六步里 C1（身份）唯一
  * 还没自动化的一环。
  *
- * realm 恒定 'customer'：workforce realm 留给平台自己的门户（admin/opera/
- * console/website），不对产品开放——这条不是我猜的，活库现有 product_id 非空
- * 的客户端（atlas/runos/arda/karda）全部是 realm='customer'。
+ * Product clients use an immutable customer or workforce realm. Workforce clients
+ * are confidential operations RPs and never gain platform governance authority.
  *
  * client_secret 只在 create / rotate 两个动作里明文返回一次，别的地方（包括
  * list/get）永远不下发、不落这一层的日志——同 atlas API Key 页、Runos 密钥
@@ -81,7 +80,7 @@ const DEFAULT_SCOPES = ["openid", "profile", "email", "phone"];
 export interface OidcClientRecord {
   id: string;
   clientId: string;
-  realm: "customer";
+  realm: "customer" | "workforce";
   productId: string | null;
   productCode: string | null;
   releaseChannel: ReleaseChannel;
@@ -115,6 +114,7 @@ export interface OidcClientRecord {
 }
 
 interface ClientRow {
+  realm: "customer" | "workforce";
   id: string;
   client_id: string;
   product_id: string | null;
@@ -136,7 +136,7 @@ interface ClientRow {
 }
 
 const SELECT_COLUMNS = `
-  c.id, c.client_id, c.product_id, p.product_code, c.release_channel, c.name,
+  c.id, c.realm, c.client_id, c.product_id, p.product_code, c.release_channel, c.name,
   c.display_name, c.logo_url, c.redirect_uris, c.post_logout_redirect_uris,
   c.allowed_scopes, c.pkce_required, c.back_channel_logout_uri,
   c.slo_participation, c.token_endpoint_auth_method, c.status,
@@ -148,7 +148,7 @@ function toRecord(row: ClientRow): OidcClientRecord {
   return {
     id: row.id,
     clientId: row.client_id,
-    realm: "customer",
+    realm: row.realm ?? "customer",
     productId: row.product_id,
     productCode: row.product_code,
     releaseChannel: row.release_channel,
@@ -180,6 +180,7 @@ function generateSecret(): string {
 }
 
 interface CreateClientBody {
+  realm?: "customer" | "workforce";
   productId?: string;
   clientId?: string;
   releaseChannel?: ReleaseChannel;
@@ -208,7 +209,7 @@ interface CreateClientBody {
  * 少了 logo_url / post_logout_redirect_uris / token_endpoint_auth_method——停用一个
  * 客户端之后界面拿到的那一份就少三个字段。散着写迟早漏，列在一处才比得出来。
  */
-const RETURNING_COLUMNS = `c.id, c.client_id, c.product_id, c.release_channel, c.name,
+const RETURNING_COLUMNS = `c.id, c.realm, c.client_id, c.product_id, c.release_channel, c.name,
                   c.display_name, c.logo_url, c.redirect_uris,
                   c.post_logout_redirect_uris, c.allowed_scopes, c.pkce_required,
                   c.back_channel_logout_uri, c.slo_participation,
@@ -244,7 +245,7 @@ export class OidcClientRouter {
     }>(
       `SELECT back_channel_logout_uri, slo_participation
          FROM appoidc.oidc_clients
-        WHERE client_id = $1 AND realm = 'customer' AND client_kind = 'product'`,
+        WHERE client_id = $1 AND client_kind = 'product'`,
       [clientId],
     );
     const row = r.rows[0];
@@ -259,7 +260,7 @@ export class OidcClientRouter {
     @Query("productId") productId?: string,
   ): Promise<OidcClientRecord[]> {
     assertCanManage(req);
-    const clauses = ["c.realm = 'customer'", "c.client_kind = 'product'"];
+    const clauses = ["c.client_kind = 'product'"];
     const params: unknown[] = [];
     if (productId) {
       params.push(productId);
@@ -275,6 +276,7 @@ export class OidcClientRouter {
   }
 
   @Post()
+  @RequireStepUp()
   async create(
     @Req() req: Request & RequestContext,
     @Body() body: CreateClientBody,
@@ -316,7 +318,7 @@ export class OidcClientRouter {
     const result = await this.pool.query(
       `UPDATE appoidc.oidc_clients
           SET client_secret_hash = $1, updated_at = now()
-        WHERE client_id = $2 AND realm = 'customer' AND client_kind = 'product'
+        WHERE client_id = $2 AND client_kind = 'product'
         RETURNING client_id`,
       [secretHash, clientId],
     );
@@ -492,7 +494,7 @@ export class OidcClientRouter {
     const result = await this.pool.query<ClientRow>(
       `UPDATE appoidc.oidc_clients c
           SET status = $1, updated_at = now()
-        WHERE c.client_id = $2 AND c.realm = 'customer' AND c.client_kind = 'product'
+        WHERE c.client_id = $2 AND c.client_kind = 'product'
         RETURNING ${RETURNING_COLUMNS}`,
       [next, clientId],
     );
@@ -576,6 +578,7 @@ function validateCreate(body: CreateClientBody): void {
  * 只判非空，这类漂移只是时间问题。
  */
 export interface ProductClientInput {
+  realm?: "customer" | "workforce";
   clientId?: string;
   /** 见 `OidcClientRecord.backChannelLogoutUri`。写路径只收 none / back_channel。 */
   backChannelLogoutUri?: string | null;
@@ -623,6 +626,22 @@ export function validateClientInput(
   opts: { creating: boolean; fieldPrefix?: string },
 ): void {
   const f = (name: string) => fieldOf(opts.fieldPrefix, name);
+  if (
+    input.realm !== undefined &&
+    input.realm !== "customer" &&
+    input.realm !== "workforce"
+  )
+    throw invalidRequest(
+      "VALIDATION_INVALID_VALUE",
+      "Invalid realm",
+      f("realm"),
+    );
+  if (input.realm === "workforce" && input.tokenEndpointAuthMethod === "none")
+    throw invalidRequest(
+      "VALIDATION_INVALID_VALUE",
+      "Operations clients must be confidential",
+      f("tokenEndpointAuthMethod"),
+    );
   const clientId = input.clientId?.trim() ?? "";
   if (!clientId) {
     throw invalidRequest(
@@ -756,6 +775,18 @@ export async function insertProductClientTx(
   productCode: string,
   input: ProductClientInput,
 ): Promise<{ record: OidcClientRecord; clientSecret: string }> {
+  if (input.realm === "workforce") {
+    const product = await q.query(
+      "SELECT id FROM product.products WHERE id=$1 AND layer IN ('L2','L3') AND deleted_at IS NULL",
+      [productId],
+    );
+    if (!product.rowCount)
+      throw invalidRequest(
+        "VALIDATION_INVALID_VALUE",
+        "Operations require an L2/L3 product",
+        "productId",
+      );
+  }
   const clientId = input.clientId!.trim();
   const authMethod = input.tokenEndpointAuthMethod ?? "client_secret_basic";
   const isPublic = authMethod === "none";
@@ -771,8 +802,8 @@ export async function insertProductClientTx(
          release_channel, name, display_name, logo_url, redirect_uris,
          post_logout_redirect_uris, allowed_scopes, pkce_required,
          token_endpoint_auth_method, back_channel_logout_uri, slo_participation
-       ) VALUES ($1, $2, 'customer', $3, 'product', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-       RETURNING id, client_id, product_id, release_channel, name,
+       ) VALUES ($1, $2, $15, $3, 'product', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       RETURNING id, realm, client_id, product_id, release_channel, name,
                  display_name, logo_url, redirect_uris, post_logout_redirect_uris,
                  allowed_scopes, pkce_required, back_channel_logout_uri,
                  slo_participation, token_endpoint_auth_method,
@@ -804,6 +835,7 @@ export async function insertProductClientTx(
           ? "none"
           : (input.sloParticipation ??
             (input.backChannelLogoutUri?.trim() ? "back_channel" : "none")),
+        input.realm ?? "customer",
       ],
     );
     row = { ...result.rows[0]!, product_code: productCode };
@@ -868,7 +900,7 @@ export async function patchProductClientTx(
             back_channel_logout_uri   = CASE WHEN $15::bool THEN $16         ELSE c.back_channel_logout_uri   END,
             slo_participation         = CASE WHEN $17::bool THEN $18         ELSE c.slo_participation         END,
             updated_at = now()
-      WHERE c.client_id = $1 AND c.realm = 'customer' AND c.client_kind = 'product'
+      WHERE c.client_id = $1 AND c.client_kind = 'product'
         AND ($14::uuid IS NULL OR c.product_id = $14::uuid)
       RETURNING ${RETURNING_COLUMNS}`,
     [
@@ -908,7 +940,7 @@ export async function lockProductClientsTx(
 ): Promise<OidcClientRecord[]> {
   const result = await q.query<ClientRow>(
     `SELECT ${SELECT_COLUMNS} FROM ${FROM_JOIN}
-      WHERE c.product_id = $1 AND c.realm = 'customer' AND c.client_kind = 'product'
+      WHERE c.product_id = $1 AND c.client_kind = 'product'
       ORDER BY c.client_id ASC
       FOR UPDATE OF c`,
     [productId],

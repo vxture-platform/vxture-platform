@@ -8,6 +8,7 @@
  */
 
 import { AccountReauthenticationService } from "./authn/account-reauthentication.service";
+import { ProductOperationsRouter } from "./routers/product-operations.router";
 import {
   AccountReauthenticationRouter,
   OperatorAccountReauthenticationRouter,
@@ -100,6 +101,7 @@ import { customerNotificationsProvider } from "./notifications/customer-notifica
     SubscriptionModule,
   ],
   controllers: [
+    ProductOperationsRouter,
     IdentityRecoveryRouter,
     AccountsEventsRouter,
     AccountReauthenticationRouter,

@@ -4,6 +4,7 @@ import {
   type NestModule,
 } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
+import { ProductOperationsRouter } from "./routers/product-operations.router";
 import { OperatorAuthzService } from "./auth/operator-authz.service";
 import { OperatorStepUpService } from "./auth/operator-stepup.service";
 import { OperatorStepUpGuard } from "./auth/step-up.guard";
@@ -29,6 +30,7 @@ import { TenancyDirectoryRouter } from "./routers/tenancy-directory.router";
 @Module({
   imports: [OidcRpModule, OperaBffPoolsModule],
   controllers: [
+    ProductOperationsRouter,
     HealthRouter,
     SessionRouter,
     MaintenanceWindowsRouter,

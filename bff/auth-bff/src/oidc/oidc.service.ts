@@ -3236,6 +3236,10 @@ export class OidcService {
     if (client.tokenEndpointAuthMethod === "none") {
       throw new UnauthorizedException("invalid_client");
     }
+    // Product operations clients cannot mint tenant supply or platform governance tickets.
+    if (client.realm === "workforce" && client.productCode !== null) {
+      throw new BadRequestException("invalid_scope");
+    }
     const result = await this.tokenExchangeSvc.exchange(
       { clientId: client.clientId, productCode: client.productCode },
       req,

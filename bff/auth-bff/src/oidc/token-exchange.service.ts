@@ -383,7 +383,7 @@ export class TokenExchangeService {
     req: TokenExchangeRequest,
     subjClaims: Record<string, unknown>,
   ): Promise<TokenExchangeResult> {
-    if (subjClaims["aud"] !== caller.clientId) {
+    if (caller.productCode !== null || subjClaims["aud"] !== caller.clientId) {
       throw new BadRequestException("invalid_request");
     }
     if (!req.audience || req.audience === PLATFORM_S2S_AUDIENCE) {
