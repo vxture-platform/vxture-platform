@@ -660,7 +660,8 @@
     "editingHint": "Each action saves separately with a reason. Closing the drawer does not undo saved changes.",
     "editConfiguration": "Edit configuration",
     "finishEditing": "Finish editing",
-    "loading": "Loading operations configuration…"
+    "loading": "Loading operations configuration…",
+    "clientRealmHint": "Customers and product personnel use separate realms and clients. Configure their channels and callbacks in Product integration."
   },
   "productWorkspace": {
     "managementTitle": "Product management",

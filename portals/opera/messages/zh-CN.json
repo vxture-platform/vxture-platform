@@ -660,7 +660,8 @@
     "editingHint": "每项操作独立保存并记录原因；已保存的变更不会因关闭抽屉而撤销。",
     "editConfiguration": "编辑配置",
     "finishEditing": "结束编辑",
-    "loading": "正在读取运营配置…"
+    "loading": "正在读取运营配置…",
+    "clientRealmHint": "租户用户与产品管理人员使用独立身份域和客户端；到产品接入页配置各自的渠道与回调。"
   },
   "productWorkspace": {
     "managementTitle": "产品管理",
