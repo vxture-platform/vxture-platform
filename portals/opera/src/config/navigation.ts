@@ -159,14 +159,21 @@ export const operaNavSections: OperaNavSection[] = [
   {
     /* 回答「平台上跑着哪些产品、它们怎么接进来的」。产品的**商业**封装
      * （套餐 / 定价 / 订阅）归 admin，此处只管基础设施登记与接入。 */
-    title: "产品管理",
+    title: "产品",
     items: [
       {
         href: "/product/catalog",
-        label: "产品目录",
-        subLabel: "Catalog",
+        label: "产品管理",
+        subLabel: "Products",
         icon: "package",
-        description: "同时装着草稿与正式的产品台账，含上线流程入口",
+        description: "产品基本信息、管理人员与生命周期",
+      },
+      {
+        href: "/product/integration",
+        label: "产品接入",
+        subLabel: "Integration",
+        icon: "plug",
+        description: "地址、回调、登录客户端与接入检查",
       },
       {
         href: "/product/clients",

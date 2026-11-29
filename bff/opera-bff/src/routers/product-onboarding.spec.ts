@@ -247,8 +247,21 @@ function makeRouter(
         throw Object.assign(new Error("boom"), { code: "XX000" });
       }
       /* `lockProduct` 只读回产品码（对客可见性 2026-10-04 起归 admin，opera 不再读它当判据）。 */
-      if (/SELECT product_code FROM product\.products/.test(text)) {
-        return { rows: [{ product_code: "acme" }], rowCount: 1 };
+      if (
+        /SELECT product_code, product_name, product_type FROM product\.products/.test(
+          text,
+        )
+      ) {
+        return {
+          rows: [
+            {
+              product_code: "acme",
+              product_name: "Current product name",
+              product_type: "general_platform",
+            },
+          ],
+          rowCount: 1,
+        };
       }
       /* updateProductTx 的 FOR UPDATE 读：2026-10-04 起连带读 product_type / layer（分层蕴含类型族，
          组合取「送来的 ∪ 库里的」）。桩按真库的行形状作答。 */
@@ -347,6 +360,49 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
 }
 
 describe("PUT :id/onboarding —— 合并保存", () => {
+  it("saves integration settings using locked core values without replaying a management draft", async () => {
+    const t = makeRouter();
+    await t.router.update(makeReq(false), PRODUCT_ID, {
+      product: { integrationMode: "login_only" },
+    });
+    const update = t.statements.find((s) =>
+      /UPDATE product\.products SET/.test(s.text),
+    );
+    expect(update?.args[0]).toBe("general_platform");
+    expect(update?.args[1]).toBe("Current product name");
+    expect(
+      t.statements.some((s) =>
+        /INSERT INTO product\.product_webhooks/.test(s.text),
+      ),
+    ).toBe(false);
+    expect(
+      t.statements.some((s) => /UPDATE appoidc\.oidc_clients/.test(s.text)),
+    ).toBe(false);
+    expect(t.said("commit")).toBe(true);
+  });
+  it("still rejects explicitly empty core fields during a partial save", async () => {
+    const t = makeRouter();
+    await expect(
+      t.router.update(makeReq(false), PRODUCT_ID, {
+        product: { productName: "" },
+      }),
+    ).rejects.toBeDefined();
+    expect(t.wrote()).toBe(false);
+  });
+  it("saves management details without changing callbacks or clients", async () => {
+    const t = makeRouter();
+    await t.router.update(makeReq(false), PRODUCT_ID, {
+      product: { productName: "Updated name" },
+    });
+    expect(
+      t.statements.some((s) =>
+        /INSERT INTO product\.product_webhooks|UPDATE appoidc\.oidc_clients/.test(
+          s.text,
+        ),
+      ),
+    ).toBe(false);
+    expect(t.said("commit")).toBe(true);
+  });
   it("只改展示名：不要求二次验证，照常写入并提交", async () => {
     const t = makeRouter();
     await t.router.update(

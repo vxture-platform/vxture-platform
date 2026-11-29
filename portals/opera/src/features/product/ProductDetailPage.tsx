@@ -1,42 +1,12 @@
 "use client";
 
 /**
- * ProductDetailPage.tsx — 一个产品的接入：新建与配置都在这一页。
+ * Product management and integration views with separate field ownership.
  * @package @vxture/opera
  * @layer Presentation
  * @category Features - Product
- *
- * ── 2026-09-14：客户端注册并进来，密钥单独成面板 ──
- * owner:「产品接入页面，注册客户端需要填写的信息是不是都整合在产品接入的新建/配置页面，
- * 除了需要单独的密钥管理可以弹出单独面板，现在分散且重复。」
- *
- * 在这之前，接一个产品要走五个入口：目录页「登记产品」弹窗、本页「保存设置」、接入凭据页
- * 「注册客户端」、本页凭据抽屉里的「回调地址」与「授权页展示」两个弹窗。tenderforge 上线
- * 那天卡在的正是这里——回调地址登记错了，而改它的入口藏在抽屉里一枚图标按钮后面。
- *
- * 现在：
- *  - **新建与配置同一张页**（`/product/catalog/new` 与 `/product/catalog/:code`）。
- *  - **登录接入**是页内一个板块（`LoginClientsSection`）：每个渠道一组字段。
- *  - **一次保存一个事务**（`POST /api/products/onboarding` · `PUT /api/products/:id/onboarding`）：
- *    产品、边缘与回调、客户端要么一起生效要么都不生效。此前是两次串行 PUT 加三个弹窗。
- *    触及安全边界（回调 / 登出回跳白名单、scopes、PKCE、签发新客户端）时服务端要求二次验证，
- *    `runWithStepUp` 跑完仪式后重发同一个请求；只改名字不打扰。
- *  - **密钥只在「密钥管理」面板里动**（`SecretsDrawer`）：轮换 client_secret、登记 webhook
- *    签名密钥与引用。明文只出现一次。
- *  - **接入检查**抽屉（`LaunchDrawer`）接管了原「产品上线」页：复验、检查单、交给对方、确认上线。
- *
- * ── 2026-09-11 走查定下的排布（仍然有效）──
- *  1. 右侧摘要栏去掉，页面全宽，信息归到它所属的板块。
- *  2. 字段一律上下结构，说明收进帮助图标（`DetailForm.tsx`）。
- *  3. 板块内容与标题文字对齐，不顶头。
- *  5. 检查做成抽屉，按钮激活，不在页面底部堆信息。
- *  6. 底部统一操作区，上方一条分割线。
- *  7. 身份与可见性拆成两个板块。
- *  8. 名称用行业术语，标签抄目录页既有的那套词。
- *  9. 校验失败把对应的框染红，toast 点名，并滚到那个框。
- *
- * **不跳转**（owner 2026-09-11：「切记不能跳转」）：页面上的一切去处——检查项的「去处理」、
- * 密钥面板——都在本页就地打开。
+ * @author AI-Generated
+ * @date 2026-11-29
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -100,8 +70,11 @@ import {
 import { HealthDrawer } from "./HealthDrawer";
 import { LaunchDrawer, type ChecklistEntry } from "./LaunchDrawer";
 import { LoginClientsSection, clientFieldId } from "./LoginClientsSection";
+import {
+  ProductOperationsDrawer,
+  ProductOperationsSummary,
+} from "./ProductOperationsSection";
 import { ProductMetricsSection } from "./ProductMetricsSection";
-import { ProductOperationsSection } from "./ProductOperationsSection";
 import { SecretsDrawer } from "./SecretsDrawer";
 import {
   clientInputFrom,
@@ -334,18 +307,26 @@ const CLIENT_FIELD_LABEL: Record<string, string> = {
 
 export function ProductDetailPage({
   productCode,
+  surface = "management",
 }: {
   /** null = 新建（`/product/catalog/new`）。 */
   productCode: string | null;
+  surface?: "management" | "integration";
 }) {
   const isCreate = productCode === null;
   const tShared = useTranslations();
+  const t = useTranslations("productWorkspace");
+  const integration = surface === "integration";
+  const [editing, setEditing] = useState(isCreate);
+  const [personnelOpen, setPersonnelOpen] = useState(false);
+  const [personnelRevision, setPersonnelRevision] = useState(0);
   const locale = useLocale();
   /* 查表函数收 "zh" | "en"，next-intl 给的是 zh-CN / en-US。 */
   const typeLocale = locale.startsWith("en") ? "en" : "zh";
   const { toast } = useToast();
   const { can } = useOperatorSession();
-  const canManage = can(MANAGE);
+  const hasManagePermission = can(MANAGE);
+  const canManage = hasManagePermission && editing;
   const canMaintain = can(MAINTAIN);
   const { runWithStepUp } = useStepUp();
   const router = useRouter();
@@ -371,7 +352,8 @@ export function ProductDetailPage({
    * 产品码能不能改：新建时直接填；草稿态可改，启用之后锁定（owner 2026-09-11）。
    * 界面这道只是不给改的入口，**判据在 BFF**——它锁行再判状态。
    */
-  const codeEditable = canManage && (isCreate || product?.state === "draft");
+  const codeEditable =
+    !integration && canManage && (isCreate || product?.state === "draft");
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
 
@@ -476,19 +458,35 @@ export function ProductDetailPage({
      板块在数据读完之后才渲染，浏览器自己的锚点滚动那一刻找不到它，所以这里补一次。 */
   useEffect(() => {
     if (load.kind !== "ready" || !product || arrivalHandled.current) return;
+    const integrationHash = [
+      "#section-login",
+      "#section-edge",
+      "#section-metrics",
+    ];
+    if (
+      !integration &&
+      (["checks", "secrets"].includes(panel ?? "") ||
+        integrationHash.includes(window.location.hash))
+    ) {
+      router.replace(
+        `/product/integration/${encodeURIComponent(product.productCode)}${window.location.search}${window.location.hash}`,
+      );
+      return;
+    }
     arrivalHandled.current = true;
     if (panel === "checks") setCheckOpen(true);
     if (panel === "health") setHealthOpen(true);
     if (panel === "secrets") setSecretsOpen(true);
     const hash = window.location.hash;
-    if (hash.startsWith("#section-")) {
+    if (hash.startsWith("#section-") && integration) {
+      if (hasManagePermission) setEditing(true);
       requestAnimationFrame(() =>
         document
           .getElementById(hash.slice(1))
           ?.scrollIntoView({ block: "start", behavior: "smooth" }),
       );
     }
-  }, [load.kind, panel, product]);
+  }, [load.kind, panel, product, integration, router, hasManagePermission]);
 
   function fieldMeta(
     field: string,
@@ -526,7 +524,7 @@ export function ProductDetailPage({
     setPendingCode(null);
     setSaving(true);
     setErrors({});
-    const payload = {
+    const fullPayload = {
       product: {
         productCode:
           codeEditable || !product
@@ -555,6 +553,14 @@ export function ProductDetailPage({
       },
       clients: clientDrafts.map(clientInputFrom),
     };
+    const { integrationMode, ...managementFields } = fullPayload.product;
+    const payload = integration
+      ? {
+          product: { integrationMode },
+          edge: fullPayload.edge,
+          clients: fullPayload.clients,
+        }
+      : { product: managementFields };
     try {
       /* 触及安全边界时服务端回 403 step_up_required，`runWithStepUp` 跑完仪式后重发
        **同一个请求**——判定在服务端任何写之前，不存在「前半截已写」。 */
@@ -569,7 +575,7 @@ export function ProductDetailPage({
       /* 新建完、或改了产品码：本页地址按旧码寻址，得换到新地址去。 */
       const next =
         !product || result.product.productCode !== product.productCode
-          ? `/product/catalog/${encodeURIComponent(result.product.productCode)}`
+          ? `/product/${integration ? "integration" : "catalog"}/${encodeURIComponent(result.product.productCode)}`
           : null;
 
       if (result.issuedSecrets.length > 0) {
@@ -603,6 +609,7 @@ export function ProductDetailPage({
         router.replace(next);
         return;
       }
+      setEditing(false);
       await reload();
     } catch (error) {
       /* 取消仪式不是失败——弹一句「保存失败」会让人以为点错了什么。 */
@@ -755,6 +762,13 @@ export function ProductDetailPage({
     }
     if (href.startsWith("#")) {
       setCheckOpen(false);
+      if (!integration && product) {
+        router.push(
+          `/product/integration/${encodeURIComponent(product.productCode)}${href}`,
+        );
+        return;
+      }
+      if (hasManagePermission) setEditing(true);
       requestAnimationFrame(() =>
         document
           .getElementById(href.slice(1))
@@ -965,12 +979,12 @@ export function ProductDetailPage({
     <ViewHeader
       icon="package"
       title={
-        isCreate ? "接入产品" : (product?.productName ?? productCode ?? "")
+        isCreate
+          ? t("createProduct")
+          : `${integration ? t("integrationTitle") : t("managementTitle")} · ${product?.productName ?? productCode ?? ""}`
       }
       description={
-        isCreate
-          ? "登记、边缘与回调、登录客户端一次填完。保存后是草稿，跑通接入检查再上线。"
-          : (product?.productCode ?? undefined)
+        isCreate ? t("createHint") : (product?.productCode ?? undefined)
       }
       secondary={
         product ? (
@@ -999,14 +1013,30 @@ export function ProductDetailPage({
       action={
         <div className="flex items-center gap-sm">
           <Button asChild variant="outline">
-            <Link href="/product/catalog">
+            <Link
+              href={integration ? "/product/integration" : "/product/catalog"}
+            >
               <Icon name="arrow-left" size="xs" aria-hidden="true" />
-              返回目录
+              {t("backToList")}
             </Link>
           </Button>
+          {product ? (
+            <Button asChild variant="outline">
+              <Link
+                href={`/product/${integration ? "catalog" : "integration"}/${encodeURIComponent(product.productCode)}`}
+              >
+                {integration ? t("viewManagement") : t("viewIntegration")}
+              </Link>
+            </Button>
+          ) : null}
+          {hasManagePermission && !editing ? (
+            <Button type="button" onClick={() => setEditing(true)}>
+              {t("edit")}
+            </Button>
+          ) : null}
           {/* 常用操作提到头部（owner 2026-09-16「操作区减得太过分」）：页面很长，
               底部那组按钮要滚到底才看得到。底部的保留，两处打开的是同一个抽屉。 */}
-          {product ? (
+          {product && integration ? (
             <>
               <Button
                 type="button"
@@ -1038,6 +1068,10 @@ export function ProductDetailPage({
                 <Icon name="key" size="xs" aria-hidden="true" />
                 密钥管理
               </Button>
+            </>
+          ) : null}
+          {product && !integration ? (
+            <>
               {/* 升级维护的入口就在这一排（owner 2026-09-28「暂停和恢复入口没有找到」）：
                   维护中 → 主按钮「结束维护」；已上线且不在维护中 → 「开始升级维护」。
                   没上线的产品官网本来就不卖，没有可维护的东西。 */}
@@ -1064,52 +1098,53 @@ export function ProductDetailPage({
               ) : null}
             </>
           ) : null}
-          {product ? (
+          {product && !integration ? (
             <ActionMenu
               label={`${product.productName} 操作`}
               disabled={applying}
               items={[
                 ...productJumps,
-                ...(canManage ? lifecycleActions : []).map((action, index) =>
-                  action.id === "launch"
-                    ? {
-                        /* 上线只有一条路：接入检查抽屉里的「确认上线」，它会先重跑复验。
-                         菜单里这一项把抽屉打开，而不是另走一遍没有复验的状态切换。 */
-                        id: action.id,
-                        separatorBefore: index === 0,
-                        label: action.label,
-                        icon: action.icon,
-                        onSelect: () => setCheckOpen(true),
-                      }
-                    : action.danger
+                ...(hasManagePermission ? lifecycleActions : []).map(
+                  (action, index) =>
+                    action.id === "launch"
                       ? {
+                          /* 上线只有一条路：接入检查抽屉里的「确认上线」，它会先重跑复验。
+                         菜单里这一项把抽屉打开，而不是另走一遍没有复验的状态切换。 */
                           id: action.id,
                           separatorBefore: index === 0,
                           label: action.label,
                           icon: action.icon,
-                          danger: true as const,
-                          confirm: {
-                            verb: action.destructive.verb,
-                            target: product.productName,
-                            consequence: action.destructive.consequence,
-                            onConfirm: () => void applyLifecycle(action),
-                          },
+                          onSelect: () => setCheckOpen(true),
                         }
-                      : action.advisory
+                      : action.danger
                         ? {
                             id: action.id,
                             separatorBefore: index === 0,
                             label: action.label,
                             icon: action.icon,
-                            onSelect: () => setAdvisory(action),
+                            danger: true as const,
+                            confirm: {
+                              verb: action.destructive.verb,
+                              target: product.productName,
+                              consequence: action.destructive.consequence,
+                              onConfirm: () => void applyLifecycle(action),
+                            },
                           }
-                        : {
-                            id: action.id,
-                            separatorBefore: index === 0,
-                            label: action.label,
-                            icon: action.icon,
-                            onSelect: () => void applyLifecycle(action),
-                          },
+                        : action.advisory
+                          ? {
+                              id: action.id,
+                              separatorBefore: index === 0,
+                              label: action.label,
+                              icon: action.icon,
+                              onSelect: () => setAdvisory(action),
+                            }
+                          : {
+                              id: action.id,
+                              separatorBefore: index === 0,
+                              label: action.label,
+                              icon: action.icon,
+                              onSelect: () => void applyLifecycle(action),
+                            },
                 ),
               ]}
             />
@@ -1182,596 +1217,777 @@ export function ProductDetailPage({
             }
           />
         ) : null}
-        <form onSubmit={save} className="flex min-w-0 flex-col gap-2xl">
-          {/* ── 基本信息 ─────────────────────────────────────────────────── */}
-          <div id="section-basic">
-            <Section icon="database" title="基本信息" level={2}>
+        {!editing && product ? (
+          <>
+            <Section
+              title={integration ? t("integrationTitle") : t("basicTitle")}
+              level={2}
+            >
               <SectionBody>
-                <FieldGrid>
-                  <FormField
-                    id="pd-code"
-                    label="产品代码"
-                    required={codeEditable}
-                    error={errors["productCode"]}
-                    help={
-                      isCreate
-                        ? "产品在平台内外的身份：授权主体、S2S 令牌的 act.sub、默认边缘域名都按它走。小写字母、数字与连字符。"
-                        : codeEditable
-                          ? "草稿状态可以改，点「修改」解锁；启用之后彻底锁定。改动会同时处理已经按这个码建立的配置。"
-                          : "已启用，不可再改。它的客户端配置、边缘路由与已售订阅都按这个码在走。"
-                    }
-                  >
-                    {/* 三态（新建另算）。owner 2026-09-11：「给所有锁定条目，增加修改按钮
-                        激活修改，防止误操作」「在已发布产品，该按钮隐藏，直接锁定无法修改」。 */}
-                    {isCreate || (codeEditable && codeUnlocked) ? (
-                      <Input
-                        id="pd-code"
-                        value={draft?.productCode ?? ""}
-                        autoFocus={!isCreate}
-                        disabled={!canManage}
-                        aria-invalid={!!errors["productCode"]}
-                        className="font-mono text-code"
-                        onChange={(e) =>
-                          draft &&
-                          setDraft({ ...draft, productCode: e.target.value })
-                        }
-                      />
-                    ) : (
-                      <LockedInput
-                        id="pd-code"
-                        locked
-                        value={draft?.productCode ?? product?.productCode ?? ""}
-                        className="font-mono text-code"
-                        {...(codeEditable
-                          ? { onUnlock: () => setCodeUnlocked(true) }
-                          : {})}
-                      />
-                    )}
-                  </FormField>
-
-                  <FormField
-                    id="pd-category"
-                    label="产品分类"
-                    error={errors["categoryId"]}
-                    help="目录归属。不选则归入未分类。"
-                  >
-                    <NativeSelect
-                      id="pd-category"
-                      value={draft?.categoryId ?? ""}
-                      disabled={!canManage}
-                      aria-invalid={!!errors["categoryId"]}
-                      onChange={(e) =>
-                        draft &&
-                        setDraft({ ...draft, categoryId: e.target.value })
-                      }
-                    >
-                      <option value="">未分类</option>
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </NativeSelect>
-                  </FormField>
-
-                  <FormField
-                    id="pd-icon"
-                    label="产品图标"
-                    group
-                    help="PNG / WebP / JPEG，不超过 256KB。不传则 console 显示产品名首字母。"
-                  >
-                    {product ? (
-                      <div className="flex items-center gap-sm">
-                        {/* 预览：地址带版本号，换图会换地址，所以不会显示到旧图。 */}
-                        {product.iconVersion ? (
-                          <img
-                            src={`/api/products/${encodeURIComponent(product.id)}/icon?v=${encodeURIComponent(product.iconVersion)}`}
-                            alt=""
-                            aria-hidden="true"
-                            className="size-control-md shrink-0 rounded-lg object-cover"
-                          />
-                        ) : (
-                          <span
-                            aria-hidden="true"
-                            className="flex size-control-md shrink-0 items-center justify-center rounded-lg bg-muted text-label-small text-muted-foreground"
-                          >
-                            {product.productName.slice(0, 2).toUpperCase()}
-                          </span>
-                        )}
-                        {canManage ? (
-                          <>
-                            <FileTrigger
-                              accept={ICON_ACCEPT.join(",")}
-                              disabled={uploadingIcon}
-                              onSelect={(files) => {
-                                const f = files[0];
-                                if (f) void uploadIcon(f);
-                              }}
-                            >
-                              {uploadingIcon ? "上传中…" : "上传图标"}
-                            </FileTrigger>
-                            {product.iconVersion ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="md"
-                                disabled={uploadingIcon}
-                                onClick={() => void removeIcon()}
-                              >
-                                移除
-                              </Button>
-                            ) : null}
-                          </>
-                        ) : null}
+                <DetailList>
+                  <DetailRow label={t("productCode")}>
+                    {product.productCode}
+                  </DetailRow>
+                  <DetailRow label={t("productName")}>
+                    {product.productName}
+                  </DetailRow>
+                  {integration ? (
+                    <>
+                      <DetailRow label={t("integrationMode")}>
+                        {product.integrationMode}
+                      </DetailRow>
+                      <DetailRow label={t("edgeDomain")}>
+                        {webhook?.edgeDomain || derivedDomain}
+                      </DetailRow>
+                      <DetailRow label={t("upstream")}>
+                        {webhook?.edgeUpstream || t("notConfigured")}
+                      </DetailRow>
+                      <DetailRow label="Webhook">
+                        {webhook?.webhookUrl || t("notConfigured")}
+                      </DetailRow>
+                      <DetailRow label={t("homeUrl")}>
+                        {webhook?.homeUrl || t("notConfigured")}
+                      </DetailRow>
+                    </>
+                  ) : (
+                    <>
+                      <DetailRow label={t("homeUrl")}>
+                        {webhook?.homeUrl || t("notConfigured")}
+                      </DetailRow>
+                      <DetailRow label={t("nickname")}>
+                        {product.productNick || "—"}
+                      </DetailRow>
+                      <DetailRow label={t("layer")}>
+                        {product.layer || "—"}
+                      </DetailRow>
+                      <DetailRow label={t("type")}>
+                        {productTypeLabel(product.productType, typeLocale)}
+                      </DetailRow>
+                      <DetailRow label={t("category")}>
+                        {categories.find((c) => c.id === product.categoryId)
+                          ?.name || "—"}
+                      </DetailRow>
+                      <DetailRow label={t("description")}>
+                        {product.description || "—"}
+                      </DetailRow>
+                      <DetailRow label={t("provider")}>
+                        {product.originProvider || "—"}
+                      </DetailRow>
+                      <DetailRow label={t("standalone")}>
+                        {product.standaloneSubscribable ? t("yes") : t("no")}
+                      </DetailRow>
+                      <DetailRow label={t("customerVisible")}>
+                        {product.isCustomerVisible ? t("yes") : t("no")}
+                      </DetailRow>
+                      <DetailRow label={t("origin")}>
+                        {product.origin}
+                      </DetailRow>
+                      <DetailRow label={t("surfaces")}>
+                        {product.surfaces.join(" / ") || "—"}
+                      </DetailRow>
+                      <DetailRow label={t("workforceVisible")}>
+                        {product.isWorkforceVisible ? t("yes") : t("no")}
+                      </DetailRow>
+                    </>
+                  )}
+                </DetailList>
+              </SectionBody>
+            </Section>
+            {integration ? (
+              <Section title={t("loginTitle")} level={2}>
+                <SectionBody>
+                  {clients.length ? (
+                    clients.map((client) => (
+                      <div
+                        key={client.clientId}
+                        className="border-b border-border py-md"
+                      >
+                        <DetailList>
+                          <DetailRow label="client_id">
+                            {client.clientId}
+                          </DetailRow>
+                          <DetailRow label={t("realm")}>
+                            {client.realm} · {client.releaseChannel}
+                          </DetailRow>
+                          <DetailRow label={t("loginCallbacks")}>
+                            {client.redirectUris.join(" · ") || "—"}
+                          </DetailRow>
+                          <DetailRow label={t("logoutCallbacks")}>
+                            {client.postLogoutRedirectUris.join(" · ") || "—"}
+                          </DetailRow>
+                          <DetailRow label={t("backchannel")}>
+                            {client.backChannelLogoutUri || "—"}
+                          </DetailRow>
+                        </DetailList>
                       </div>
-                    ) : (
-                      <p className="text-body-small text-muted-foreground">
-                        保存后可以上传。
-                      </p>
-                    )}
-                  </FormField>
-
-                  <FormField
-                    id="pd-name"
-                    label="产品名称"
-                    required
-                    error={errors["productName"]}
-                  >
-                    <Input
-                      id="pd-name"
-                      value={draft?.productName ?? ""}
-                      disabled={!canManage}
-                      aria-invalid={!!errors["productName"]}
-                      onChange={(e) =>
-                        draft &&
-                        setDraft({ ...draft, productName: e.target.value })
-                      }
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="pd-nick"
-                    label="英文名称"
-                    help="外文名或简称。"
-                  >
-                    <Input
-                      id="pd-nick"
-                      value={draft?.productNick ?? ""}
-                      disabled={!canManage}
-                      onChange={(e) =>
-                        draft &&
-                        setDraft({ ...draft, productNick: e.target.value })
-                      }
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="pd-type"
-                    label="产品类型"
-                    required
-                    error={errors["productType"]}
-                  >
-                    <NativeSelect
-                      id="pd-type"
-                      value={draft?.productType ?? ""}
-                      disabled={!canManage}
-                      aria-invalid={!!errors["productType"]}
-                      onChange={(e) =>
-                        draft &&
-                        setDraft({
-                          ...draft,
-                          productType: e.target.value,
-                          /* 类型蕴含层（智能体族 ⇒ L3、平台族 ⇒ L2）：选了类型就把分层预选上。
-                             预填不是锁死——下拉仍可改，改错了登记处会按字段 400。 */
-                          layer:
-                            impliedLayerForType(e.target.value) ?? draft.layer,
-                        })
-                      }
-                    >
-                      {isCreate ? <option value="">请选择</option> : null}
-                      {PRODUCT_TYPE_DEFS.map((d) => (
-                        <option key={d.value} value={d.value}>
-                          {productTypeLabel(d.value, typeLocale)}
-                        </option>
-                      ))}
-                    </NativeSelect>
-                  </FormField>
-
-                  {/* 分层与类型并列：类型说「是什么」，分层说「在栈里站哪一层」。分层是
-                      定位的唯一权威，类型的平台 / 智能体那一半由它蕴含（owner 2026-10-04）。
-                      登记时必填、没有「未分类」；选项与预填的规则在 layer-field.ts。 */}
-                  <FormField
-                    id="pd-layer"
-                    label="产品分层"
-                    required={isCreate}
-                    error={errors["layer"]}
-                    help="智能体是 L3，域平台是 L2；分层决定它能否被别的套餐绑定、在官网进哪个分区"
-                  >
-                    <NativeSelect
-                      id="pd-layer"
-                      value={draft?.layer ?? ""}
-                      disabled={!canManage}
-                      required={isCreate}
-                      aria-invalid={!!errors["layer"]}
-                      onChange={(e) =>
-                        draft && setDraft({ ...draft, layer: e.target.value })
-                      }
-                    >
-                      {/* 新建时第一项是提示，不是「未分类」：分层必填。CHOICES 不是 DEFS——
-                          L1 是平台基础环境，不是商品，库上拦着活的 L1 产品。 */}
-                      {isCreate ? <option value="">请选择</option> : null}
-                      {layerOptions(
-                        { isCreate, currentLayer: product?.layer ?? null },
-                        typeLocale,
-                        { unclassified: tShared("common.uncategorized") },
-                      ).map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </NativeSelect>
-                  </FormField>
-
-                  {/* 接入方式与接入来源并列，但答的是两件事：来源说「谁做的」，
-                      接入方式说「平台向它下发东西吗」。合作方产品照样可以收下发，
-                      自研产品也可以只用统一登录——所以不能拿来源推接入方式。 */}
-                  <FormField
-                    id="pd-integration-mode"
-                    label="接入方式"
-                    help="选「仅统一登录」= 平台不向它下发任何东西，回调栏将不可登记；admin 的接入态也据此显示「无需接入」而不是「待配置」"
-                  >
-                    <NativeSelect
-                      id="pd-integration-mode"
-                      value={draft?.integrationMode ?? "platform_managed"}
-                      disabled={!canManage}
-                      onChange={(e) =>
-                        draft &&
-                        setDraft({
-                          ...draft,
-                          integrationMode: e.target
-                            .value as ProductIntegrationMode,
-                        })
-                      }
-                    >
-                      <option value="platform_managed">
-                        完整接入（收开通 / 权益 / 用量回调）
-                      </option>
-                      <option value="login_only">
-                        仅统一登录（平台不下发任何东西）
-                      </option>
-                    </NativeSelect>
-                  </FormField>
-
-                  <FormField id="pd-origin" label="接入来源">
-                    <NativeSelect
-                      id="pd-origin"
-                      value={draft?.origin ?? "self"}
-                      disabled={!canManage}
-                      onChange={(e) =>
-                        draft && setDraft({ ...draft, origin: e.target.value })
-                      }
-                    >
-                      <option value="self">自研</option>
-                      <option value="third_party">第三方</option>
-                      <option value="other">其它</option>
-                    </NativeSelect>
-                  </FormField>
-
-                  {draft?.origin === "third_party" ? (
-                    <FormField
-                      id="pd-provider"
-                      label="供应方"
-                      required
-                      error={errors["originProvider"]}
-                    >
-                      <Input
-                        id="pd-provider"
-                        value={draft.originProvider}
-                        disabled={!canManage}
-                        aria-invalid={!!errors["originProvider"]}
-                        onChange={(e) =>
-                          setDraft({ ...draft, originProvider: e.target.value })
-                        }
-                      />
-                    </FormField>
-                  ) : null}
-
-                  <FormField id="pd-desc" label="产品介绍" full>
-                    <Textarea
-                      id="pd-desc"
-                      rows={2}
-                      maxLength={100}
-                      value={draft?.description ?? ""}
-                      disabled={!canManage}
-                      onChange={(e) =>
-                        draft &&
-                        setDraft({ ...draft, description: e.target.value })
-                      }
-                    />
-                  </FormField>
-                </FieldGrid>
-
-                {product ? (
-                  <p className="text-body-small text-muted-foreground">
-                    创建于 {formatDateTime(product.createdAt, locale)} ·
-                    最近更新 {formatDateTime(product.updatedAt, locale)}
-                  </p>
-                ) : null}
-              </SectionBody>
-            </Section>
-          </div>
-
-          {/* ── 可见性与终端 ─────────────────────────────────────────────── */}
-          <div id="section-visibility">
-            <Section icon="eye" title="可见性与终端" level={2}>
-              <SectionBody>
-                <FieldGrid>
-                  <div className="flex min-w-0 flex-col gap-sm">
-                    <SectionHeader level={3} title="可见性" />
-                    {/* 客户域可见性归 admin 的产品目录（owner 2026-10-04）。这里不放一个
-                        灰掉的开关——灰开关读不出「不能改」还是「还没轮到你改」；同一行形状
-                        里放当前值与一句去处，运维者知道去哪改。新建时显示列默认值。 */}
-                    <div className="flex h-control-md items-center justify-between gap-sm rounded-md border border-border px-sm">
-                      <span className="flex min-w-0 items-center gap-2xs">
-                        <span className="truncate text-body-small">客户域</span>
-                        <HelpHint label="客户域">
-                          这个产品在 console
-                          与官网出不出现，由运营平台（admin）的产品目录设置，运维台只显示。
-                        </HelpHint>
-                      </span>
-                      <Badge variant="outline">
-                        {product
-                          ? product.isCustomerVisible
-                            ? "可见"
-                            : "不可见"
-                          : "默认可见"}
-                      </Badge>
-                    </div>
-                    <ToggleRow
-                      id="pd-workforce"
-                      label="运营域"
-                      help="admin / opera 里是否列出它。"
-                      checked={draft?.isWorkforceVisible ?? false}
-                      disabled={!canManage}
-                      onChange={(v) =>
-                        draft && setDraft({ ...draft, isWorkforceVisible: v })
-                      }
-                    />
-                    <ToggleRow
-                      id="pd-standalone"
-                      label="可独立订阅"
-                      help="关掉后只能随套餐捆绑售卖，不单独出现在订阅页。"
-                      checked={draft?.standaloneSubscribable ?? false}
-                      disabled={!canManage}
-                      onChange={(v) =>
-                        draft &&
-                        setDraft({ ...draft, standaloneSubscribable: v })
-                      }
-                    />
-                  </div>
-
-                  <div className="flex min-w-0 flex-col gap-sm">
-                    <SectionHeader level={3} title="终端支持" />
-                    {PRODUCT_SURFACE_DEFS.map((d) => (
-                      <ToggleRow
-                        key={d.value}
-                        id={`pd-surface-${d.value}`}
-                        label={productSurfaceLabel(d.value, typeLocale)}
-                        checked={draft?.surfaces.includes(d.value) ?? false}
-                        disabled={!canManage}
-                        onChange={(v) => toggleSurface(d.value, v)}
-                      />
-                    ))}
-                  </div>
-                </FieldGrid>
-              </SectionBody>
-            </Section>
-          </div>
-
-          {/* ── 边缘路由与回调 ───────────────────────────────────────────── */}
-          <div id="section-edge">
-            <Section icon="plug" title="边缘路由与回调" level={2}>
-              <SectionBody>
-                <FieldGrid>
-                  <FormField
-                    id="pd-domain"
-                    label="边缘域名"
-                    error={errors["edgeDomain"]}
-                    help="留空则按产品码推导。异 apex 的产品在这里改。DNS 记录需自行创建。"
-                  >
-                    <CopyableInput
-                      id="pd-domain"
-                      value={edgeDraft?.edgeDomain ?? ""}
-                      disabled={!canManage}
-                      aria-invalid={!!errors["edgeDomain"]}
-                      placeholder={derivedDomain}
-                      className="font-mono text-code"
-                      onChange={(e) =>
-                        edgeDraft &&
-                        setEdgeDraft({
-                          ...edgeDraft,
-                          edgeDomain: e.target.value,
-                        })
-                      }
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="pd-upstream"
-                    label="边缘上游"
-                    error={errors["edgeUpstream"]}
-                    help="host:port，不带协议或路径。留空则不进边缘路由表。"
-                  >
-                    <CopyableInput
-                      id="pd-upstream"
-                      value={edgeDraft?.edgeUpstream ?? ""}
-                      disabled={!canManage}
-                      aria-invalid={!!errors["edgeUpstream"]}
-                      placeholder="<tailnet-ip>:4050"
-                      className="font-mono text-code"
-                      onChange={(e) =>
-                        edgeDraft &&
-                        setEdgeDraft({
-                          ...edgeDraft,
-                          edgeUpstream: e.target.value,
-                        })
-                      }
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="pd-callback"
-                    label="回调地址"
-                    error={errors["webhookUrl"]}
-                    help={`平台向产品投递开通 / 停用事件的地址。路径固定为 ${WEBHOOK_PATH}（所有产品同一个，变的只有域名）。留空即撤销登记。签名密钥在「密钥管理」。`}
-                  >
-                    <CopyableInput
-                      id="pd-callback"
-                      value={edgeDraft?.webhookUrl ?? ""}
-                      disabled={!canManage}
-                      aria-invalid={!!errors["webhookUrl"]}
-                      placeholder={`https://${domainForHints}${WEBHOOK_PATH}`}
-                      className="font-mono text-code"
-                      onChange={(e) =>
-                        edgeDraft &&
-                        setEdgeDraft({
-                          ...edgeDraft,
-                          webhookUrl: e.target.value,
-                        })
-                      }
-                    />
-                  </FormField>
-
-                  <FormField
-                    id="pd-home"
-                    label="产品主页"
-                    error={errors["homeUrl"]}
-                    help="展示用。"
-                  >
-                    <CopyableInput
-                      id="pd-home"
-                      value={edgeDraft?.homeUrl ?? ""}
-                      disabled={!canManage}
-                      aria-invalid={!!errors["homeUrl"]}
-                      placeholder={`https://${domainForHints}`}
-                      className="font-mono text-code"
-                      onChange={(e) =>
-                        edgeDraft &&
-                        setEdgeDraft({ ...edgeDraft, homeUrl: e.target.value })
-                      }
-                    />
-                  </FormField>
-                </FieldGrid>
-              </SectionBody>
-            </Section>
-          </div>
-
-          {/* ── 登录接入 ─────────────────────────────────────────────────── */}
-          <div id="section-login">
-            <Section icon="fingerprint" title="登录接入" level={2}>
-              <SectionBody>
-                <LoginClientsSection
-                  drafts={clientDrafts}
-                  onChange={setClientDrafts}
-                  errors={errors}
-                  canManage={canManage}
-                  productCode={draft?.productCode ?? ""}
-                  productName={draft?.productName ?? ""}
-                  edgeDomain={domainForHints}
-                  busyClientId={busyClientId}
-                  {...(product
-                    ? {
-                        onToggleState: (id: string, next: ClientState) =>
-                          void toggleClientState(id, next),
-                      }
-                    : {})}
-                />
-              </SectionBody>
-            </Section>
-          </div>
-
-          {/* ── 计量指标 ─────────────────────────────────────────────────── */}
-          <div id="section-operations">
-            {product && (product.layer === "L2" || product.layer === "L3") ? (
-              <ProductOperationsSection
-                productId={product.id}
-                canManage={canManage}
-              />
-            ) : null}
-          </div>
-          <div id="section-metrics">
-            <Section icon="gauge" title="计量指标" level={2}>
-              <SectionBody>
-                {product ? (
-                  <ProductMetricsSection
-                    key={product.id}
+                    ))
+                  ) : (
+                    <p>{t("noClients")}</p>
+                  )}
+                </SectionBody>
+              </Section>
+            ) : product.layer === "L2" || product.layer === "L3" ? (
+              <Section title={t("personnelTitle")} level={2}>
+                <SectionBody>
+                  <ProductOperationsSummary
+                    key={personnelRevision}
                     productId={product.id}
-                    productName={product.productName}
-                    canManage={canManage}
                   />
-                ) : (
-                  <p className="text-body-small text-muted-foreground">
-                    保存后配置。指标键是跨仓契约，产品按这个键上报用量。
-                  </p>
-                )}
-              </SectionBody>
-            </Section>
-          </div>
-
-          {/* ── 底部操作区 ─────────────────────────────────────────────────
-              owner：上方一条分割线，放弃 / 接入检查 / 保存设置都在这里。 */}
-          <div className="flex flex-col gap-lg">
-            <Separator />
-            <div className="flex flex-wrap items-center justify-between gap-md">
-              <div className="flex items-center gap-sm">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!product}
-                  onClick={() => setCheckOpen(true)}
-                >
-                  <Icon name="list-checks" size="xs" aria-hidden="true" />
-                  接入检查
-                  {pendingRequired.length > 0 ? (
-                    <Badge variant="outline">{pendingRequired.length}</Badge>
-                  ) : null}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!product}
-                  onClick={() => setSecretsOpen(true)}
-                >
-                  <Icon name="key" size="xs" aria-hidden="true" />
-                  密钥管理
-                </Button>
-                {!product ? (
-                  <span className="text-body-small text-muted-foreground">
-                    保存后可用
-                  </span>
-                ) : null}
-              </div>
-              {canManage ? (
-                <div className="flex items-center gap-sm">
-                  {/* 「放弃」= 丢掉本地改动、按库里的重读一遍（新建时回到空白）。 */}
                   <Button
                     type="button"
-                    variant="ghost"
-                    disabled={saving}
-                    onClick={() => void reload()}
+                    variant="outline"
+                    onClick={() => setPersonnelOpen(true)}
                   >
-                    放弃
+                    {t("managePersonnel")}
                   </Button>
-                  <Button type="submit" disabled={saving}>
-                    {saving ? "保存中…" : product ? "保存设置" : "创建草稿"}
-                  </Button>
-                </div>
-              ) : null}
+                </SectionBody>
+              </Section>
+            ) : null}
+          </>
+        ) : null}
+        {integration && !editing && product ? (
+          <Section title={t("metricsTitle")} level={2}>
+            <SectionBody>
+              <ProductMetricsSection
+                key={product.id}
+                productId={product.id}
+                productName={product.productName}
+                canManage={false}
+              />
+            </SectionBody>
+          </Section>
+        ) : null}
+        <form onSubmit={save} className="flex min-w-0 flex-col gap-2xl">
+          {/* ── 基本信息 ─────────────────────────────────────────────────── */}
+          {!integration && editing ? (
+            <>
+              <div id="section-basic">
+                <Section icon="database" title="基本信息" level={2}>
+                  <SectionBody>
+                    <FieldGrid>
+                      <FormField
+                        id="pd-code"
+                        label="产品代码"
+                        required={codeEditable}
+                        error={errors["productCode"]}
+                        help={
+                          isCreate
+                            ? "产品在平台内外的身份：授权主体、S2S 令牌的 act.sub、默认边缘域名都按它走。小写字母、数字与连字符。"
+                            : codeEditable
+                              ? "草稿状态可以改，点「修改」解锁；启用之后彻底锁定。改动会同时处理已经按这个码建立的配置。"
+                              : "已启用，不可再改。它的客户端配置、边缘路由与已售订阅都按这个码在走。"
+                        }
+                      >
+                        {/* 三态（新建另算）。owner 2026-09-11：「给所有锁定条目，增加修改按钮
+                        激活修改，防止误操作」「在已发布产品，该按钮隐藏，直接锁定无法修改」。 */}
+                        {isCreate || (codeEditable && codeUnlocked) ? (
+                          <Input
+                            id="pd-code"
+                            value={draft?.productCode ?? ""}
+                            autoFocus={!isCreate}
+                            disabled={!canManage}
+                            aria-invalid={!!errors["productCode"]}
+                            className="font-mono text-code"
+                            onChange={(e) =>
+                              draft &&
+                              setDraft({
+                                ...draft,
+                                productCode: e.target.value,
+                              })
+                            }
+                          />
+                        ) : (
+                          <LockedInput
+                            id="pd-code"
+                            locked
+                            value={
+                              draft?.productCode ?? product?.productCode ?? ""
+                            }
+                            className="font-mono text-code"
+                            {...(codeEditable
+                              ? { onUnlock: () => setCodeUnlocked(true) }
+                              : {})}
+                          />
+                        )}
+                      </FormField>
+
+                      <FormField
+                        id="pd-category"
+                        label="产品分类"
+                        error={errors["categoryId"]}
+                        help="目录归属。不选则归入未分类。"
+                      >
+                        <NativeSelect
+                          id="pd-category"
+                          value={draft?.categoryId ?? ""}
+                          disabled={!canManage}
+                          aria-invalid={!!errors["categoryId"]}
+                          onChange={(e) =>
+                            draft &&
+                            setDraft({ ...draft, categoryId: e.target.value })
+                          }
+                        >
+                          <option value="">未分类</option>
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </FormField>
+
+                      <FormField
+                        id="pd-icon"
+                        label="产品图标"
+                        group
+                        help="PNG / WebP / JPEG，不超过 256KB。不传则 console 显示产品名首字母。"
+                      >
+                        {product ? (
+                          <div className="flex items-center gap-sm">
+                            {/* 预览：地址带版本号，换图会换地址，所以不会显示到旧图。 */}
+                            {product.iconVersion ? (
+                              <img
+                                src={`/api/products/${encodeURIComponent(product.id)}/icon?v=${encodeURIComponent(product.iconVersion)}`}
+                                alt=""
+                                aria-hidden="true"
+                                className="size-control-md shrink-0 rounded-lg object-cover"
+                              />
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                className="flex size-control-md shrink-0 items-center justify-center rounded-lg bg-muted text-label-small text-muted-foreground"
+                              >
+                                {product.productName.slice(0, 2).toUpperCase()}
+                              </span>
+                            )}
+                            {canManage ? (
+                              <>
+                                <FileTrigger
+                                  accept={ICON_ACCEPT.join(",")}
+                                  disabled={uploadingIcon}
+                                  onSelect={(files) => {
+                                    const f = files[0];
+                                    if (f) void uploadIcon(f);
+                                  }}
+                                >
+                                  {uploadingIcon ? "上传中…" : "上传图标"}
+                                </FileTrigger>
+                                {product.iconVersion ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="md"
+                                    disabled={uploadingIcon}
+                                    onClick={() => void removeIcon()}
+                                  >
+                                    移除
+                                  </Button>
+                                ) : null}
+                              </>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <p className="text-body-small text-muted-foreground">
+                            保存后可以上传。
+                          </p>
+                        )}
+                      </FormField>
+
+                      <FormField
+                        id="pd-name"
+                        label="产品名称"
+                        required
+                        error={errors["productName"]}
+                      >
+                        <Input
+                          id="pd-name"
+                          value={draft?.productName ?? ""}
+                          disabled={!canManage}
+                          aria-invalid={!!errors["productName"]}
+                          onChange={(e) =>
+                            draft &&
+                            setDraft({ ...draft, productName: e.target.value })
+                          }
+                        />
+                      </FormField>
+
+                      <FormField
+                        id="pd-nick"
+                        label="英文名称"
+                        help="外文名或简称。"
+                      >
+                        <Input
+                          id="pd-nick"
+                          value={draft?.productNick ?? ""}
+                          disabled={!canManage}
+                          onChange={(e) =>
+                            draft &&
+                            setDraft({ ...draft, productNick: e.target.value })
+                          }
+                        />
+                      </FormField>
+
+                      <FormField
+                        id="pd-type"
+                        label="产品类型"
+                        required
+                        error={errors["productType"]}
+                      >
+                        <NativeSelect
+                          id="pd-type"
+                          value={draft?.productType ?? ""}
+                          disabled={!canManage}
+                          aria-invalid={!!errors["productType"]}
+                          onChange={(e) =>
+                            draft &&
+                            setDraft({
+                              ...draft,
+                              productType: e.target.value,
+                              /* 类型蕴含层（智能体族 ⇒ L3、平台族 ⇒ L2）：选了类型就把分层预选上。
+                             预填不是锁死——下拉仍可改，改错了登记处会按字段 400。 */
+                              layer:
+                                impliedLayerForType(e.target.value) ??
+                                draft.layer,
+                            })
+                          }
+                        >
+                          {isCreate ? <option value="">请选择</option> : null}
+                          {PRODUCT_TYPE_DEFS.map((d) => (
+                            <option key={d.value} value={d.value}>
+                              {productTypeLabel(d.value, typeLocale)}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </FormField>
+
+                      {/* 分层与类型并列：类型说「是什么」，分层说「在栈里站哪一层」。分层是
+                      定位的唯一权威，类型的平台 / 智能体那一半由它蕴含（owner 2026-10-04）。
+                      登记时必填、没有「未分类」；选项与预填的规则在 layer-field.ts。 */}
+                      <FormField
+                        id="pd-layer"
+                        label="产品分层"
+                        required={isCreate}
+                        error={errors["layer"]}
+                        help="智能体是 L3，域平台是 L2；分层决定它能否被别的套餐绑定、在官网进哪个分区"
+                      >
+                        <NativeSelect
+                          id="pd-layer"
+                          value={draft?.layer ?? ""}
+                          disabled={!canManage}
+                          required={isCreate}
+                          aria-invalid={!!errors["layer"]}
+                          onChange={(e) =>
+                            draft &&
+                            setDraft({ ...draft, layer: e.target.value })
+                          }
+                        >
+                          {/* 新建时第一项是提示，不是「未分类」：分层必填。CHOICES 不是 DEFS——
+                          L1 是平台基础环境，不是商品，库上拦着活的 L1 产品。 */}
+                          {isCreate ? <option value="">请选择</option> : null}
+                          {layerOptions(
+                            { isCreate, currentLayer: product?.layer ?? null },
+                            typeLocale,
+                            { unclassified: tShared("common.uncategorized") },
+                          ).map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </FormField>
+
+                      <FormField id="pd-origin" label="接入来源">
+                        <NativeSelect
+                          id="pd-origin"
+                          value={draft?.origin ?? "self"}
+                          disabled={!canManage}
+                          onChange={(e) =>
+                            draft &&
+                            setDraft({ ...draft, origin: e.target.value })
+                          }
+                        >
+                          <option value="self">自研</option>
+                          <option value="third_party">第三方</option>
+                          <option value="other">其它</option>
+                        </NativeSelect>
+                      </FormField>
+
+                      {draft?.origin === "third_party" ? (
+                        <FormField
+                          id="pd-provider"
+                          label="供应方"
+                          required
+                          error={errors["originProvider"]}
+                        >
+                          <Input
+                            id="pd-provider"
+                            value={draft.originProvider}
+                            disabled={!canManage}
+                            aria-invalid={!!errors["originProvider"]}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                originProvider: e.target.value,
+                              })
+                            }
+                          />
+                        </FormField>
+                      ) : null}
+
+                      <FormField id="pd-desc" label="产品介绍" full>
+                        <Textarea
+                          id="pd-desc"
+                          rows={2}
+                          maxLength={100}
+                          value={draft?.description ?? ""}
+                          disabled={!canManage}
+                          onChange={(e) =>
+                            draft &&
+                            setDraft({ ...draft, description: e.target.value })
+                          }
+                        />
+                      </FormField>
+                    </FieldGrid>
+
+                    {product ? (
+                      <p className="text-body-small text-muted-foreground">
+                        创建于 {formatDateTime(product.createdAt, locale)} ·
+                        最近更新 {formatDateTime(product.updatedAt, locale)}
+                      </p>
+                    ) : null}
+                  </SectionBody>
+                </Section>
+              </div>
+
+              {/* ── 可见性与终端 ─────────────────────────────────────────────── */}
+              <div id="section-visibility">
+                <Section icon="eye" title="可见性与终端" level={2}>
+                  <SectionBody>
+                    <FieldGrid>
+                      <div className="flex min-w-0 flex-col gap-sm">
+                        <SectionHeader level={3} title="可见性" />
+                        {/* 客户域可见性归 admin 的产品目录（owner 2026-10-04）。这里不放一个
+                        灰掉的开关——灰开关读不出「不能改」还是「还没轮到你改」；同一行形状
+                        里放当前值与一句去处，运维者知道去哪改。新建时显示列默认值。 */}
+                        <div className="flex h-control-md items-center justify-between gap-sm rounded-md border border-border px-sm">
+                          <span className="flex min-w-0 items-center gap-2xs">
+                            <span className="truncate text-body-small">
+                              客户域
+                            </span>
+                            <HelpHint label="客户域">
+                              这个产品在 console
+                              与官网出不出现，由运营平台（admin）的产品目录设置，运维台只显示。
+                            </HelpHint>
+                          </span>
+                          <Badge variant="outline">
+                            {product
+                              ? product.isCustomerVisible
+                                ? "可见"
+                                : "不可见"
+                              : "默认可见"}
+                          </Badge>
+                        </div>
+                        <ToggleRow
+                          id="pd-workforce"
+                          label="运营域"
+                          help="admin / opera 里是否列出它。"
+                          checked={draft?.isWorkforceVisible ?? false}
+                          disabled={!canManage}
+                          onChange={(v) =>
+                            draft &&
+                            setDraft({ ...draft, isWorkforceVisible: v })
+                          }
+                        />
+                        <ToggleRow
+                          id="pd-standalone"
+                          label="可独立订阅"
+                          help="关掉后只能随套餐捆绑售卖，不单独出现在订阅页。"
+                          checked={draft?.standaloneSubscribable ?? false}
+                          disabled={!canManage}
+                          onChange={(v) =>
+                            draft &&
+                            setDraft({ ...draft, standaloneSubscribable: v })
+                          }
+                        />
+                      </div>
+
+                      <div className="flex min-w-0 flex-col gap-sm">
+                        <SectionHeader level={3} title="终端支持" />
+                        {PRODUCT_SURFACE_DEFS.map((d) => (
+                          <ToggleRow
+                            key={d.value}
+                            id={`pd-surface-${d.value}`}
+                            label={productSurfaceLabel(d.value, typeLocale)}
+                            checked={draft?.surfaces.includes(d.value) ?? false}
+                            disabled={!canManage}
+                            onChange={(v) => toggleSurface(d.value, v)}
+                          />
+                        ))}
+                      </div>
+                    </FieldGrid>
+                  </SectionBody>
+                </Section>
+              </div>
+
+              {/* ── 边缘路由与回调 ───────────────────────────────────────────── */}
+            </>
+          ) : null}
+          {integration && editing ? (
+            <>
+              <Section title={t("integrationMode")} level={2}>
+                <SectionBody>
+                  <FieldGrid>
+                    <FormField
+                      id="pd-integration-mode"
+                      label="接入方式"
+                      help="选「仅统一登录」= 平台不向它下发任何东西，回调栏将不可登记；admin 的接入态也据此显示「无需接入」而不是「待配置」"
+                    >
+                      <NativeSelect
+                        id="pd-integration-mode"
+                        value={draft?.integrationMode ?? "platform_managed"}
+                        disabled={!canManage}
+                        onChange={(e) =>
+                          draft &&
+                          setDraft({
+                            ...draft,
+                            integrationMode: e.target
+                              .value as ProductIntegrationMode,
+                          })
+                        }
+                      >
+                        <option value="platform_managed">
+                          完整接入（收开通 / 权益 / 用量回调）
+                        </option>
+                        <option value="login_only">
+                          仅统一登录（平台不下发任何东西）
+                        </option>
+                      </NativeSelect>
+                    </FormField>
+                  </FieldGrid>
+                </SectionBody>
+              </Section>
+              <div id="section-edge">
+                <Section icon="plug" title="边缘路由与回调" level={2}>
+                  <SectionBody>
+                    <FieldGrid>
+                      <FormField
+                        id="pd-domain"
+                        label="边缘域名"
+                        error={errors["edgeDomain"]}
+                        help="留空则按产品码推导。异 apex 的产品在这里改。DNS 记录需自行创建。"
+                      >
+                        <CopyableInput
+                          id="pd-domain"
+                          value={edgeDraft?.edgeDomain ?? ""}
+                          disabled={!canManage}
+                          aria-invalid={!!errors["edgeDomain"]}
+                          placeholder={derivedDomain}
+                          className="font-mono text-code"
+                          onChange={(e) =>
+                            edgeDraft &&
+                            setEdgeDraft({
+                              ...edgeDraft,
+                              edgeDomain: e.target.value,
+                            })
+                          }
+                        />
+                      </FormField>
+
+                      <FormField
+                        id="pd-upstream"
+                        label="边缘上游"
+                        error={errors["edgeUpstream"]}
+                        help="host:port，不带协议或路径。留空则不进边缘路由表。"
+                      >
+                        <CopyableInput
+                          id="pd-upstream"
+                          value={edgeDraft?.edgeUpstream ?? ""}
+                          disabled={!canManage}
+                          aria-invalid={!!errors["edgeUpstream"]}
+                          placeholder="<tailnet-ip>:4050"
+                          className="font-mono text-code"
+                          onChange={(e) =>
+                            edgeDraft &&
+                            setEdgeDraft({
+                              ...edgeDraft,
+                              edgeUpstream: e.target.value,
+                            })
+                          }
+                        />
+                      </FormField>
+
+                      <FormField
+                        id="pd-callback"
+                        label="回调地址"
+                        error={errors["webhookUrl"]}
+                        help={`平台向产品投递开通 / 停用事件的地址。路径固定为 ${WEBHOOK_PATH}（所有产品同一个，变的只有域名）。留空即撤销登记。签名密钥在「密钥管理」。`}
+                      >
+                        <CopyableInput
+                          id="pd-callback"
+                          value={edgeDraft?.webhookUrl ?? ""}
+                          disabled={!canManage}
+                          aria-invalid={!!errors["webhookUrl"]}
+                          placeholder={`https://${domainForHints}${WEBHOOK_PATH}`}
+                          className="font-mono text-code"
+                          onChange={(e) =>
+                            edgeDraft &&
+                            setEdgeDraft({
+                              ...edgeDraft,
+                              webhookUrl: e.target.value,
+                            })
+                          }
+                        />
+                      </FormField>
+
+                      <FormField
+                        id="pd-home"
+                        label="产品主页"
+                        error={errors["homeUrl"]}
+                        help="展示用。"
+                      >
+                        <CopyableInput
+                          id="pd-home"
+                          value={edgeDraft?.homeUrl ?? ""}
+                          disabled={!canManage}
+                          aria-invalid={!!errors["homeUrl"]}
+                          placeholder={`https://${domainForHints}`}
+                          className="font-mono text-code"
+                          onChange={(e) =>
+                            edgeDraft &&
+                            setEdgeDraft({
+                              ...edgeDraft,
+                              homeUrl: e.target.value,
+                            })
+                          }
+                        />
+                      </FormField>
+                    </FieldGrid>
+                  </SectionBody>
+                </Section>
+              </div>
+
+              {/* ── 登录接入 ─────────────────────────────────────────────────── */}
+              <div id="section-login">
+                <Section icon="fingerprint" title="登录接入" level={2}>
+                  <SectionBody>
+                    <LoginClientsSection
+                      drafts={clientDrafts}
+                      onChange={setClientDrafts}
+                      errors={errors}
+                      canManage={canManage}
+                      productCode={draft?.productCode ?? ""}
+                      productName={draft?.productName ?? ""}
+                      edgeDomain={domainForHints}
+                      busyClientId={busyClientId}
+                      {...(product
+                        ? {
+                            onToggleState: (id: string, next: ClientState) =>
+                              void toggleClientState(id, next),
+                          }
+                        : {})}
+                    />
+                  </SectionBody>
+                </Section>
+              </div>
+
+              {/* ── 计量指标 ─────────────────────────────────────────────────── */}
+              <div id="section-metrics">
+                <Section icon="gauge" title="计量指标" level={2}>
+                  <SectionBody>
+                    {product ? (
+                      <ProductMetricsSection
+                        key={product.id}
+                        productId={product.id}
+                        productName={product.productName}
+                        canManage={canManage}
+                      />
+                    ) : (
+                      <p className="text-body-small text-muted-foreground">
+                        保存后配置。指标键是跨仓契约，产品按这个键上报用量。
+                      </p>
+                    )}
+                  </SectionBody>
+                </Section>
+              </div>
+            </>
+          ) : null}
+          {/* ── 底部操作区 ─────────────────────────────────────────────────
+              owner：上方一条分割线，放弃 / 接入检查 / 保存设置都在这里。 */}
+          {editing ? (
+            <div className="flex flex-col gap-lg">
+              <Separator />
+              <div className="flex flex-wrap items-center justify-between gap-md">
+                {integration ? (
+                  <div className="flex items-center gap-sm">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!product}
+                      onClick={() => setCheckOpen(true)}
+                    >
+                      <Icon name="list-checks" size="xs" aria-hidden="true" />
+                      接入检查
+                      {pendingRequired.length > 0 ? (
+                        <Badge variant="outline">
+                          {pendingRequired.length}
+                        </Badge>
+                      ) : null}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!product}
+                      onClick={() => setSecretsOpen(true)}
+                    >
+                      <Icon name="key" size="xs" aria-hidden="true" />
+                      密钥管理
+                    </Button>
+                    {!product ? (
+                      <span className="text-body-small text-muted-foreground">
+                        保存后可用
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <span />
+                )}
+                {canManage ? (
+                  <div className="flex items-center gap-sm">
+                    {/* 「放弃」= 丢掉本地改动、按库里的重读一遍（新建时回到空白）。 */}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={saving}
+                      onClick={() => {
+                        setEditing(isCreate);
+                        void reload();
+                      }}
+                    >
+                      放弃
+                    </Button>
+                    <Button type="submit" disabled={saving}>
+                      {saving ? "保存中…" : product ? "保存设置" : "创建草稿"}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
             </div>
-          </div>
+          ) : null}
         </form>
       </ViewLayout>
 
+      {product && personnelOpen ? (
+        <ProductOperationsDrawer
+          productId={product.id}
+          productName={product.productName}
+          productCode={product.productCode}
+          canManage={hasManagePermission}
+          onClose={() => {
+            setPersonnelOpen(false);
+            setPersonnelRevision((value) => value + 1);
+          }}
+        />
+      ) : null}
       {product ? (
         <>
           <LaunchDrawer
@@ -1782,7 +1998,7 @@ export function ProductDetailPage({
             webhook={webhook}
             checklist={checklist}
             onChecklistChange={setChecklist}
-            canManage={canManage}
+            canManage={hasManagePermission}
             locale={locale}
             onGoto={goto}
             onLaunched={async () => {
@@ -1803,7 +2019,7 @@ export function ProductDetailPage({
             productCode={product.productCode}
             clients={clients}
             webhook={webhook}
-            canManage={canManage}
+            canManage={hasManagePermission}
             onWebhookChange={setWebhook}
           />
         </>
