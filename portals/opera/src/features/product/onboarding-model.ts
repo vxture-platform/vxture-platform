@@ -9,13 +9,13 @@
  * 两处切法不同，地址里自带逗号时一处对一处错。
  */
 
-export const RELEASE_CHANNELS = ["stable", "beta", "canary"] as const;
-export type ReleaseChannel = (typeof RELEASE_CHANNELS)[number];
+export const RELEASE_CHANNELS = ["stable", "beta"] as const;
+export type ReleaseChannel = (typeof RELEASE_CHANNELS)[number] | "canary";
 
 export const CHANNEL_LABEL: Record<ReleaseChannel, string> = {
-  stable: "正式",
-  beta: "灰度",
-  canary: "金丝雀",
+  stable: "正式环境",
+  beta: "预发布环境",
+  canary: "历史渠道（canary）",
 };
 
 export type ClientState = "active" | "inactive";

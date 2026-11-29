@@ -193,7 +193,7 @@ export interface S2sSignal {
  */
 export interface LoginSignal {
   lastLoginAt: string;
-  /** 经哪个客户端登的（一个产品可能有 stable / beta / canary 三个）。 */
+  /** Client that produced the observed customer sign-in. */
   clientId: string;
 }
 
@@ -213,7 +213,15 @@ export interface LegacyAuthSignal {
 }
 
 export interface IntegrationSignalsRecord {
+  issuer?: string;
   login: LoginSignal | null;
+  /** Per-client login evidence; never implies authorization or logout acceptance. */
+  clientLogins: {
+    clientId: string;
+    realm: string;
+    releaseChannel: string;
+    lastLoginAt: string | null;
+  }[];
   entitlement: EntitlementSignal | null;
   consume: ConsumeSignal | null;
   s2s: S2sSignal | null;
@@ -266,7 +274,9 @@ interface SubscriptionRow {
 
 interface LoginRow {
   client_id: string;
-  created_at: Date | string;
+  created_at: Date | string | null;
+  realm?: string;
+  release_channel?: string;
 }
 
 interface S2sAuditRow {
@@ -443,34 +453,21 @@ export async function readIntegrationSignals(
     legacyHash,
   ] = await Promise.all([
     deps.redis.get(key),
-    /*
-     * 登录：`acceptance` 链的首段。两步合成一条 SQL——先用
-     * `idx_oidc_clients_product_id` 把客户端收敛到这个产品（该表十几行），
-     * 再回 `session.refresh_tokens` 取最近一行。按 **product_id 聚合**而不是单个
-     * client_id：一个产品可能有 stable / beta / canary 三个客户端，哪个登都算。
-     *
-     * 查询形状：`refresh_tokens.client_id` **没有索引**（只有 user_id /
-     * session_id / status / expires_at 四条）。最坏情况是「这个产品从没人登过」，
-     * 要扫完整张表才能确定没有——而那恰好是本检查项最常被问的状态（与 C1
-     * 出站那条同型）。今天可以这么查：该表只增不删但量级跟登录次数走，
-     * 现阶段是万行以下。**到了不够用那天，加这条索引**，不要改判据：
-     *   create index idx_refresh_tokens_client_created
-     *       on session.refresh_tokens (client_id, created_at desc);
-     *
-     * **不带 `created_at` 下界**：这张表不是分区表，照搬 C3 的时间窗只会把
-     * 「半年前登过、至今在用」的产品判成没人登过。
-     */
+    // Keep evidence scoped to the registered client and its identity realm.
+    // These token stores are not partitioned; no arbitrary time cutoff is needed.
     deps.pool.query<LoginRow>(
-      `SELECT rt.client_id, rt.created_at
-           FROM session.refresh_tokens rt
-          WHERE rt.client_id IN (
-                  SELECT c.client_id
-                    FROM appoidc.oidc_clients c
-                   WHERE c.product_id = $1
-                     AND c.client_kind = 'product'
-                )
-          ORDER BY rt.created_at DESC
-          LIMIT 1`,
+      `SELECT c.client_id, c.realm, c.release_channel, evidence.created_at
+         FROM appoidc.oidc_clients c
+         LEFT JOIN LATERAL (
+           SELECT rt.created_at FROM session.refresh_tokens rt
+            WHERE c.realm = 'customer' AND rt.client_id = c.client_id
+           UNION ALL
+           SELECT rt.created_at FROM admin.operator_refresh_token rt
+            WHERE c.realm = 'workforce' AND rt.client_id = c.client_id
+           ORDER BY created_at DESC LIMIT 1
+         ) evidence ON true
+        WHERE c.product_id = $1 AND c.client_kind = 'product'
+        ORDER BY evidence.created_at DESC NULLS LAST`,
       [productId],
     ),
     /* 分区裁剪靠 created_at 的下界（见 CONSUME_LOOKBACK）。product_id 上没有
@@ -584,7 +581,10 @@ export async function readIntegrationSignals(
     deps.redis.hgetall(legacyKey),
   ]);
 
-  const loggedIn = login.rows[0];
+  // Keep the legacy product summary customer-only for commercial acceptance.
+  const loggedIn = login.rows.find(
+    (row) => (row.realm ?? "customer") === "customer" && row.created_at,
+  );
   const latest = usage.rows[0];
   const exchange = s2s.rows[0];
   const provisioned = provision.rows[0];
@@ -592,6 +592,12 @@ export async function readIntegrationSignals(
   const published = plan.rows[0];
   const subscribed = subscription.rows[0];
   return {
+    clientLogins: login.rows.map((row) => ({
+      clientId: row.client_id,
+      realm: row.realm ?? "customer",
+      releaseChannel: row.release_channel ?? "stable",
+      lastLoginAt: row.created_at ? toIso(row.created_at) : null,
+    })),
     login: loggedIn
       ? {
           lastLoginAt: toIso(loggedIn.created_at),
@@ -688,7 +694,7 @@ export class ProductIntegrationSignalsRouter {
   ): Promise<IntegrationSignalsRecord> {
     assertCanRead(req);
     const productId = requireUuid(id, "id");
-    return readIntegrationSignals(
+    const signals = await readIntegrationSignals(
       {
         pool: this.pool,
         redis: this.redis,
@@ -696,5 +702,11 @@ export class ProductIntegrationSignalsRouter {
       },
       productId,
     );
+    return {
+      ...signals,
+      ...(this.rpRuntime.config?.issuer
+        ? { issuer: this.rpRuntime.config.issuer }
+        : {}),
+    };
   }
 }

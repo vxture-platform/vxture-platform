@@ -131,6 +131,8 @@ interface ProductLike {
 
 interface OidcClientLite {
   clientId: string;
+  realm?: string;
+  releaseChannel?: string;
   state: string;
   redirectUris: string[];
   tokenEndpointAuthMethod?: string;
@@ -186,6 +188,7 @@ interface IntegrationSignalsLite {
    * 形状与 opera-bff 的 `LoginSignal` 一致——两边不互相引类型，靠单测钉住。
    */
   login: { lastLoginAt: string; clientId: string } | null;
+  clientLogins?: import("./connection-checks").ClientLoginEvidence[];
   entitlement: {
     lastSeenAt: string;
     via: string;
@@ -399,12 +402,29 @@ export async function runLaunchChecks(
     const active = clients.filter((c) => c.state === "active");
     const withRedirect = active.filter((c) => c.redirectUris.length > 0);
     const ok = withRedirect.length > 0;
+    const evidence = signals instanceof Error ? [] : signals.clientLogins;
+    const verified = withRedirect.filter((client) =>
+      evidence
+        ? evidence.some(
+            (row) =>
+              row.clientId === client.clientId &&
+              row.realm === (client.realm ?? "customer") &&
+              row.releaseChannel === (client.releaseChannel ?? "stable") &&
+              row.lastLoginAt,
+          )
+        : (client.realm ?? "customer") === "customer" &&
+          loggedIn?.clientId === client.clientId,
+    );
+    const allLoginsVerified =
+      ok &&
+      active.length === withRedirect.length &&
+      verified.length === withRedirect.length;
     results.push({
       id: "client",
       label: "登录接入",
       what: "产品有一个启用中的 OIDC 客户端、配了回调地址，并且真的有人用平台账号登进去过。要害是后半句：登录台账里有行，才说明对方的登录、回调与会话确实实现了——客户端配好而没人登得进来，这一项不算通过。",
       side: "theirs",
-      status: ok && loggedIn ? "pass" : "fail",
+      status: allLoginsVerified ? "pass" : "fail",
       detail: [
         !ok
           ? active.length === 0
@@ -412,19 +432,22 @@ export async function runLaunchChecks(
               ? "这个产品下没有任何 OIDC 客户端。"
               : `有 ${clients.length} 个客户端但全部处于禁用状态。`
             : "客户端启用着，但没有配任何回调地址——换票流程走不完。"
-          : loggedIn
-            ? `${withRedirect.length} 个启用中的客户端；最近一次登录 ${formatAt(loggedIn.lastLoginAt, opts.locale)}，经 ${loggedIn.clientId}`
-            : `${withRedirect.length} 个启用中的客户端已就绪，但从来没有人登进去过：对方的登录、回调与会话还没接通，或者还没人试过。`,
+          : withRedirect
+              .map(
+                (client) =>
+                  `${client.releaseChannel ?? "stable"} / ${(client.realm ?? "customer") === "workforce" ? "运营管理端" : "租户应用端"} / ${client.clientId}：${verified.includes(client) ? "已观测到登录" : "登录待验收"}`,
+              )
+              .join("；"),
+        "登录证据不代表产品授权查询或退出已验收；这些项目需分别实测。",
         logoutConfigurationDetail(active),
       ]
         .filter(Boolean)
         .join(" "),
-      remedy:
-        ok && loggedIn
-          ? null
-          : !ok
-            ? "在「登录接入」添加或启用一个客户端，并补上登录回调地址。"
-            : "把 client_id 与回调地址交给对方；对方实现登录后，用平台账号真登一次，再重跑。",
+      remedy: allLoginsVerified
+        ? null
+        : !ok
+          ? "在「登录接入」添加或启用一个客户端，并补上登录回调地址。"
+          : "把 client_id 与回调地址交给对方；对方实现登录后，用平台账号真登一次，再重跑。",
       /* 写回 `c1_identity`（2026-09-17 起）。那一项的定义是「OIDC 客户端已注册 **且对方
          已实现登录/回调/会话**」——两半现在都测得到:前半句读客户端登记，后半句读登录
          台账。**一行登录记录蕴含了后半句**，登录没接通它不会存在，所以这不是替对方声明

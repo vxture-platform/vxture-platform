@@ -74,7 +74,6 @@ export function SecretsDrawer({
   onWebhookChange,
 }: SecretsDrawerProps) {
   const tShared = useTranslations();
-  const t = useTranslations("productWorkspace");
   const { toast } = useToast();
   const { runWithStepUp } = useStepUp();
 
@@ -117,7 +116,7 @@ export function SecretsDrawer({
           productId,
           target,
           result.clientSecret,
-        )?.concat(`# ${t("operationsDeploymentHint")}`) ?? [
+        ) ?? [
           `client_id：${result.clientId}`,
           `client_secret：${result.clientSecret}`,
         ],

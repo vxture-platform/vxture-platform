@@ -29,6 +29,25 @@ function fieldOfThrown(fn: () => void): string {
 }
 
 describe("validateClientInput · 后端通道登出", () => {
+  it("allows stable/beta and preserves legacy edits while rejecting new canary clients", () => {
+    for (const releaseChannel of ["stable", "beta"] as const) {
+      expect(() =>
+        validateClientInput({ ...OK, releaseChannel }, { creating: true }),
+      ).not.toThrow();
+    }
+    expect(() =>
+      validateClientInput(
+        { ...OK, releaseChannel: "canary" },
+        { creating: true },
+      ),
+    ).toThrow();
+    expect(() =>
+      validateClientInput(
+        { ...OK, releaseChannel: "canary" },
+        { creating: false },
+      ),
+    ).not.toThrow();
+  });
   it("两个都不给：过（绝大多数产品不参与全域登出）", () => {
     expect(() =>
       validateClientInput({ ...OK }, { creating: true }),

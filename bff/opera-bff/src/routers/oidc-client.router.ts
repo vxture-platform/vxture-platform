@@ -752,11 +752,12 @@ export function validateClientInput(
   }
   if (
     input.releaseChannel &&
-    !(RELEASE_CHANNELS as readonly string[]).includes(input.releaseChannel)
+    (!(RELEASE_CHANNELS as readonly string[]).includes(input.releaseChannel) ||
+      (opts.creating && input.releaseChannel === "canary"))
   ) {
     throw invalidRequest(
       "VALIDATION_INVALID_VALUE",
-      `releaseChannel must be one of ${RELEASE_CHANNELS.join(", ")}`,
+      "New clients support stable and beta; existing legacy channels remain editable",
       f("releaseChannel"),
     );
   }
