@@ -57,6 +57,7 @@ export interface LoginClientsSectionProps {
   /** 已存在客户端的启用 / 停用。新建页没有（还没有客户端可停）。 */
   readonly onToggleState?: (clientId: string, next: ClientState) => void;
   readonly busyClientId?: string | null;
+  readonly allowAdd?: boolean;
 }
 
 export function LoginClientsSection({
@@ -69,6 +70,7 @@ export function LoginClientsSection({
   edgeDomain,
   onToggleState,
   busyClientId,
+  allowAdd = true,
 }: LoginClientsSectionProps) {
   const t = useTranslations("productOperations");
   const host =
@@ -224,7 +226,7 @@ export function LoginClientsSection({
                   disabled={!canManage}
                   aria-invalid={!!err("redirectUris")}
                   placeholder={`https://${host}/api/auth/oidc/callback`}
-                  className="font-mono text-code"
+                  className="min-h-0 field-sizing-fixed font-mono text-code"
                   onChange={(e) => update(i, { redirectUris: e.target.value })}
                 />
               </FormField>
@@ -243,7 +245,7 @@ export function LoginClientsSection({
                   disabled={!canManage}
                   aria-invalid={!!err("postLogoutRedirectUris")}
                   placeholder={`https://${host}/`}
-                  className="font-mono text-code"
+                  className="min-h-0 field-sizing-fixed font-mono text-code"
                   onChange={(e) =>
                     update(i, { postLogoutRedirectUris: e.target.value })
                   }
@@ -366,7 +368,7 @@ export function LoginClientsSection({
         );
       })}
 
-      {canManage && missing.length > 0 ? (
+      {canManage && allowAdd && missing.length > 0 ? (
         <div className="flex flex-wrap items-center gap-sm">
           {missing.map(({ realm, channel: ch }) => (
             <Button

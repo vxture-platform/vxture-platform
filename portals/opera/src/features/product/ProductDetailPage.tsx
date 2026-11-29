@@ -69,13 +69,14 @@ import {
 } from "./DetailForm";
 import { HealthDrawer } from "./HealthDrawer";
 import { LaunchDrawer, type ChecklistEntry } from "./LaunchDrawer";
-import { LoginClientsSection, clientFieldId } from "./LoginClientsSection";
+import { clientFieldId } from "./LoginClientsSection";
 import {
   ProductOperationsDrawer,
   ProductOperationsSummary,
 } from "./ProductOperationsSection";
 import { ProductMetricsSection } from "./ProductMetricsSection";
 import { SecretsDrawer } from "./SecretsDrawer";
+import { ProductConnections } from "./ProductConnections";
 import { buildOperationsConfig } from "./operations-config";
 import {
   clientInputFrom,
@@ -480,7 +481,8 @@ export function ProductDetailPage({
     if (panel === "secrets") setSecretsOpen(true);
     const hash = window.location.hash;
     if (hash.startsWith("#section-") && integration) {
-      if (hasManagePermission) setEditing(true);
+      if (hash === "#section-login") setEditing(false);
+      else if (hasManagePermission) setEditing(true);
       requestAnimationFrame(() =>
         document
           .getElementById(hash.slice(1))
@@ -559,7 +561,6 @@ export function ProductDetailPage({
       ? {
           product: { integrationMode },
           edge: fullPayload.edge,
-          clients: fullPayload.clients,
         }
       : { product: managementFields };
     try {
@@ -599,13 +600,10 @@ export function ProductDetailPage({
                 `client_id：${s.clientId}`,
                 `client_secret：${s.clientSecret}`,
               ]),
-              ...(c
+              ...(c && !operationsConfig
                 ? [
                     `${operationsConfig ? "# " : ""}登录回调地址：${c.redirectUris.join("、")}`,
                   ]
-                : []),
-              ...(operationsConfig
-                ? [`# ${t("operationsDeploymentHint")}`]
                 : []),
             ];
           }),
@@ -786,7 +784,8 @@ export function ProductDetailPage({
         );
         return;
       }
-      if (hasManagePermission) setEditing(true);
+      if (href === "#section-login") setEditing(false);
+      else if (hasManagePermission) setEditing(true);
       requestAnimationFrame(() =>
         document
           .getElementById(href.slice(1))
@@ -1313,92 +1312,20 @@ export function ProductDetailPage({
             </Section>
             {integration ? (
               <Section title={t("loginTitle")} level={2}>
+                <div id="section-login" />
                 <SectionBody>
-                  {clients.length ? (
-                    clients.map((client) => {
-                      const operationsConfig = buildOperationsConfig(
-                        product.productCode,
-                        product.id,
-                        client,
-                      );
-                      return (
-                        <div
-                          key={client.clientId}
-                          className="border-b border-border py-md"
-                        >
-                          <DetailList>
-                            <DetailRow label="client_id">
-                              {client.clientId}
-                            </DetailRow>
-                            <DetailRow label={t("realm")}>
-                              {client.realm} · {client.releaseChannel}
-                            </DetailRow>
-                            <DetailRow label={t("loginCallbacks")}>
-                              {client.redirectUris.join(" · ") || "—"}
-                            </DetailRow>
-                            <DetailRow label={t("logoutCallbacks")}>
-                              {client.postLogoutRedirectUris.join(" · ") || "—"}
-                            </DetailRow>
-                            <DetailRow label={t("backchannel")}>
-                              {client.backChannelLogoutUri || "—"}
-                            </DetailRow>
-                          </DetailList>
-                          {operationsConfig ? (
-                            <div className="mt-md flex flex-col gap-sm">
-                              <p className="text-body-small font-medium">
-                                {t("operationsConfigTitle")}
-                              </p>
-                              <p className="text-body-small text-muted-foreground">
-                                {t("operationsConfigHint")}
-                              </p>
-                              <Textarea
-                                readOnly
-                                aria-label={t("operationsConfigTitle")}
-                                rows={4}
-                                value={operationsConfig.join("\n")}
-                                className="font-mono text-code"
-                                onFocus={(event) =>
-                                  event.currentTarget.select()
-                                }
-                              />
-                              <Button
-                                type="button"
-                                variant="outline"
-                                className="self-start"
-                                onClick={() => {
-                                  void navigator.clipboard
-                                    .writeText(operationsConfig.join("\n"))
-                                    .then(
-                                      () =>
-                                        toast({
-                                          tone: "success",
-                                          title: t("operationsConfigCopied"),
-                                        }),
-                                      () =>
-                                        toast({
-                                          tone: "danger",
-                                          title: t(
-                                            "operationsConfigCopyFailed",
-                                          ),
-                                        }),
-                                    );
-                                }}
-                              >
-                                <Icon
-                                  name="copy"
-                                  size="sm"
-                                  aria-hidden="true"
-                                />
-                                {t("copyOperationsConfig")}
-                              </Button>
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <p>{t("noClients")}</p>
-                  )}
+                  <ProductConnections
+                    productId={product.id}
+                    productCode={product.productCode}
+                    productName={product.productName}
+                    canManage={hasManagePermission}
+                    onSaved={reload}
+                    onToggleState={(clientId, next) =>
+                      void toggleClientState(clientId, next)
+                    }
+                    busyClientId={busyClientId}
+                    clients={clients}
+                  />
                 </SectionBody>
               </Section>
             ) : product.layer === "L2" || product.layer === "L3" ? (
@@ -1937,30 +1864,6 @@ export function ProductDetailPage({
                         />
                       </FormField>
                     </FieldGrid>
-                  </SectionBody>
-                </Section>
-              </div>
-
-              {/* ── 登录接入 ─────────────────────────────────────────────────── */}
-              <div id="section-login">
-                <Section icon="fingerprint" title="登录接入" level={2}>
-                  <SectionBody>
-                    <LoginClientsSection
-                      drafts={clientDrafts}
-                      onChange={setClientDrafts}
-                      errors={errors}
-                      canManage={canManage}
-                      productCode={draft?.productCode ?? ""}
-                      productName={draft?.productName ?? ""}
-                      edgeDomain={domainForHints}
-                      busyClientId={busyClientId}
-                      {...(product
-                        ? {
-                            onToggleState: (id: string, next: ClientState) =>
-                              void toggleClientState(id, next),
-                          }
-                        : {})}
-                    />
                   </SectionBody>
                 </Section>
               </div>

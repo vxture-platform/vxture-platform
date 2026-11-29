@@ -54,6 +54,13 @@ function makeReq(
 }
 
 interface Fixture {
+  issuer?: string;
+  clientLogins?: {
+    client_id: string;
+    realm: string;
+    release_channel: string;
+    created_at: Date | null;
+  }[];
   productCode: string | null;
   usageRow?: { metric_key: string; created_at: Date };
   redisValue?: string | null;
@@ -105,7 +112,7 @@ function makeRouter(fx: Fixture) {
       /* 按**产品 id** 聚合：子查询先拿 product_id 取客户端集合，
          而不是拿单个 client_id——一个产品可能有三个渠道客户端。 */
       expect(params).toEqual([PRODUCT_ID]);
-      return { rows: fx.loginRow ? [fx.loginRow] : [] };
+      return { rows: fx.clientLogins ?? (fx.loginRow ? [fx.loginRow] : []) };
     }
     if (/FROM provisioning\.provisionings/.test(sql)) {
       expect(params).toEqual([PRODUCT_ID]);
@@ -135,7 +142,10 @@ function makeRouter(fx: Fixture) {
   const router = new ProductIntegrationSignalsRouter(
     { query } as unknown as Pool,
     { get, hgetall },
-    { keyPrefix: "vx:" } as RpRuntime,
+    {
+      keyPrefix: "vx:",
+      ...(fx.issuer ? { config: { issuer: fx.issuer } } : {}),
+    } as RpRuntime,
   );
   return { router, sqls, get, hgetall };
 }
@@ -171,6 +181,7 @@ describe("GET /api/products/:id/integration-signals", () => {
     const out = await router.get(makeReq(), PRODUCT_ID);
 
     expect(out).toEqual({
+      clientLogins: [],
       /* 这份 fixture 没给 loginRow——首段缺席是 null，不是报错。 */
       login: null,
       entitlement: {
@@ -200,6 +211,7 @@ describe("GET /api/products/:id/integration-signals", () => {
   it("都没有：九段都是 null，legacyAuth 是空计数（不是 404，产品在，只是没接通）", async () => {
     const { router, hgetall } = makeRouter({ productCode: "karda" });
     await expect(router.get(makeReq(), PRODUCT_ID)).resolves.toEqual({
+      clientLogins: [],
       login: null,
       entitlement: null,
       consume: null,
@@ -293,6 +305,68 @@ describe("GET /api/products/:id/integration-signals", () => {
     expect(out.provision).not.toBeNull();
     expect(out.provisionAck).toBeNull();
   });
+  it("isolates workforce and environment evidence from the customer summary", async () => {
+    const { router, sqls } = makeRouter({
+      productCode: "arda",
+      clientLogins: [
+        {
+          client_id: "arda-ops",
+          realm: "workforce",
+          release_channel: "stable",
+          created_at: new Date("2026-11-29T01:00:00Z"),
+        },
+        {
+          client_id: "arda-beta",
+          realm: "customer",
+          release_channel: "beta",
+          created_at: new Date("2026-11-28T01:00:00Z"),
+        },
+        {
+          client_id: "arda",
+          realm: "customer",
+          release_channel: "stable",
+          created_at: null,
+        },
+      ],
+    });
+    const out = await router.get(makeReq(), PRODUCT_ID);
+    expect(out.login?.clientId).toBe("arda-beta");
+    expect(out.clientLogins).toEqual([
+      {
+        clientId: "arda-ops",
+        realm: "workforce",
+        releaseChannel: "stable",
+        lastLoginAt: "2026-11-29T01:00:00.000Z",
+      },
+      {
+        clientId: "arda-beta",
+        realm: "customer",
+        releaseChannel: "beta",
+        lastLoginAt: "2026-11-28T01:00:00.000Z",
+      },
+      {
+        clientId: "arda",
+        realm: "customer",
+        releaseChannel: "stable",
+        lastLoginAt: null,
+      },
+    ]);
+    const sql = sqls.find((value) => value.includes("LATERAL"))!;
+    expect(sql).toContain("FROM admin.operator_refresh_token");
+    expect(sql).toContain("c.realm = 'workforce'");
+    expect(sql).toContain("rt.client_id = c.client_id");
+  });
+
+  it("delivers the configured issuer without guessing an environment URL", async () => {
+    const { router } = makeRouter({
+      productCode: "karda",
+      issuer: "https://accounts.example.test",
+    });
+    expect((await router.get(makeReq(), PRODUCT_ID)).issuer).toBe(
+      "https://accounts.example.test",
+    );
+  });
+
   it("登录：按 product_id 聚合客户端，不按单个 client_id", async () => {
     const { router, sqls } = makeRouter({
       productCode: "arda",

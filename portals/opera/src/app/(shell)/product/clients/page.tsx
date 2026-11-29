@@ -212,7 +212,7 @@ function ProductClients() {
         summary={
           <Banner
             tone="info"
-            title="realm 恒为 customer"
+            title="租户应用端与运营管理端独立接入"
             description={tOperations("clientRealmHint")}
           />
         }
@@ -276,9 +276,11 @@ function ProductClients() {
               aria-label="渠道筛选"
             >
               <option value="all">全部渠道</option>
-              <option value="stable">stable</option>
-              <option value="beta">beta</option>
-              <option value="canary">canary</option>
+              <option value="stable">正式环境（stable）</option>
+              <option value="beta">预发布环境（beta）</option>
+              {rows.some((row) => row.releaseChannel === "canary") ? (
+                <option value="canary">历史渠道（canary）</option>
+              ) : null}
             </NativeSelect>
             <NativeSelect
               wrapperClassName="w-fit"

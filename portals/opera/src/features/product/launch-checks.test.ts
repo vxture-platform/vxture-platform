@@ -203,7 +203,8 @@ describe("runLaunchChecks —— C2 那条上的 reporter 从 BFF 信号到实�
     const login = (await runLaunchChecks(PRODUCT)).find(
       (result) => result.id === "client",
     );
-    expect(login?.status).toBe("pass");
+    expect(login?.status).toBe("fail");
+    expect(login?.detail).toContain("beta-app：登录待验收");
     expect(login?.detail).toContain("已启用后端退出通知（stable-app）");
     expect(login?.detail).toContain("未启用或缺少回调（beta-app）");
     expect(login?.detail).toContain("配置状态不能代替实测");

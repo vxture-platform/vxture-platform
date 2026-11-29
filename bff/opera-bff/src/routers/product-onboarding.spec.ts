@@ -495,7 +495,7 @@ describe("PUT :id/onboarding —— 合并保存", () => {
         UNCHANGED,
         {
           clientId: "acme-desktop",
-          releaseChannel: "canary",
+          releaseChannel: "beta",
           redirectUris: ["http://127.0.0.1/oauth/callback"],
           tokenEndpointAuthMethod: "none",
         },
