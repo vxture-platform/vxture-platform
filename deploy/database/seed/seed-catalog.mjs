@@ -1060,13 +1060,18 @@ const MENU_TREE = [
       },
       {
         code: "opera.menu.product_management",
-        name: "产品管理",
+        name: "产品",
         children: [
           {
             code: "opera.menu.product_catalog",
-            name: "产品目录",
+            name: "产品管理",
             route: "/product/catalog",
             perms: ["integration:product.read", "integration:product.manage"],
+          },
+          {
+            code: "opera.menu.product_integration",
+            name: "产品接入",
+            route: "/product/integration",
           },
           {
             code: "opera.menu.product_client",
