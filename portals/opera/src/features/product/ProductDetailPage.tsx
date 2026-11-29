@@ -76,6 +76,7 @@ import {
 } from "./ProductOperationsSection";
 import { ProductMetricsSection } from "./ProductMetricsSection";
 import { SecretsDrawer } from "./SecretsDrawer";
+import { buildOperationsConfig } from "./operations-config";
 import {
   clientInputFrom,
   draftFromClient,
@@ -584,11 +585,28 @@ export function ProductDetailPage({
           next,
           lines: result.issuedSecrets.flatMap((s, i) => {
             const c = result.clients.find((x) => x.clientId === s.clientId);
+            const operationsConfig = c
+              ? buildOperationsConfig(
+                  result.product.productCode,
+                  result.product.id,
+                  c,
+                  s.clientSecret,
+                )
+              : null;
             return [
               ...(i > 0 ? [""] : []),
-              `client_id：${s.clientId}`,
-              `client_secret：${s.clientSecret}`,
-              ...(c ? [`登录回调地址：${c.redirectUris.join("、")}`] : []),
+              ...(operationsConfig ?? [
+                `client_id：${s.clientId}`,
+                `client_secret：${s.clientSecret}`,
+              ]),
+              ...(c
+                ? [
+                    `${operationsConfig ? "# " : ""}登录回调地址：${c.redirectUris.join("、")}`,
+                  ]
+                : []),
+              ...(operationsConfig
+                ? [`# ${t("operationsDeploymentHint")}`]
+                : []),
             ];
           }),
         });
@@ -1297,30 +1315,87 @@ export function ProductDetailPage({
               <Section title={t("loginTitle")} level={2}>
                 <SectionBody>
                   {clients.length ? (
-                    clients.map((client) => (
-                      <div
-                        key={client.clientId}
-                        className="border-b border-border py-md"
-                      >
-                        <DetailList>
-                          <DetailRow label="client_id">
-                            {client.clientId}
-                          </DetailRow>
-                          <DetailRow label={t("realm")}>
-                            {client.realm} · {client.releaseChannel}
-                          </DetailRow>
-                          <DetailRow label={t("loginCallbacks")}>
-                            {client.redirectUris.join(" · ") || "—"}
-                          </DetailRow>
-                          <DetailRow label={t("logoutCallbacks")}>
-                            {client.postLogoutRedirectUris.join(" · ") || "—"}
-                          </DetailRow>
-                          <DetailRow label={t("backchannel")}>
-                            {client.backChannelLogoutUri || "—"}
-                          </DetailRow>
-                        </DetailList>
-                      </div>
-                    ))
+                    clients.map((client) => {
+                      const operationsConfig = buildOperationsConfig(
+                        product.productCode,
+                        product.id,
+                        client,
+                      );
+                      return (
+                        <div
+                          key={client.clientId}
+                          className="border-b border-border py-md"
+                        >
+                          <DetailList>
+                            <DetailRow label="client_id">
+                              {client.clientId}
+                            </DetailRow>
+                            <DetailRow label={t("realm")}>
+                              {client.realm} · {client.releaseChannel}
+                            </DetailRow>
+                            <DetailRow label={t("loginCallbacks")}>
+                              {client.redirectUris.join(" · ") || "—"}
+                            </DetailRow>
+                            <DetailRow label={t("logoutCallbacks")}>
+                              {client.postLogoutRedirectUris.join(" · ") || "—"}
+                            </DetailRow>
+                            <DetailRow label={t("backchannel")}>
+                              {client.backChannelLogoutUri || "—"}
+                            </DetailRow>
+                          </DetailList>
+                          {operationsConfig ? (
+                            <div className="mt-md flex flex-col gap-sm">
+                              <p className="text-body-small font-medium">
+                                {t("operationsConfigTitle")}
+                              </p>
+                              <p className="text-body-small text-muted-foreground">
+                                {t("operationsConfigHint")}
+                              </p>
+                              <Textarea
+                                readOnly
+                                aria-label={t("operationsConfigTitle")}
+                                rows={4}
+                                value={operationsConfig.join("\n")}
+                                className="font-mono text-code"
+                                onFocus={(event) =>
+                                  event.currentTarget.select()
+                                }
+                              />
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className="self-start"
+                                onClick={() => {
+                                  void navigator.clipboard
+                                    .writeText(operationsConfig.join("\n"))
+                                    .then(
+                                      () =>
+                                        toast({
+                                          tone: "success",
+                                          title: t("operationsConfigCopied"),
+                                        }),
+                                      () =>
+                                        toast({
+                                          tone: "danger",
+                                          title: t(
+                                            "operationsConfigCopyFailed",
+                                          ),
+                                        }),
+                                    );
+                                }}
+                              >
+                                <Icon
+                                  name="copy"
+                                  size="sm"
+                                  aria-hidden="true"
+                                />
+                                {t("copyOperationsConfig")}
+                              </Button>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })
                   ) : (
                     <p>{t("noClients")}</p>
                   )}

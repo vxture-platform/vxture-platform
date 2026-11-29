@@ -37,6 +37,7 @@ import { useTranslations } from "next-intl";
 import { api, OperaApiError } from "@/lib/api";
 import { isStepUpCancelled, useStepUp } from "@/features/stepup/StepUpProvider";
 import { FormField } from "./DetailForm";
+import { buildOperationsConfig } from "./operations-config";
 import {
   CHANNEL_LABEL,
   generateSecret,
@@ -73,6 +74,7 @@ export function SecretsDrawer({
   onWebhookChange,
 }: SecretsDrawerProps) {
   const tShared = useTranslations();
+  const t = useTranslations("productWorkspace");
   const { toast } = useToast();
   const { runWithStepUp } = useStepUp();
 
@@ -110,7 +112,12 @@ export function SecretsDrawer({
       setRotateTarget(null);
       setReveal({
         title: `${result.clientId} 的新密钥`,
-        lines: [
+        lines: buildOperationsConfig(
+          productCode,
+          productId,
+          target,
+          result.clientSecret,
+        )?.concat(`# ${t("operationsDeploymentHint")}`) ?? [
           `client_id：${result.clientId}`,
           `client_secret：${result.clientSecret}`,
         ],
