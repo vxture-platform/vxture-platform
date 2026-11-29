@@ -12,14 +12,14 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   Button,
+  Drawer,
   Input,
   NativeSelect,
-  Section,
   Textarea,
 } from "@vxture/design-system";
 import { api, OperaApiError } from "@/lib/api";
 import { isStepUpCancelled, useStepUp } from "@/features/stepup/StepUpProvider";
-import { FormField, SectionBody } from "./DetailForm";
+import { FormField } from "./DetailForm";
 import { useOperatorSession } from "@/features/session/SessionProvider";
 
 // ============================================================================
@@ -46,15 +46,23 @@ const ERROR_KEYS = {
   OPERATIONS_EMPLOYEE_NOT_ACTIVE: "employeeNotActive",
 } as const;
 
-/** @param props Product identity and governance capability. @returns Personnel configuration panel. */
-export function ProductOperationsSection({
+/** @param props Product identity and governance capability. @returns Independent personnel management drawer. */
+export function ProductOperationsDrawer({
   productId,
+  productName,
+  productCode,
   canManage,
+  onClose,
 }: {
   productId: string;
+  productName: string;
+  productCode: string;
   canManage: boolean;
+  onClose: () => void;
 }) {
   const t = useTranslations("productOperations");
+  const [editing, setEditing] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
   const [identifier, setIdentifier] = useState("");
@@ -68,11 +76,14 @@ export function ProductOperationsSection({
   const { runWithStepUp } = useStepUp();
   const { operator } = useOperatorSession();
   const reload = useCallback(async () => {
+    setLoading(true);
     try {
       setView(await api.get<View>(`/api/products/${productId}/operations`));
       setError("");
     } catch {
       setError(t("readFailed"));
+    } finally {
+      setLoading(false);
     }
   }, [productId, t]);
   useEffect(() => {
@@ -133,198 +144,280 @@ export function ProductOperationsSection({
   }
 
   // ==========================================================================
-  // Independent save actions never submit the enclosing product details form.
+  // Personnel management has its own drawer and explicit read/edit modes.
   // ==========================================================================
   return (
-    <Section title={t("title")} level={2}>
-      <SectionBody>
-        <div className="flex flex-col gap-md">
+    <Drawer
+      open
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      width="lg"
+      title={t("managePersonnel")}
+      description={`${productName} · ${productCode}`}
+    >
+      <div className="flex flex-col gap-md">
+        <p className="text-body-small text-muted-foreground">
+          {t("description")}
+        </p>
+        <div className="flex items-center justify-between gap-sm">
           <p className="text-body-small text-muted-foreground">
-            {t("description")}
+            {editing ? t("editingHint") : t("viewingHint")}
           </p>
-          {error ? <p role="alert">{error}</p> : null}
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy}
-            className="self-start"
-            onClick={() => void reload()}
-          >
-            {t("reload")}
-          </Button>
-          {view ? (
-            <>
-              <p>
-                {t("status", {
-                  status: view.enabled ? t("enabled") : t("disabled"),
-                  count: view.owner_count,
-                })}
+          {canManage && view && !editing ? (
+            <Button
+              type="button"
+              onClick={() => setEditing(true)}
+              disabled={loading}
+            >
+              {t("editConfiguration")}
+            </Button>
+          ) : editing ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                setEditing(false);
+                setReason("");
+                setIdentifier("");
+                setTarget(null);
+                setError("");
+              }}
+            >
+              {t("finishEditing")}
+            </Button>
+          ) : null}
+        </div>
+        {error ? <p role="alert">{error}</p> : null}
+        {loading ? <p role="status">{t("loading")}</p> : null}
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy || loading}
+          className="self-start"
+          onClick={() => void reload()}
+        >
+          {t("reload")}
+        </Button>
+        {view ? (
+          <>
+            <p>
+              {t("status", {
+                status: view.enabled ? t("enabled") : t("disabled"),
+                count: view.owner_count,
+              })}
+            </p>
+            {view.owner_count < 2 ? (
+              <p className="text-body-small text-muted-foreground">
+                {view.owner_missing ? t("ownerMissing") : t("recommendOwners")}
               </p>
-              {view.owner_count < 2 ? (
-                <p className="text-body-small text-muted-foreground">
-                  {view.owner_missing
-                    ? t("ownerMissing")
-                    : t("recommendOwners")}
-                </p>
-              ) : null}
-              {view.items.length ? (
-                <ul className="flex flex-col gap-sm">
-                  {view.items.map((member) => (
-                    <li
-                      key={member.subject}
-                      className="flex flex-wrap items-center gap-sm"
-                    >
-                      <span>
-                        {member.display_name ?? t("unnamed")} · {member.role} ·{" "}
-                        {member.effective
-                          ? t("effective")
-                          : t("employeeDisabled")}
-                      </span>
-                      {canManage ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() =>
-                            void mutate("revoke", { subject: member.subject })
-                          }
-                        >
-                          {t("revoke")}
-                        </Button>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p>{t("empty")}</p>
-              )}
-              {canManage ? (
-                <>
-                  <FormField
+            ) : null}
+            {view.items.length ? (
+              <ul className="flex flex-col gap-sm">
+                {view.items.map((member) => (
+                  <li
+                    key={member.subject}
+                    className="flex flex-wrap items-center gap-sm"
+                  >
+                    <span>
+                      {member.display_name ?? t("unnamed")} · {member.role} ·{" "}
+                      {member.effective
+                        ? t("effective")
+                        : t("employeeDisabled")}
+                    </span>
+                    <span className="text-body-small text-muted-foreground">
+                      {member.subject}
+                    </span>
+                    {canManage && editing ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy || !reason.trim()}
+                        onClick={() =>
+                          void mutate("revoke", { subject: member.subject })
+                        }
+                      >
+                        {t("revoke")}
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>{t("empty")}</p>
+            )}
+            {canManage && editing ? (
+              <>
+                <FormField id="operations-reason" label={t("reason")} required>
+                  <Textarea
                     id="operations-reason"
-                    label={t("reason")}
-                    required
-                  >
-                    <Textarea
-                      id="operations-reason"
-                      value={reason}
-                      maxLength={500}
-                      rows={2}
-                      onChange={(event) => setReason(event.target.value)}
-                      disabled={busy}
-                    />
-                  </FormField>
-                  <FormField
+                    value={reason}
+                    maxLength={500}
+                    rows={2}
+                    onChange={(event) => setReason(event.target.value)}
+                    disabled={busy}
+                  />
+                </FormField>
+                <FormField
+                  id="operations-employee"
+                  label={t("employeeAccount")}
+                >
+                  <Input
                     id="operations-employee"
-                    label={t("employeeAccount")}
+                    value={identifier}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setIdentifier(event.target.value);
+                      setTarget(null);
+                    }}
+                  />
+                </FormField>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy || !identifier.trim()}
+                  className="self-start"
+                  onClick={() => void resolve()}
+                >
+                  {t("lookup")}
+                </Button>
+                {target ? (
+                  <p>
+                    {t("selectedEmployee", {
+                      name: target.display_name ?? t("unnamed"),
+                      identifier,
+                    })}
+                  </p>
+                ) : null}
+                <FormField id="operations-role" label={t("operationsRole")}>
+                  <NativeSelect
+                    id="operations-role"
+                    value={role}
+                    disabled={busy}
+                    onChange={(event) =>
+                      setRole(event.target.value as "owner" | "member")
+                    }
                   >
-                    <Input
-                      id="operations-employee"
-                      value={identifier}
-                      disabled={busy}
-                      onChange={(event) => {
-                        setIdentifier(event.target.value);
-                        setTarget(null);
-                      }}
-                    />
-                  </FormField>
+                    <option value="owner">owner</option>
+                    <option value="member">member</option>
+                  </NativeSelect>
+                </FormField>
+                <div className="flex flex-wrap gap-sm">
                   <Button
                     type="button"
-                    variant="outline"
-                    disabled={busy || !identifier.trim()}
-                    className="self-start"
-                    onClick={() => void resolve()}
+                    disabled={busy || !target || !reason.trim()}
+                    onClick={() =>
+                      target &&
+                      void mutate("grant", { subject: target.subject, role })
+                    }
                   >
-                    {t("lookup")}
+                    {t("grant")}
                   </Button>
-                  {target ? (
-                    <p>
-                      {t("selectedEmployee", {
-                        name: target.display_name ?? t("unnamed"),
-                        identifier,
-                      })}
-                    </p>
-                  ) : null}
-                  <FormField id="operations-role" label={t("operationsRole")}>
-                    <NativeSelect
-                      id="operations-role"
-                      value={role}
-                      disabled={busy}
-                      onChange={(event) =>
-                        setRole(event.target.value as "owner" | "member")
-                      }
-                    >
-                      <option value="owner">owner</option>
-                      <option value="member">member</option>
-                    </NativeSelect>
-                  </FormField>
-                  <div className="flex flex-wrap gap-sm">
-                    <Button
-                      type="button"
-                      disabled={busy || !target || !reason.trim()}
-                      onClick={() =>
-                        target &&
-                        void mutate("grant", { subject: target.subject, role })
-                      }
-                    >
-                      {t("grant")}
-                    </Button>
-                    {view.items.some(
-                      (member) =>
-                        member.subject === operator?.sub &&
-                        member.role === "owner" &&
-                        member.effective,
-                    ) ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={
-                          busy ||
-                          !target ||
-                          target.subject === operator?.sub ||
-                          !reason.trim()
-                        }
-                        onClick={() =>
-                          target &&
-                          void mutate("transfer", {
-                            subject: target.subject,
-                            previous_owner_role: "member",
-                          })
-                        }
-                      >
-                        {t("transfer")}
-                      </Button>
-                    ) : null}
-                    {view.owner_missing ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={busy || !target || !reason.trim()}
-                        onClick={() =>
-                          target &&
-                          void mutate("recover", { subject: target.subject })
-                        }
-                      >
-                        {t("recover")}
-                      </Button>
-                    ) : null}
+                  {view.items.some(
+                    (member) =>
+                      member.subject === operator?.sub &&
+                      member.role === "owner" &&
+                      member.effective,
+                  ) ? (
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={busy || !reason.trim()}
+                      disabled={
+                        busy ||
+                        !target ||
+                        target.subject === operator?.sub ||
+                        !reason.trim()
+                      }
                       onClick={() =>
-                        void mutate("configure", { enabled: !view.enabled })
+                        target &&
+                        void mutate("transfer", {
+                          subject: target.subject,
+                          previous_owner_role: "member",
+                        })
                       }
                     >
-                      {view.enabled ? t("disable") : t("enable")}
+                      {t("transfer")}
                     </Button>
-                  </div>
-                </>
-              ) : null}
-            </>
-          ) : null}
-        </div>
-      </SectionBody>
-    </Section>
+                  ) : null}
+                  {view.owner_missing ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={busy || !target || !reason.trim()}
+                      onClick={() =>
+                        target &&
+                        void mutate("recover", { subject: target.subject })
+                      }
+                    >
+                      {t("recover")}
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy || !reason.trim()}
+                    onClick={() =>
+                      void mutate("configure", { enabled: !view.enabled })
+                    }
+                  >
+                    {view.enabled ? t("disable") : t("enable")}
+                  </Button>
+                </div>
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </Drawer>
+  );
+}
+
+/** @param props Product identity. @returns Read-only personnel and access summary. */
+export function ProductOperationsSummary({ productId }: { productId: string }) {
+  const t = useTranslations("productOperations");
+  const [view, setView] = useState<View | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api.get<View>(`/api/products/${productId}/operations`).then(
+      (result) => {
+        if (active) {
+          setView(result);
+          setFailed(false);
+        }
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [productId]);
+  if (failed) return <p role="alert">{t("readFailed")}</p>;
+  if (!view) return <p role="status">{t("loading")}</p>;
+  return (
+    <div className="flex flex-col gap-sm">
+      <p>
+        {t("status", {
+          status: view.enabled ? t("enabled") : t("disabled"),
+          count: view.owner_count,
+        })}
+      </p>
+      {view.owner_missing ? <p>{t("ownerMissing")}</p> : null}
+      {view.items.length ? (
+        <ul>
+          {view.items.map((member) => (
+            <li key={member.subject}>
+              {member.display_name ?? t("unnamed")} · {member.role} ·{" "}
+              {member.effective ? t("effective") : t("employeeDisabled")}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>{t("empty")}</p>
+      )}
+    </div>
   );
 }

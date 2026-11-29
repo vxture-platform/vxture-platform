@@ -1,30 +1,13 @@
 "use client";
 
-/* 接入凭据 — 全部产品的 OIDC 客户端总览（只读）。
- *
- * 2026-09-14 起写入全部回到产品页（owner：「注册客户端需要填写的信息……都整合在产品接入的
- * 新建/配置页面，除了需要单独的密钥管理可以弹出单独面板」）：添加渠道、改回调与 scopes、
- * 启用停用在「登录接入」板块，轮换密钥在「密钥管理」面板。这一页保留的是横向视角——
- * 「哪些客户端还开着」「回调都指向哪里」在任何一个产品页里都答不出来。
- *
- * 以下是拆出时（2026-08-14）的记录，其中写入部分已不适用：
- *
- * 2026-08-14 自「产品目录」拆出（B4a-1，设计文件 §3）。此前它是目录页里的一个抽屉，
- * 那个位置有两个问题：
- *   1. **频次不同**。产品登记是一次性的，凭据要轮换、要按渠道加、要临时禁用——把低频
- *      与高频塞进同一页，意味着改一次产品名要滚过一屏凭据。
- *   2. **看不到全貌**。抽屉按产品过滤，于是「哪些客户端还开着」「谁的密钥半年没轮换过」
- *      这类横向问题在任何一个抽屉里都答不出来。本页默认列**全部**产品的客户端。
- *
- * `?productId=` 深链保留：目录行的「接入凭据」跳这里并预置过滤，等价于原来的抽屉，
- * 但地址可分享、可后退。
- *
- * **realm 恒为 customer**。产品客户端不走 workforce realm——那是平台自己四个门户
- * （admin / opera / console / website）专用，上游 `GET /api/oidc-clients` 里写死了
- * `c.realm = 'customer'`，本页不提供切换，因为没有可切的东西。
- *
- * **client_secret 只在注册与轮换后明文出现一次**，之后库里只有哈希。所以这页没有
- * 「查看密钥」，只有「轮换」——丢了就只能换一把新的，这是设计不是缺陷。 */
+/**
+ * Read-only product client inventory across customer and workforce realms.
+ * @package @vxture/opera
+ * @layer Presentation
+ * @category route
+ * @author AI-Generated
+ * @date 2026-11-29
+ */
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
@@ -67,6 +50,7 @@ type ClientState = "active" | "inactive";
 interface OidcClientRecord {
   id: string;
   clientId: string;
+  realm: "customer" | "workforce";
   productId: string | null;
   productCode: string | null;
   releaseChannel: ReleaseChannel;
@@ -110,6 +94,7 @@ export default function ProductClientsPage() {
 
 function ProductClients() {
   const tShared = useTranslations();
+  const tOperations = useTranslations("productOperations");
   const tableLabels = useTableLabels();
   const router = useRouter();
   const locale = useLocale();
@@ -228,7 +213,7 @@ function ProductClients() {
           <Banner
             tone="info"
             title="realm 恒为 customer"
-            description="产品客户端不走 workforce realm——那是平台自己四个门户（admin / opera / console / website）专用，本页读到的一律是 customer realm，没有可切换的东西。"
+            description={tOperations("clientRealmHint")}
           />
         }
         filters={
@@ -336,7 +321,7 @@ function ProductClients() {
                     <Link
                       href={
                         c.productCode
-                          ? `/product/catalog/${encodeURIComponent(c.productCode)}#section-login`
+                          ? `/product/integration/${encodeURIComponent(c.productCode)}#section-login`
                           : `/product/catalog?productId=${encodeURIComponent(c.productId)}`
                       }
                       className="flex flex-col items-center gap-2xs hover:text-primary-text"
@@ -362,7 +347,14 @@ function ProductClients() {
                 width: "sm",
                 cell: (c: OidcClientRecord) => (
                   <StackCell
-                    main={<Badge variant="outline">{c.releaseChannel}</Badge>}
+                    main={
+                      <Badge variant="outline">
+                        {c.realm === "workforce"
+                          ? tOperations("workforceRealm")
+                          : tOperations("customerRealm")}{" "}
+                        · {c.releaseChannel}
+                      </Badge>
+                    }
                     sub={
                       (c.tokenEndpointAuthMethod === "none"
                         ? "公共客户端"

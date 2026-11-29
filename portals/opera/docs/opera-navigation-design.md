@@ -97,8 +97,9 @@ Atlas 与 Runos 是**独立产品**，opera 是它们的管理平面。代号出
   凭证托管            Credential        /capability/credentials
   能力授权            Grant             /capability/grants
   用量计量            Usage             /capability/metering   [待建]
-产品管理
-  产品目录            Catalog           /product/catalog       [含上线流程入口]
+产品
+  产品管理            Products          /product/catalog       [基本信息、人员、生命周期]
+  产品接入            Integration       /product/integration   [地址、回调、客户端、指标、检查]
   接入凭据            OIDC Client       /product/clients
   权益配置            Entitlement       /product/entitlements  [新建]
 运行监控
@@ -421,3 +422,7 @@ Atlas 与 Runos 是**独立产品**，opera 是它们的管理平面。代号出
 这**推翻了 runos `180-management-plane.md` §2 的分工表**（那份把 grants / quota 划给
 admin）。两处连带：能力授权页上「本页归 admin、暂放此处」的横幅要撤；
 `vxture-platform#258` 整个前提是迁移，应关闭并注明是 owner 改了分工。
+
+## 2026-11-29 — Product management and integration separation
+
+Product management owns basic information, personnel and lifecycle. Product integration owns technical addresses, callbacks, clients, metrics and checks. Both have independent navigation entries and read-only detail views; Edit opens a page editor. Personnel, secrets and checks use focused side drawers. Personnel changes save independently. Product creation registers basic information first; integration follows on the dedicated page. Partial saves preserve fields owned by the other view. Legacy technical anchors and panel links redirect to integration, preserving their target. Existing security confirmations and MFA remain mandatory.

@@ -315,12 +315,16 @@ function hasEdgeValues(edge: EdgeWriteBody | undefined): edge is EdgeWriteBody {
 async function lockProduct(
   q: Queryable,
   id: string,
-): Promise<{ productCode: string }> {
+): Promise<{ productCode: string; productName: string; productType: string }> {
   if (!UUID_RE.test(id)) {
     throw notFound("CATALOG_PRODUCT_NOT_FOUND", "Product not found");
   }
-  const result = await q.query<{ product_code: string }>(
-    `SELECT product_code FROM product.products
+  const result = await q.query<{
+    product_code: string;
+    product_name: string;
+    product_type: string;
+  }>(
+    `SELECT product_code, product_name, product_type FROM product.products
       WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
     [id],
   );
@@ -328,7 +332,11 @@ async function lockProduct(
   if (!row) {
     throw notFound("CATALOG_PRODUCT_NOT_FOUND", "Product not found");
   }
-  return { productCode: row.product_code };
+  return {
+    productCode: row.product_code,
+    productName: row.product_name,
+    productType: row.product_type,
+  };
 }
 
 /**
@@ -441,10 +449,17 @@ export class ProductOnboardingRouter {
   ): Promise<OnboardingResult> {
     assertCanManage(req);
     const productBody = body.product ?? {};
-    validateWrite(productBody, { requireCore: true, requireCode: false });
+    validateWrite(productBody, { requireCore: false, requireCode: false });
     const inputs = clientList(body.clients);
     return withTransaction(this.pool, async (client) => {
-      await lockProduct(client, id);
+      const currentProduct = await lockProduct(client, id);
+      // Read required core values under the row lock, never from another page's stale draft.
+      const mergedProduct = {
+        productName: currentProduct.productName,
+        productType: currentProduct.productType,
+        ...productBody,
+      };
+      validateWrite(mergedProduct, { requireCore: true, requireCode: false });
       const existing = await lockProductClientsTx(client, id);
       const plan = planClients(inputs, existing);
       await assertClientIdsFree(client, plan);
@@ -456,7 +471,7 @@ export class ProductOnboardingRouter {
       const product = await updateProductTx(
         client,
         id,
-        productBody,
+        mergedProduct,
         req.operator?.id ?? null,
       );
       const edge = body.edge
