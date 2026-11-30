@@ -75,6 +75,7 @@ import {
   ProductOperationsSummary,
 } from "./ProductOperationsSection";
 import { ProductMetricsSection } from "./ProductMetricsSection";
+import { OperationsCostSection } from "./OperationsCostSection";
 import { SecretsDrawer } from "./SecretsDrawer";
 import { ProductConnections } from "./ProductConnections";
 import { buildOperationsConfig } from "./operations-config";
@@ -1346,6 +1347,9 @@ export function ProductDetailPage({
               </Section>
             ) : null}
           </>
+        ) : null}
+        {!integration && !editing && product && (product.layer === "L2" || product.layer === "L3") ? (
+          <OperationsCostSection productId={product.id} productName={product.productName} canManage={hasManagePermission} />
         ) : null}
         {integration && !editing && product ? (
           <Section title={t("metricsTitle")} level={2}>

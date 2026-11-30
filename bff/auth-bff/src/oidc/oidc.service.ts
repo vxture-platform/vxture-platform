@@ -30,6 +30,8 @@ import {
 import { ActiveContextService } from "@vxture/service-organization";
 import {
   authMethodToAmr,
+  OperationsError,
+  type OperationsEmployee,
   PgOidcClientRepository,
   PgOperatorAuditRepository,
   PgOperatorRepository,
@@ -152,6 +154,8 @@ export interface OidcTokenResponse {
 
 /** Result of the token-exchange grant (RFC 8693) — a distinct, smaller shape. */
 export interface OidcTokenExchangeResponse {
+  execution_id?: string;
+  scope?: string;
   access_token: string;
   issued_token_type: typeof TOKEN_EXCHANGE_ISSUED_TOKEN_TYPE;
   token_type: "Bearer";
@@ -3238,6 +3242,76 @@ export class OidcService {
     }
     // Product operations clients cannot mint tenant supply or platform governance tickets.
     if (client.realm === "workforce" && client.productCode !== null) {
+      if (req.scope === "operations:execute") {
+        if (
+          client.tokenEndpointAuthMethod !== "client_secret_basic" ||
+          req.workspaceId !== undefined ||
+          req.orgId !== undefined ||
+          !!req.subjectToken === !!req.taskGrantId
+        )
+          throw new BadRequestException("invalid_request");
+        let employee: OperationsEmployee | null = null;
+        if (req.subjectToken) {
+          if (req.subjectTokenType !== TOKEN_EXCHANGE_ISSUED_TOKEN_TYPE)
+            throw new BadRequestException("invalid_request");
+          await this.userinfo(req.subjectToken);
+          const claims = this.keys.verify(req.subjectToken);
+          if (
+            claims.aud !== client.clientId ||
+            claims.userType !== "operator" ||
+            typeof claims.sub !== "string" ||
+            !claims.sub.startsWith("opr_") ||
+            typeof claims.sid !== "string" ||
+            claims.active_org !== undefined ||
+            claims.active_workspace !== undefined
+          )
+            throw new BadRequestException("invalid_grant");
+          employee = { operatorId: claims.sub.slice(4), sessionId: claims.sid };
+        } else if (req.subjectTokenType !== undefined)
+          throw new BadRequestException("invalid_request");
+        try {
+          const result = await this.tokenExchangeSvc.exchangeOperations(
+            { clientId: client.clientId, productCode: client.productCode },
+            req,
+            employee,
+            (who, id) => this.requireOperationsSession(who, id),
+          );
+          return {
+            access_token: result.accessToken,
+            issued_token_type: TOKEN_EXCHANGE_ISSUED_TOKEN_TYPE,
+            token_type: "Bearer",
+            expires_in: result.expiresIn,
+            ...(result.executionId ? { execution_id: result.executionId } : {}),
+            ...(result.scope ? { scope: result.scope } : {}),
+          };
+        } catch (error) {
+          if (error instanceof OperationsError)
+            throw new HttpException(
+              {
+                error:
+                  error.code === "OPS_IDEMPOTENCY_CONFLICT"
+                    ? "invalid_request"
+                    : error.status === 400
+                      ? "invalid_request"
+                      : "access_denied",
+                error_description: error.code,
+              },
+              error.code === "OPS_IDEMPOTENCY_CONFLICT"
+                ? 409
+                : error.status === 400
+                  ? 400
+                  : 403,
+            );
+          if (error instanceof HttpException) throw error;
+          throw new HttpException(
+            {
+              error: "temporarily_unavailable",
+              error_description: "Operations execution is unavailable",
+            },
+            503,
+          );
+        }
+      }
       throw new BadRequestException("invalid_scope");
     }
     const result = await this.tokenExchangeSvc.exchange(
@@ -3250,6 +3324,35 @@ export class OidcService {
       token_type: "Bearer",
       expires_in: result.expiresIn,
     };
+  }
+
+  /** @param employee Immutable employee/session binding. @param clientId Authenticated RP. @returns Live session validation. @throws BadRequestException */
+  async requireOperationsSession(
+    employee: OperationsEmployee,
+    clientId: string,
+  ): Promise<void> {
+    const client = await this.clients.findEnabledByClientId(clientId);
+    if (!client || client.realm !== "workforce")
+      throw new BadRequestException("invalid_grant");
+    const durable = await this.durableSession.get(employee.sessionId);
+    if (
+      !durable ||
+      durable.realm !== "workforce" ||
+      durable.userId !== employee.operatorId
+    )
+      throw new BadRequestException("invalid_grant");
+    await this.requireTokenSession(client, {
+      sid: employee.sessionId,
+      sub: `opr_${employee.operatorId}`,
+      realm: "workforce",
+    });
+    const status = await this.redis.checkOidcSessionStatus(
+      employee.sessionId,
+      clientId,
+      "workforce",
+      false,
+    );
+    if (!status.valid) throw new BadRequestException("invalid_grant");
   }
 
   private async workforceSessionCurrent(

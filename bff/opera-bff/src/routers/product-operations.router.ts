@@ -17,6 +17,7 @@ import {
   Inject,
   Param,
   Post,
+  Put,
   Req,
 } from "@nestjs/common";
 import type { Request } from "express";
@@ -25,6 +26,7 @@ import type { Pool } from "pg";
 import {
   ProductOperationsService,
   OperationsError,
+  OperationsProfileService,
   parseOperationsCommand,
   type OperationsCommand,
 } from "@vxture/service-iam";
@@ -40,8 +42,104 @@ import { assertCanManage, assertCanRead } from "./product-authz";
 @Controller("api")
 export class ProductOperationsRouter {
   private readonly operations: ProductOperationsService;
+  private readonly profiles: OperationsProfileService;
   constructor(@Inject(OPERA_BFF_RW_POOL) pool: Pool) {
     this.operations = new ProductOperationsService(pool);
+    this.profiles = new OperationsProfileService(pool);
+  }
+  @Get("products/:id/operations/environments/:environment/task-grants")
+  @Header("Cache-Control", "no-store")
+  taskGrants(
+    @Param("id") id: string,
+    @Param("environment") environment: string,
+    @Req() req: Request & RequestContext,
+  ) {
+    assertCanRead(req);
+    return this.run(() => {
+      if (
+        Object.keys(req.query).some((k) => k !== "cursor") ||
+        (req.query.cursor !== undefined && typeof req.query.cursor !== "string")
+      )
+        throw new OperationsError("OPS_REQUEST_INVALID", 400);
+      return this.profiles.taskGrants(
+        id,
+        environment,
+        req.query.cursor as string | undefined,
+      );
+    });
+  }
+  @Post(
+    "products/:id/operations/environments/:environment/task-grants/:grantId/revoke",
+  )
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  @RequireStepUp()
+  revokeTask(
+    @Param("id") id: string,
+    @Param("environment") environment: string,
+    @Param("grantId") grantId: string,
+    @Body() body: unknown,
+    @Headers("if-match") revision: string | undefined,
+    @Headers("idempotency-key") key: string | undefined,
+    @Req() req: Request & RequestContext,
+  ) {
+    assertCanManage(req);
+    return this.run(() => {
+      if (Object.keys(req.query).length)
+        throw new OperationsError("OPS_REQUEST_INVALID", 400);
+      if (!revision || !/^"([1-9][0-9]{0,18})"$/.test(revision) || !key)
+        throw new OperationsError("OPS_PRECONDITION_REQUIRED", 428);
+      return this.profiles.revokeTask(
+        req.operator!.id,
+        id,
+        environment,
+        grantId,
+        body,
+        { revision: revision.slice(1, -1), idempotencyKey: key },
+      );
+    });
+  }
+
+  @Get("products/:id/operations/environments/:environment/execution-profile")
+  @Header("Cache-Control", "no-store")
+  profile(
+    @Param("id") id: string,
+    @Param("environment") environment: string,
+    @Req() req: Request & RequestContext,
+  ) {
+    assertCanRead(req);
+    return this.run(() => {
+      if (Object.keys(req.query).length)
+        throw new OperationsError("OPS_REQUEST_INVALID", 400);
+      return this.profiles.read(id, environment);
+    });
+  }
+  @Put("products/:id/operations/environments/:environment/execution-profile")
+  @Header("Cache-Control", "no-store")
+  @RequireStepUp()
+  configureProfile(
+    @Param("id") id: string,
+    @Param("environment") environment: string,
+    @Body() body: unknown,
+    @Headers("if-match") revision: string | undefined,
+    @Headers("idempotency-key") key: string | undefined,
+    @Req() req: Request & RequestContext,
+  ) {
+    assertCanManage(req);
+    return this.run(async () => {
+      if (Object.keys(req.query).length)
+        throw new OperationsError("OPS_REQUEST_INVALID", 400);
+      if (!revision || !/^"(0|[1-9][0-9]{0,18})"$/.test(revision) || !key)
+        throw new OperationsError("OPS_PRECONDITION_REQUIRED", 428);
+      return this.profiles.save(
+        req.operator!.id,
+        id,
+        environment,
+        body,
+        { revision: revision.slice(1, -1), idempotencyKey: key },
+        process.env.WORKFORCE_IDENTITY_SYNC_ENABLED === "true",
+      );
+    });
   }
 
   private async run<T>(action: () => Promise<T>): Promise<T> {

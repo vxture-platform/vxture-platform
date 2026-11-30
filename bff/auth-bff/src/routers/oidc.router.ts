@@ -66,6 +66,12 @@ import {
 
 /** Raw form fields accepted at the token endpoint. */
 interface TokenRequestBody {
+  task_id?: string;
+  run_id?: string;
+  call_id?: string;
+  task_grant_id?: string;
+  subject_token_type?: string;
+  requested_token_type?: string;
   grant_type?: string;
   code?: string;
   redirect_uri?: string;
@@ -888,7 +894,34 @@ export class OidcRouter {
         });
       }
       case TOKEN_EXCHANGE_GRANT_TYPE: {
+        if (body.scope === "operations:execute") {
+          const allowed = [
+            "grant_type",
+            "scope",
+            "audience",
+            "subject_token",
+            "subject_token_type",
+            "requested_token_type",
+            "task_grant_id",
+            "task_id",
+            "run_id",
+            "call_id",
+          ];
+          if (
+            !authorization?.startsWith("Basic ") ||
+            Object.keys(body).some((k) => !allowed.includes(k)) ||
+            (body.requested_token_type !== undefined &&
+              body.requested_token_type !==
+                "urn:ietf:params:oauth:token-type:access_token")
+          )
+            throw new BadRequestException("invalid_request");
+        }
         return this.oidc.tokenExchange(creds, {
+          taskId: body.task_id,
+          runId: body.run_id,
+          callId: body.call_id,
+          taskGrantId: body.task_grant_id,
+          subjectTokenType: body.subject_token_type,
           audience: body.audience,
           subjectToken: body.subject_token,
           workspaceId: body.workspace_id,

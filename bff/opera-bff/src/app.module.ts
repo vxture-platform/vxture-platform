@@ -5,6 +5,7 @@ import {
 } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
 import { ProductOperationsRouter } from "./routers/product-operations.router";
+import { ProductOperationsCostRouter } from "./routers/product-operations-cost.router";
 import { OperatorAuthzService } from "./auth/operator-authz.service";
 import { OperatorStepUpService } from "./auth/operator-stepup.service";
 import { OperatorStepUpGuard } from "./auth/step-up.guard";
@@ -31,6 +32,7 @@ import { TenancyDirectoryRouter } from "./routers/tenancy-directory.router";
   imports: [OidcRpModule, OperaBffPoolsModule],
   controllers: [
     ProductOperationsRouter,
+    ProductOperationsCostRouter,
     HealthRouter,
     SessionRouter,
     MaintenanceWindowsRouter,

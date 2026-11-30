@@ -152,7 +152,16 @@ describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
         keys,
         clients,
         operators,
-        redis: { isBlacklisted: async () => blacklisted },
+        redis: {
+          isBlacklisted: async () => blacklisted,
+          checkOidcSessionStatus: async () => ({ valid: !invalidSession }),
+        },
+        durableSession: {
+          get: async (sid: string) =>
+            sid === "operations-http-session"
+              ? { realm: "workforce", userId: employee }
+              : null,
+        },
         requireTokenSession: async () => {
           if (unavailable) throw new Error("Session store offline");
           if (invalidSession) throw new UnauthorizedException("invalid_token");
@@ -305,6 +314,49 @@ describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
     expect(
       ((await events.json()) as { nextCursor: string | null }).nextCursor,
     ).toBe("1");
+  });
+  it("serves only client-bound usage and cost reads and rejects scope injection", async () => {
+    await pool.query(
+      "INSERT INTO admin.operations_execution_profiles(client_id,enabled,audiences) VALUES($1,true,ARRAY['atlas'])",
+      [client],
+    );
+    const range = {
+      from: new Date(Date.now() - 86400000).toISOString(),
+      to: new Date(Date.now() + 86400000).toISOString(),
+    };
+    for (const path of ["usage/query", "costs/query"]) {
+      const response = await post(path, { subject_token: sign(), ...range });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({ items: [], nextCursor: null });
+      for (const injected of [
+        { product_id: otherProduct },
+        { environment: "beta" },
+        { account_id: randomUUID() },
+      ]) {
+        expect(
+          (await post(path, { subject_token: sign(), ...range, ...injected }))
+            .status,
+        ).toBe(400);
+      }
+      expect(
+        (await post(path, { subject_token: sign({}, other), ...range })).status,
+      ).toBe(401);
+      expect(
+        (
+          await post(path, {
+            subject_token: sign(),
+            task_grant_id: randomUUID(),
+            ...range,
+          })
+        ).status,
+      ).toBe(400);
+      invalidSession = true;
+      expect(
+        (await post(path, { subject_token: sign(), ...range })).status,
+      ).toBe(401);
+      invalidSession = false;
+    }
   });
   it("fails closed immediately after the employee is disabled", async () => {
     await pool.query(

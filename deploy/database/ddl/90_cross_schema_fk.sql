@@ -813,3 +813,28 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
     ALTER TABLE billing.wallet_card_allocations ADD CONSTRAINT fk_wallet_card_voucher FOREIGN KEY(voucher_id) REFERENCES promotion.vouchers(id);
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Cross-schema references are mirrored in 90_cross_schema_fk.sql.
+DO $$ BEGIN
+  ALTER TABLE metering.cost_subjects ADD CONSTRAINT fk_cost_subject_product FOREIGN KEY(product_id) REFERENCES product.products(id);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+  ALTER TABLE metering.cost_subjects ADD CONSTRAINT fk_cost_subject_workspace FOREIGN KEY(workspace_id) REFERENCES tenancy.workspaces(id);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Cross-schema identity references stay in the final FK pass for clean bootstrap.
+DO $$ BEGIN
+ ALTER TABLE admin.operations_execution_profiles ADD CONSTRAINT fk_ops_profile_client FOREIGN KEY(client_id) REFERENCES appoidc.oidc_clients(client_id);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+ ALTER TABLE admin.operations_task_grants ADD CONSTRAINT fk_ops_grant_product FOREIGN KEY(product_id) REFERENCES product.products(id);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+ ALTER TABLE admin.operations_task_grants ADD CONSTRAINT fk_ops_grant_client FOREIGN KEY(client_id) REFERENCES appoidc.oidc_clients(client_id);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+ ALTER TABLE metering.operations_executions ADD CONSTRAINT fk_ops_execution_grant FOREIGN KEY(task_grant_id) REFERENCES admin.operations_task_grants(id);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+ ALTER TABLE metering.operations_executions ADD CONSTRAINT fk_ops_execution_client FOREIGN KEY(client_id) REFERENCES appoidc.oidc_clients(client_id);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;

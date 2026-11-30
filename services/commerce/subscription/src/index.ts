@@ -155,3 +155,26 @@ export type {
   WalletSettlementContext,
   WalletSettlementCommand,
 } from "./types/wallet-settlement.types";
+export { OperationsCostService } from "./service/operations-cost.service";
+export { OperationsEvidenceService } from "./service/operations-evidence.service";
+export {
+  OperationsCostError,
+  costPrecondition,
+} from "./service/operations-cost.validation";
+export type {
+  CostAccount,
+  OperationsCostSubject,
+  OperationsCostGroup,
+  OperationsQuota,
+  CostPrecondition,
+  CostCommandResult,
+} from "./types/operations-cost.types";
+export { OperationsMeteringService } from "./service/operations-metering.service";
+export type {
+  OperationsExecutionIdentity,
+  OperationsAuthorityCheck,
+  OperationsAttemptReceipt,
+  OperationsReservation,
+} from "./types/operations-metering.types";
+export { calculateTokenCreditsMicro } from "./service/token-credit";
+export type { TokenCreditRate } from "./service/token-credit";

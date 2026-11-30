@@ -70,6 +70,8 @@ import { PlatformProvisioningRouter } from "./routers/platform-provisioning.rout
 import { PlatformProvisioningReadRouter } from "./routers/platform-provisioning-read.router";
 import { PlatformSharingRouter } from "./routers/platform-sharing.router";
 import { PlatformUsageRouter } from "./routers/platform-usage.router";
+import { OperationsUsageRouter } from "./routers/operations-usage.router";
+import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-expiry.job";
 
 @Module({
   imports: [
@@ -92,6 +94,7 @@ import { PlatformUsageRouter } from "./routers/platform-usage.router";
     PlatformProductAccessRouter,
     PlatformProductRosterRouter,
     PlatformUsageRouter,
+    OperationsUsageRouter,
     PlatformSharingRouter,
     PlatformProvisioningRouter,
     PlatformProvisioningReadRouter,
@@ -114,6 +117,7 @@ import { PlatformUsageRouter } from "./routers/platform-usage.router";
     ProductRosterGuard,
     S2sTokenVerifier,
     JobHeartbeatService,
+    OperationsReservationExpiryJob,
     // 裁定 4(2026-10-04):库会话时区 ≠ UTC 时启动期记一条 error 日志(只信号,不拒启)
     DatabaseTimezoneCheck,
     // P2-g：客户通知（站内 + 邮件）挂到 OrderService / SubscriptionService（setter 注入）

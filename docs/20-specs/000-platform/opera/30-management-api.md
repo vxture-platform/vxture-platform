@@ -1,7 +1,7 @@
 # 平台自身管理面 API 口径（opera-bff 对 `product_251` 的符合性自陈）
 
 > 状态：v1.0 · 2026-08-16 · 范围：`bff/opera-bff` 对外的 `/api/*`
-> 上游规范（唯一权威）：[产品接入通则](https://claude.ai/code/artifact/20e37039-ea59-4c5d-9fab-ba3ca3ad54f0) · 「API 形状 · MUST 条款全集」
+> 上游规范（唯一权威）：[产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab) · 「API 形状 · MUST 条款全集」
 > 旧条款号对照与沿革：[`product_251`（已归档）](../../../30-design/product_251_management-api-conventions.md)
 > 实测背景：[`30-l1-consistency-audit.md`](../../../70-workplan/30-l1-consistency-audit.md) §C6
 
