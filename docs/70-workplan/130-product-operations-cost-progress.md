@@ -146,19 +146,18 @@
 | vxture-atlas    | `codex/operations-cost-subject`         | 未提交               |
 | vxture-runos    | `codex/operations-cost-subject`         | 未提交               |
 
-
 ## M2 运营资源计量补齐（2026-11-30，本地实施；未提交、未上线）
 
 用户已批准 M2-01—M2-06 代码、本地验证与文档同步。本批不包含生产迁移、凭据、额度或开关变更；不修改 Atlas/Runos/Karda 和门户页面。
 
-| 编号 | 实施交付 | 检查结果 |
-| --- | --- | --- |
-| M2-01 | Runos 通用指标登记；counter/gauge 配额分支；资源级就绪 | 月度存储额度拒绝；Atlas/Runos/Storage 独立判断验证通过 |
-| M2-02 | 同表扩展运营库存；保留旧租户三列唯一约束；最小权限及身份触发器 | 新库/旧基线升级及迁移两次重放通过；新增库存结构、约束、函数和列权限对比一致 |
-| M2-03 | 显式 profile；300 秒服务库存票；实时撤销及事务锁 | 不依赖员工会话；撤销未过期票；锁持有期间撤销等待；越权拒绝 |
-| M2-04 | 共享 InventoryRepository；运营薄路由；精确水位及回执 | 幂等、乱序、同时间异值冲突、大整数、未知首报、陈旧、超额事实及旧租户写入通过 |
-| M2-05 | 自读、Opera 库存查询、profile 管理、context 资源级就绪 | 真 HTTP、治理权限、step-up、CAS/重放及 runtime role 验证通过 |
-| M2-06 | 迁移/回退交付与文档同步 | 详细参数继续仅维护飞书 API；本文件不复制契约 |
+| 编号  | 实施交付                                                       | 检查结果                                                                     |
+| ----- | -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| M2-01 | Runos 通用指标登记；counter/gauge 配额分支；资源级就绪         | 月度存储额度拒绝；Atlas/Runos/Storage 独立判断验证通过                       |
+| M2-02 | 同表扩展运营库存；保留旧租户三列唯一约束；最小权限及身份触发器 | 新库/旧基线升级及迁移两次重放通过；新增库存结构、约束、函数和列权限对比一致  |
+| M2-03 | 显式 profile；300 秒服务库存票；实时撤销及事务锁               | 不依赖员工会话；撤销未过期票；锁持有期间撤销等待；越权拒绝                   |
+| M2-04 | 共享 InventoryRepository；运营薄路由；精确水位及回执           | 幂等、乱序、同时间异值冲突、大整数、未知首报、陈旧、超额事实及旧租户写入通过 |
+| M2-05 | 自读、Opera 库存查询、profile 管理、context 资源级就绪         | 真 HTTP、治理权限、step-up、CAS/重放及 runtime role 验证通过                 |
+| M2-06 | 迁移/回退交付与文档同步                                        | 详细参数继续仅维护飞书 API；本文件不复制契约                                 |
 
 ### 验证证据与边界
 
@@ -186,7 +185,6 @@
 - 新增文件：subscription 的 inventory.repository、operations-inventory.service、operations-inventory.itest.spec；IAM 的 inventory-profile.repository/service；platform-api 的 operations-inventory.router/http.spec；数据库 2027-01-03-operations-inventory.sql。
 - 修改文件：Auth product-operations.router/http.spec；Opera product-operations.router、product-operations-cost.router/http.spec；platform-api app.module、platform-usage.service；subscription index、operations-cost.repository/service/types；IAM index；数据库 81_product_operations、98_column_locks、seed-catalog；本进度文件。没有修改产品仓及门户。
 - 尚未执行 git commit/push/PR、远端工作流或部署。保持本地候选，后续可先验收M2，再规划M3产品适配；发布仍按统一审批节奏执行。
-
 
 ## M3 平台侧联调准备（2026-11-30，Karda任务已转交）
 
