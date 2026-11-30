@@ -52,6 +52,8 @@ export class OperationsEvidenceRepository {
         await db.query("COMMIT");
         return old.rows[0].response;
       }
+      // Scope and raw facts are immutable. Reporter posting owns settlement locks;
+      // evidence review must not require UPDATE authority on execution facts.
       const attempt = await db.query<{
         reporter: string;
         provider_request_id: string | null;
@@ -59,7 +61,7 @@ export class OperationsEvidenceRepository {
         `SELECT a.reporter,f.fact->>'provider_request_id' provider_request_id FROM metering.operations_attempts a
          JOIN metering.operations_executions e ON e.id=a.execution_id JOIN metering.cost_subjects c ON c.id=e.subject_id
          JOIN metering.operations_attempt_facts f ON f.attempt_id=a.id
-         WHERE a.id=$1 AND c.product_id=$2 AND c.environment=$3 AND a.state IN ('unknown','settled') FOR SHARE OF a`,
+         WHERE a.id=$1 AND c.product_id=$2 AND c.environment=$3 AND a.state IN ('unknown','settled')`,
         [input.reservation_id, productId, environment],
       );
       const row = attempt.rows[0];
