@@ -423,9 +423,11 @@ describe.skipIf(!url)("operations inventory PostgreSQL", () => {
       ready: true,
     });
     expect(resources.find((r) => r.metric === "runos.call")).toMatchObject({
-      ready: false,
-      reason: "QUOTA_REQUIRED",
+      quota_policy: "observe",
     });
+    expect(
+      resources.find((r) => r.metric === "runos.call")?.reasons,
+    ).not.toContain("QUOTA_REQUIRED");
     await pool.query(
       "UPDATE admin.operations_metering_profiles SET enabled=false WHERE product_id=$1",
       [identity.product_id],

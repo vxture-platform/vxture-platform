@@ -146,7 +146,10 @@ export class OperationsProfileRepository {
       audiences: string[];
       revision: string;
     }>(
-      `SELECT c.client_id,COALESCE(x.enabled,false) enabled,COALESCE(x.audiences,'{}') audiences,COALESCE(x.revision,0)::text revision
+      `SELECT c.client_id,COALESCE(x.enabled,false) enabled,
+       ARRAY(SELECT y.audience FROM admin.operations_provider_profiles y JOIN appoidc.oidc_clients provider
+         ON provider.client_id=y.audience AND provider.status='active' AND provider.client_kind='platform'
+         WHERE y.enabled AND y.profile='cost-subject-v1' ORDER BY y.audience) audiences,COALESCE(x.revision,0)::text revision
        FROM appoidc.oidc_clients c LEFT JOIN admin.operations_execution_profiles x ON x.client_id=c.client_id
        WHERE c.product_id=$1 AND c.realm='workforce' AND c.client_kind='product' AND c.release_channel=$2`,
       [productId, environment],
@@ -159,7 +162,7 @@ export class OperationsProfileRepository {
         enabled: boolean;
       }>(`SELECT c.client_id audience,COALESCE(p.enabled,false) AND c.status='active' enabled
       FROM appoidc.oidc_clients c LEFT JOIN admin.operations_provider_profiles p ON p.audience=c.client_id AND p.profile='cost-subject-v1'
-      WHERE c.client_id IN ('atlas','runos') AND c.client_kind='platform' ORDER BY c.client_id`)
+      WHERE p.audience IS NOT NULL AND c.client_kind='platform' ORDER BY c.client_id`)
     ).rows;
     return {
       ...(rows.rows[0] ?? {
@@ -224,6 +227,7 @@ export class OperationsProfileRepository {
         );
         if (
           !ready.rowCount ||
+          input.audiences.length !== current.audiences.length ||
           input.audiences.some(
             (a) =>
               !current.providers.some((p) => p.audience === a && p.enabled),

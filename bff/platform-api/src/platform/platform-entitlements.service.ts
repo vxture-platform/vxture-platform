@@ -90,6 +90,7 @@ export class PlatformEntitlementsService {
       policy,
       factsRows,
       gaugeUsage,
+      resourcePolicies,
     ] = await Promise.all([
       readLiveEntitlementComponents(this.pool, workspaceId, productCodes),
       this.queryStrategies(productCodes),
@@ -102,6 +103,17 @@ export class PlatformEntitlementsService {
       this.querySharingPolicy(workspaceId),
       readSubscriptionFactCandidates(this.pool, workspaceId, productCodes),
       this.queryGaugeUsage(workspaceId),
+      this.pool
+        .query<{
+          metric: string;
+          kind: "counter" | "gauge";
+          unit: string | null;
+          quota_policy: "observe" | "hard";
+          provider_audience: string | null;
+        }>(
+          `SELECT metric_key metric,kind,metric_unit unit,quota_policy,provider_audience FROM product.platform_metrics WHERE status='active' ORDER BY metric_key`,
+        )
+        .then((r) => r.rows),
     ]);
 
     const byProduct = new Map<string, ComponentRow[]>();
@@ -179,6 +191,7 @@ export class PlatformEntitlementsService {
         tier: axes.tier,
         bundled: axes.bundled,
         limits: axes.limits,
+        resource_policies: resourcePolicies,
         quota_pools: [
           ...buildQuotaPoolView([
             ...(poolsByProduct.get(code) ?? []),
@@ -307,7 +320,8 @@ export class PlatformEntitlementsService {
       // must still count toward the workspace's limit Σ.
       `SELECT prod.product_code AS contributing_product_code, qp.metric_key,
               qp.quota_limit, qp.quota_used, qp.priority, qp.reset_period,
-              qp.current_period_start, qp.period_anchor, plm.kind
+              qp.current_period_start, qp.period_anchor, plm.kind,
+              CASE WHEN plm.quota_policy='observe' THEN 'soft' ELSE 'hard' END AS enforcement
        FROM metering.quota_pools qp
        JOIN product.platform_metrics plm ON plm.metric_key = qp.metric_key
        LEFT JOIN product.products prod ON prod.id = qp.product_id
@@ -333,10 +347,9 @@ export class PlatformEntitlementsService {
       resetPeriod: r.reset_period,
       currentPeriodStart: r.current_period_start,
       periodAnchor: r.period_anchor,
-      // 平台级共享键恒硬限：`product.platform_metrics` 的语义就是「有成本的共享池」
-      // （seed 里「席位零成本，故不进 platform_metrics」说明了这一点）。这条查询是
-      // INNER JOIN 那张表，所以命中的每一行都在那个集合里。
-      enforcement: "hard" as const,
+      // Resource governance comes from the same registry used by consume.
+      enforcement:
+        r.enforcement === "soft" ? ("soft" as const) : ("hard" as const),
       kind: r.kind,
     }));
   }

@@ -222,7 +222,7 @@ GRANT UPDATE (product_id, metric_key, merge_strategy, consume_mode, metric_unit,
 
 -- product.platform_metrics  [anchor: metric_key, created_at]
 REVOKE UPDATE ON product.platform_metrics FROM platform_svc;
-GRANT UPDATE (kind, consume_mode, metric_unit, reset_period, status) ON product.platform_metrics TO platform_svc;
+GRANT UPDATE (kind, consume_mode, metric_unit, reset_period, status, quota_policy, provider_audience) ON product.platform_metrics TO platform_svc;
 
 -- product.metric_catalog  [anchor: metric_key, created_by, created_at]
 REVOKE UPDATE ON product.metric_catalog FROM platform_svc;

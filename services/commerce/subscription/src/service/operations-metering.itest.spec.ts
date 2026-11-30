@@ -184,6 +184,112 @@ describe.skipIf(!url)("operations metering real PostgreSQL", () => {
       ).rowCount,
     ).toBe(0);
   });
+  it("records a Runos call without quotas or a pool, retains attribution and deduplicates settlement", async () => {
+    await pool.query(
+      "INSERT INTO appoidc.oidc_clients(client_id,client_kind,realm,redirect_uris) VALUES('runos','platform','customer','{}') ON CONFLICT DO NOTHING",
+    );
+    await pool.query(
+      "INSERT INTO admin.operations_provider_profiles(audience,enabled) VALUES('runos',true) ON CONFLICT(audience) DO UPDATE SET enabled=true",
+    );
+    const next = {
+      ...identity,
+      id: randomUUID(),
+      authzRef: randomUUID(),
+      audience: "runos",
+    };
+    callId = randomUUID();
+    await pool.query(
+      `INSERT INTO metering.operations_executions(id,authz_ref,client_id,subject_id,actor_kind,employee_id,session_id,task_id,run_id,call_id,audience,request_hash,authorization_snapshot,expires_at)
+      SELECT $2,$3,client_id,subject_id,actor_kind,employee_id,session_id,task_id,run_id,$4,'runos',request_hash,authorization_snapshot,expires_at FROM metering.operations_executions WHERE id=$1`,
+      [identity.id, next.id, next.authzRef, callId],
+    );
+    const input = {
+      call_id: callId,
+      attempt_index: 0,
+      capability_ref: "any-product.any-skill",
+      estimate_version: "runos-bounds-v1",
+      bounds: [{ metric: "runos.call", amount: "1" }],
+    };
+    const held = await service.begin("runos", next, input, randomUUID());
+    expect(held).toMatchObject({
+      period_id: null,
+      items: [{ metric: "runos.call", reserved: "0" }],
+    });
+    expect(await pools()).toEqual([]);
+    await service.dispatch(
+      "runos",
+      next,
+      held.reservation_id,
+      "1",
+      randomUUID(),
+    );
+    const event = {
+      source_event_id: randomUUID(),
+      occurred_at: new Date().toISOString(),
+      outcome: "succeeded",
+      measurements: [{ metric: "runos.call", amount: "1", unit: "call" }],
+      provider_request_id: "skill-distribution",
+      billing_status: "charged",
+      price_evidence_ref: null,
+    };
+    const key = randomUUID();
+    const receipt = await service.settle(
+      "runos",
+      held.reservation_id,
+      event,
+      key,
+    );
+    expect(receipt).toMatchObject({
+      state: "settled",
+      fact_recorded: true,
+      cost_status: "pending",
+    });
+    expect(
+      await service.settle("runos", held.reservation_id, event, key),
+    ).toEqual(receipt);
+    const facts = (
+      await pool.query(
+        "SELECT product_id,cost_subject_id,workspace_id,total_amount::text FROM metering.usage_events WHERE cost_subject_id=$1",
+        [identity.subjectId],
+      )
+    ).rows;
+    expect(facts).toEqual([
+      {
+        product_id: identity.productId,
+        cost_subject_id: identity.subjectId,
+        workspace_id: null,
+        total_amount: "1",
+      },
+    ]);
+    expect(await pools()).toEqual([]);
+    expect(
+      (
+        await new OperationsCostService(pool).listQuotas(
+          randomUUID(),
+          identity.productId,
+          "stable",
+          {},
+        )
+      ).items.find((q) => q.metric === "runos.call"),
+    ).toMatchObject({
+      used: "1",
+      configured: false,
+      metering_available: true,
+      quota_policy: "observe",
+    });
+    await expect(
+      service.begin(
+        "runos",
+        next,
+        {
+          ...input,
+          attempt_index: 1,
+          bounds: [{ metric: "runos.sandbox_mb_ms", amount: "1" }],
+        },
+        randomUUID(),
+      ),
+    ).rejects.toMatchObject({ code: "OPS_QUOTA_UNCONFIGURED" });
+  });
   it("estimates from existing provider/model rates and rounds the reservation upward", async () => {
     const provider = "estimate-vendor",
       model = "estimate-model";

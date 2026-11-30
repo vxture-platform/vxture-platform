@@ -215,12 +215,7 @@ export class OperationsCostService {
       env,
     );
     return quotas.map((q) => {
-      const provider =
-        q.metric === "ai.credit"
-          ? "atlas"
-          : q.metric.startsWith("runos.")
-            ? "runos"
-            : null;
+      const provider = q.provider_audience;
       const reason =
         q.kind === "gauge"
           ? storage.items[0]!.admission === "allowed"
@@ -228,12 +223,34 @@ export class OperationsCostService {
             : storage.items[0]!.admission
           : !subject.ready
             ? (subject.readiness_errors[0] ?? "SUBJECT_NOT_READY")
-            : !q.current
+            : !q.current && q.quota_policy !== "observe"
               ? "QUOTA_REQUIRED"
               : provider && !channels.has(provider)
                 ? "EXECUTION_CHANNEL_UNAVAILABLE"
                 : null;
-      return { metric: q.metric, kind: q.kind, ready: reason === null, reason };
+      const reasons =
+        q.kind === "gauge"
+          ? reason
+            ? [reason]
+            : []
+          : [
+              ...subject.readiness_errors,
+              ...(!q.current && q.quota_policy !== "observe"
+                ? ["QUOTA_REQUIRED"]
+                : []),
+              ...(provider && !channels.has(provider)
+                ? ["EXECUTION_CHANNEL_UNAVAILABLE"]
+                : []),
+            ];
+      return {
+        metric: q.metric,
+        kind: q.kind,
+        quota_policy: q.quota_policy,
+        provider_audience: provider,
+        ready: reasons.length === 0,
+        reason: reasons[0] ?? null,
+        reasons,
+      };
     });
   }
 
@@ -269,6 +286,8 @@ export class OperationsCostService {
         );
         if (!current)
           throw new OperationsCostError("OPS_METRIC_INVALID", 400, "metric");
+        if (current.quota_policy === "observe")
+          return invalidCostInput("metric");
         if (current.kind === "gauge" && body.period !== "none")
           throw new OperationsCostError("OPS_REQUEST_INVALID", 400, "period");
         this.revision(current.revision, condition);
@@ -311,6 +330,181 @@ export class OperationsCostService {
   // ==========================================================================
   // Short-lived cursors are bound to caller, filters and a configuration snapshot.
   // ==========================================================================
+  private batchInput(value: unknown) {
+    const body = costBody(value, ["entries", "reason"]);
+    const reason = costText(body.reason, "reason", 500);
+    if (
+      !Array.isArray(body.entries) ||
+      !body.entries.length ||
+      body.entries.length > 32
+    )
+      return invalidCostInput("entries");
+    const entries = body.entries.map((value) => {
+      const item = costBody(value, [
+        "metric",
+        "revision",
+        "limit",
+        "period",
+        "effective_from",
+      ]);
+      const metric = costText(item.metric, "metric", 64);
+      if (
+        !/^[a-z][a-z0-9_.-]{0,63}$/.test(metric) ||
+        typeof item.revision !== "string" ||
+        !/^(0|[1-9][0-9]{0,18})$/.test(item.revision)
+      )
+        return invalidCostInput("entries");
+      const quota = this.quotaInput({
+        limit: item.limit,
+        period: item.period,
+        effective_from: item.effective_from,
+        reason,
+      });
+      operationsQuantity(quota.limit, metric);
+      return { metric, revision: item.revision, ...quota };
+    });
+    if (new Set(entries.map((e) => e.metric)).size !== entries.length)
+      return invalidCostInput("entries");
+    return { entries, reason };
+  }
+
+  /** @param productId Product UUID. @param environment Target environment. @param value Explicit template values. @returns Read-only proposal with current CAS revisions. @throws OperationsCostError */
+  async previewQuotaBatch(
+    productId: string,
+    environment: string,
+    value: unknown,
+  ) {
+    const id = costUuid(productId),
+      env = costEnvironment(environment),
+      body = this.batchInput(value);
+    const [subject, quotas] = await Promise.all([
+      this.repository.subject(id, env),
+      this.repository.quotas(id, env),
+    ]);
+    if (!subject.id)
+      throw new OperationsCostError("OPS_SUBJECT_NOT_READY", 409);
+    const entries = body.entries.map((entry) => {
+      const current = quotas.find((q) => q.metric === entry.metric);
+      if (!current)
+        throw new OperationsCostError("OPS_METRIC_INVALID", 400, "metric");
+      if (entry.revision !== current.revision)
+        throw new OperationsCostError("OPS_REVISION_MISMATCH", 412, "revision");
+      if (current.quota_policy === "observe")
+        throw new OperationsCostError("OPS_REQUEST_INVALID", 400, "metric");
+      if (current.kind === "gauge" && entry.period !== "none")
+        return invalidCostInput("period");
+      const now = new Date();
+      let effective = costEffectiveTime(entry.effective_from, now);
+      if (current.current && current.current.period !== entry.period) {
+        const boundary = nextOperationsBoundary(
+          now,
+          current.current.period === "none"
+            ? entry.period
+            : current.current.period,
+        );
+        if (entry.effective_from === "immediate") effective = boundary;
+        else if (effective.getTime() !== boundary.getTime())
+          return invalidCostInput("effective_from");
+      }
+      return {
+        ...entry,
+        unit: current.unit,
+        quota_policy: current.quota_policy,
+        previous: current.current,
+        effective_at: effective.toISOString(),
+      };
+    });
+    return {
+      product_id: id,
+      environment: env,
+      subject_revision: subject.revision,
+      entries,
+      reason: body.reason,
+    };
+  }
+
+  /** @param actorId Governance employee. @param productId Product UUID. @param environment Target environment. @param value Reviewed batch. @param condition Subject CAS and retry identity. @returns All quota changes committed atomically. @throws OperationsCostError */
+  async putQuotaBatch(
+    actorId: string,
+    productId: string,
+    environment: string,
+    value: unknown,
+    condition: CostPrecondition,
+  ) {
+    const id = costUuid(productId),
+      env = costEnvironment(environment),
+      actor = costUuid(actorId),
+      body = this.batchInput(value);
+    return this.repository.transaction(
+      actor,
+      `subject/${id}/${env}/quota-batch`,
+      body,
+      condition,
+      async (db, now) => {
+        await this.repository.lockSubject(db, id, env);
+        const subject = await this.repository.subject(id, env, db, now);
+        this.revision(subject.revision, condition);
+        if (!subject.id)
+          throw new OperationsCostError("OPS_SUBJECT_NOT_READY", 409);
+        const quotas = await this.repository.quotas(id, env, db, now);
+        for (const entry of body.entries) {
+          const current = quotas.find((q) => q.metric === entry.metric);
+          if (!current)
+            throw new OperationsCostError("OPS_METRIC_INVALID", 400, "metric");
+          this.revision(current.revision, {
+            ...condition,
+            revision: entry.revision,
+          });
+          if (
+            current.quota_policy === "observe" ||
+            (current.kind === "gauge" && entry.period !== "none")
+          )
+            return invalidCostInput("entries");
+          let effective = costEffectiveTime(entry.effective_from, now);
+          if (current.current && current.current.period !== entry.period) {
+            const boundary = nextOperationsBoundary(
+              now,
+              current.current.period === "none"
+                ? entry.period
+                : current.current.period,
+            );
+            if (entry.effective_from === "immediate") effective = boundary;
+            else if (effective.getTime() !== boundary.getTime())
+              return invalidCostInput("effective_from");
+          }
+          await this.repository.saveQuota(
+            db,
+            subject.id,
+            entry.metric,
+            operationsQuantity(entry.limit, entry.metric),
+            entry.period,
+            effective,
+            actor,
+            body.reason,
+            now,
+          );
+        }
+        const journal = (
+          await db.query<{ revision: string }>(
+            "SELECT (COALESCE(max(revision),0)+1)::text revision FROM metering.operations_cost_events WHERE resource=$1",
+            [`subject/${id}/${env}/quota-batch`],
+          )
+        ).rows[0]!;
+        return {
+          status: 200,
+          value: {
+            revision: journal.revision,
+            subject_revision: subject.revision,
+            items: (await this.repository.quotas(id, env, db, now)).filter(
+              (q) => body.entries.some((e) => e.metric === q.metric),
+            ),
+          },
+        };
+      },
+      body.reason,
+    );
+  }
+
   private async page<T>(
     items: T[],
     actor: string,

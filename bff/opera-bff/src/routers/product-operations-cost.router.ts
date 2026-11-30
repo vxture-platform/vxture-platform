@@ -12,6 +12,7 @@ import {
   Get,
   Header,
   Headers,
+  HttpCode,
   HttpException,
   Inject,
   Param,
@@ -242,6 +243,66 @@ export class ProductOperationsCostRouter {
       response
         .status(result.status)
         .setHeader("ETag", `"${result.value.revision}"`);
+      return result.value;
+    });
+  }
+
+  @Get(`${ROOT}/resources`)
+  @Header("Cache-Control", "no-store")
+  resources(
+    @Req() req: OperatorRequest,
+    @Param("productId") productId: string,
+    @Param("environment") environment: string,
+  ) {
+    this.read(req);
+    return this.run(() => {
+      if (Object.keys(req.query).length)
+        throw new OperationsCostError("OPS_REQUEST_INVALID", 400, "query");
+      return this.costs.resourceAvailability(productId, environment);
+    });
+  }
+
+  @Post(`${ROOT}/quota-batch/preview`)
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  previewQuotaBatch(
+    @Req() req: OperatorRequest,
+    @Param("productId") productId: string,
+    @Param("environment") environment: string,
+    @Body() body: unknown,
+  ) {
+    this.manage(req);
+    return this.run(() => {
+      if (Object.keys(req.query).length)
+        throw new OperationsCostError("OPS_REQUEST_INVALID", 400, "query");
+      return this.costs.previewQuotaBatch(productId, environment, body);
+    });
+  }
+
+  @Put(`${ROOT}/quota-batch`)
+  @Header("Cache-Control", "no-store")
+  @RequireStepUp()
+  putQuotaBatch(
+    @Req() req: OperatorRequest,
+    @Param("productId") productId: string,
+    @Param("environment") environment: string,
+    @Body() body: unknown,
+    @Headers("if-match") revision: string | undefined,
+    @Headers("idempotency-key") key: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const actor = this.manage(req);
+    return this.run(async () => {
+      if (Object.keys(req.query).length)
+        throw new OperationsCostError("OPS_REQUEST_INVALID", 400, "query");
+      const result = await this.costs.putQuotaBatch(
+        actor,
+        productId,
+        environment,
+        body,
+        costPrecondition(revision, key),
+      );
+      response.setHeader("ETag", `"${result.value.subject_revision}"`);
       return result.value;
     });
   }

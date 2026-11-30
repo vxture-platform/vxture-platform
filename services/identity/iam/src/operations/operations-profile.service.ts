@@ -90,7 +90,9 @@ export class OperationsProfileService {
       Object.keys(b).length !== 3 ||
       typeof b.enabled !== "boolean" ||
       !Array.isArray(b.audiences) ||
-      b.audiences.some((a) => a !== "atlas" && a !== "runos") ||
+      b.audiences.some(
+        (a) => typeof a !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(a),
+      ) ||
       new Set(b.audiences).size !== b.audiences.length ||
       typeof b.reason !== "string" ||
       !b.reason.trim() ||

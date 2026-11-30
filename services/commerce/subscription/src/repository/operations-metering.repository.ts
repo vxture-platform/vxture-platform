@@ -347,24 +347,50 @@ export class OperationsMeteringRepository {
     const plans: {
       metric: string;
       amount: bigint;
-      period: Period;
+      period: Period | null;
+      unit: string;
+      policy: "observe" | "hard";
       original: string;
     }[] = [];
     for (const bound of [...input.bounds].sort((a, b) =>
       a.metric.localeCompare(b.metric),
     )) {
-      const amount = operationsQuantity(bound.amount, bound.metric),
-        period = await this.period(db, identity, bound.metric);
-      if (!period.metric_unit) fail("OPS_METRIC_INVALID", 400);
+      const metric = (
+        await db.query<{
+          quota_policy: "observe" | "hard";
+          metric_unit: string;
+          provider_audience: string | null;
+          kind: string | null;
+          status: string;
+        }>(
+          `SELECT quota_policy,metric_unit,provider_audience,kind,status FROM product.platform_metrics
+         WHERE metric_key=$1`,
+          [bound.metric],
+        )
+      ).rows[0];
+      if (metric && (metric.status !== "active" || metric.kind !== "counter"))
+        fail("OPS_METRIC_INVALID", 400);
+      if (metric?.provider_audience && metric.provider_audience !== reporter)
+        fail("OPS_POLICY_DENIED", 403);
+      const amount = operationsQuantity(bound.amount, bound.metric);
+      const period =
+        metric?.quota_policy === "observe"
+          ? null
+          : await this.period(db, identity, bound.metric);
+      const unit = metric ? metric.metric_unit : period?.metric_unit;
+      if (!unit) fail("OPS_METRIC_INVALID", 400);
       if (
+        period &&
         BigInt(period.quota_used) + BigInt(period.reserved) + amount >
-        BigInt(period.quota_limit)
+          BigInt(period.quota_limit)
       )
         fail("OPS_QUOTA_EXHAUSTED");
       plans.push({
         metric: bound.metric,
         amount,
         period,
+        unit,
+        policy: metric?.quota_policy ?? "hard",
         original: bound.amount,
       });
     }
@@ -388,25 +414,27 @@ export class OperationsMeteringRepository {
         [attempt.id, rate.id, JSON.stringify(rate)],
       );
     for (const plan of plans) {
+      if (plan.period)
+        await db.query(
+          "UPDATE metering.operations_quota_periods SET reserved=reserved+$2 WHERE id=$1",
+          [plan.period.id, plan.amount.toString()],
+        );
       await db.query(
-        "UPDATE metering.operations_quota_periods SET reserved=reserved+$2 WHERE id=$1",
-        [plan.period.id, plan.amount.toString()],
-      );
-      await db.query(
-        "INSERT INTO metering.operations_attempt_items(attempt_id,period_id,metric_key,authorized_max,metric_unit) VALUES($1,$2,$3,$4,$5)",
+        "INSERT INTO metering.operations_attempt_items(attempt_id,period_id,metric_key,authorized_max,metric_unit,quota_policy) VALUES($1,$2,$3,$4,$5,$6)",
         [
           attempt.id,
-          plan.period.id,
+          plan.period?.id ?? null,
           plan.metric,
           plan.amount.toString(),
-          plan.period.metric_unit,
+          plan.unit,
+          plan.policy,
         ],
       );
     }
     const result: OperationsReservation = {
       reservation_id: attempt.id,
       state: "held",
-      period_id: plans[0]!.period.id,
+      period_id: plans.find((p) => p.period)?.period?.id ?? null,
       revision: "1",
       expires_at: attempt.expires_at.toISOString(),
       account_binding_id: binding.id,
@@ -414,7 +442,7 @@ export class OperationsMeteringRepository {
       items: plans.map((p) => ({
         metric: p.metric,
         authorized_max: p.original,
-        reserved: p.original,
+        reserved: p.period ? p.original : "0",
       })),
     };
     await this.event(db, attempt.id, "1", "begin", result);
@@ -600,17 +628,29 @@ export class OperationsMeteringRepository {
     if (resolution ? a.state !== "unknown" : a.state !== "dispatched")
       fail("OPS_RESERVATION_FINAL");
     const charges = await this.charges(db, a, input);
+    // Lock only concrete pools; observation-only items have no quota period.
+    await db.query(
+      `SELECT p.id FROM metering.operations_attempt_items i
+      JOIN metering.operations_quota_periods p ON p.id=i.period_id JOIN metering.quota_pools q ON q.id=p.pool_id
+      WHERE i.attempt_id=$1 ORDER BY i.metric_key FOR UPDATE OF p,q`,
+      [a.id],
+    );
     const items = (
       await db.query<{
         metric_key: string;
         authorized_max: string;
-        period_id: string;
-        pool_id: string;
+        period_id: string | null;
+        pool_id: string | null;
         product_id: string;
         cost_subject_id: string;
         amount_scale: number;
       }>(
-        `SELECT i.metric_key,i.authorized_max::text,i.period_id,p.pool_id,q.product_id,q.cost_subject_id,q.amount_scale FROM metering.operations_attempt_items i JOIN metering.operations_quota_periods p ON p.id=i.period_id JOIN metering.quota_pools q ON q.id=p.pool_id WHERE i.attempt_id=$1 ORDER BY i.metric_key FOR UPDATE OF p,q`,
+        `SELECT i.metric_key,i.authorized_max::text,i.period_id,p.pool_id,c.product_id,c.id cost_subject_id,
+         COALESCE(q.amount_scale,0) amount_scale FROM metering.operations_attempt_items i
+         JOIN metering.operations_attempts a ON a.id=i.attempt_id JOIN metering.operations_executions e ON e.id=a.execution_id
+         JOIN metering.cost_subjects c ON c.id=e.subject_id
+         LEFT JOIN metering.operations_quota_periods p ON p.id=i.period_id LEFT JOIN metering.quota_pools q ON q.id=p.pool_id
+         WHERE i.attempt_id=$1 ORDER BY i.metric_key`,
         [a.id],
       )
     ).rows;
@@ -638,14 +678,16 @@ export class OperationsMeteringRepository {
           billingStatus === "not_charged"
             ? 0n
             : operationsQuantity(measured.amount, measured.metric);
-        await db.query(
-          "UPDATE metering.operations_quota_periods SET reserved=reserved-$2 WHERE id=$1",
-          [item.period_id, item.authorized_max],
-        );
-        await db.query(
-          "UPDATE metering.quota_pools SET quota_used=quota_used+$2,updated_at=now() WHERE id=$1",
-          [item.pool_id, amount.toString()],
-        );
+        if (item.period_id)
+          await db.query(
+            "UPDATE metering.operations_quota_periods SET reserved=reserved-$2 WHERE id=$1",
+            [item.period_id, item.authorized_max],
+          );
+        if (item.pool_id)
+          await db.query(
+            "UPDATE metering.quota_pools SET quota_used=quota_used+$2,updated_at=now() WHERE id=$1",
+            [item.pool_id, amount.toString()],
+          );
         const event = (
           await db.query<{ id: string; created_at: string }>(
             `INSERT INTO metering.usage_events(workspace_id,product_id,cost_subject_id,amount_scale,metric_key,total_amount,requested_amount,request_id) VALUES(NULL,$1,$2,$3,$4,$5,$5,$6) RETURNING id,created_at::text`,
@@ -659,10 +701,11 @@ export class OperationsMeteringRepository {
             ],
           )
         ).rows[0]!;
-        await db.query(
-          "INSERT INTO metering.usage_event_pools(event_id,event_created_at,quota_pool_id,took) VALUES($1,$2,$3,$4)",
-          [event.id, event.created_at, item.pool_id, amount.toString()],
-        );
+        if (item.pool_id)
+          await db.query(
+            "INSERT INTO metering.usage_event_pools(event_id,event_created_at,quota_pool_id,took) VALUES($1,$2,$3,$4)",
+            [event.id, event.created_at, item.pool_id, amount.toString()],
+          );
         await db.query(
           "INSERT INTO metering.operations_settlements(attempt_id,metric_key,usage_event_id,usage_event_created_at) VALUES($1,$2,$3,$4)",
           [a.id, item.metric_key, event.id, event.created_at],

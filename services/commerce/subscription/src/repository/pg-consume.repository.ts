@@ -98,23 +98,30 @@ export class PgConsumeRepository {
       // consume_mode resolution (product_220 §4): the L0 platform registry is
       // authoritative for shared metrics; product_metrics for product-scoped
       // ones. A platform hit also switches pool matching to workspace scope.
-      const platRes = await client.query<{ consume_mode: string | null }>(
-        `select consume_mode from product.platform_metrics
-          where metric_key = $1 and status = 'active' limit 1`,
+      const platRes = await client.query<{
+        consume_mode: string | null;
+        quota_policy: "observe" | "hard";
+        status: "active" | "reserved";
+      }>(
+        `select consume_mode, quota_policy, status from product.platform_metrics
+          where metric_key = $1 limit 1`,
         [input.metricKey],
       );
       const isShared = platRes.rows.length > 0;
+      const observationOnly =
+        isShared &&
+        platRes.rows[0]!.status === "active" &&
+        platRes.rows[0]!.quota_policy === "observe";
       let mode: string;
       // 处置档（soft/hard）从指标的成本档派生，**不入库**：这里与 C2 读池是两个判定点，
       // 两处本来就拿得到指标。按池存一份副本会在最该生效的场景里失效——工作空间从没订阅过
       // 时读不到任何池，而一个有成本的调用恰恰最该被拒。
       //
-      // 平台级共享键（在 platform_metrics 里的）恒硬限：那张表的语义就是「有成本的共享池」
-      // （seed 里「席位零成本，故不进 platform_metrics」说明了这一点）。
+      // Shared ownership and quota enforcement are independent registry properties.
       let isHard: boolean;
       if (isShared) {
         mode = platRes.rows[0]!.consume_mode ?? "divisible";
-        isHard = true;
+        isHard = platRes.rows[0]!.quota_policy !== "observe";
       } else {
         const modeRes = await client.query<{
           consume_mode: string | null;
@@ -129,6 +136,13 @@ export class PgConsumeRepository {
         // 已经要求 pool 型必须声明，所以这里只会在「指标根本没登记」时命中，那种情况拒绝
         // 调用方等于用一个配置缺失去掐业务。登记缺失由接入检查单与守卫管，不在这条路上管。
         isHard = modeRes.rows[0]?.cost_class === "cost_bearing";
+      }
+
+      // Observation preflight is permission, not usage. Roll back the claim so
+      // the eventual report may reuse the correlation key and record one fact.
+      if (observationOnly && input.intent === "reserve") {
+        await client.query("rollback");
+        return { status: "ok", consumed: "0", perPool: [], replayed: false };
       }
 
       // 2. lock candidate pools (product_220 §4.3 reserved/shared). Candidate set:
@@ -247,7 +261,11 @@ export class PgConsumeRepository {
       //
       // 2026-08-10 那条「永远 200、平台记录不裁定」管的是 `report`（默认档），这里**没有
       // 推翻它**，而是给它划了边界。对外契约见接入通则 C3 上行一节。
-      if (input.intent === "reserve" && isHard && totalAvailable < amount) {
+      if (
+        input.intent === "reserve" &&
+        ((isShared && platRes.rows[0]!.status !== "active") ||
+          (isHard && totalAvailable < amount))
+      ) {
         await client.query("rollback");
         return {
           status: "denied",
@@ -267,7 +285,7 @@ export class PgConsumeRepository {
       // 5. waterfall deduction (divisible allows partial success)
       let remaining = amount;
       const takes: { poolId: string; took: bigint }[] = [];
-      for (const p of atomicOverLimit ? [] : pools) {
+      for (const p of atomicOverLimit || observationOnly ? [] : pools) {
         if (remaining <= 0n) break;
         const take = p.available < remaining ? p.available : remaining;
         if (take <= 0n) continue;
@@ -322,7 +340,7 @@ export class PgConsumeRepository {
         // an uncovered call (disable the control, keep serving, upsell). The
         // platform records and reports; it does not gate —— **这一段只对 report
         // 档成立**。reserve 档在上面 4a 段就已经 return 了，走不到这里。
-        status: covered >= amount ? "ok" : "insufficient",
+        status: observationOnly || covered >= amount ? "ok" : "insufficient",
         consumed: amount.toString(),
         perPool,
         ...(eventId ? { eventId } : {}),

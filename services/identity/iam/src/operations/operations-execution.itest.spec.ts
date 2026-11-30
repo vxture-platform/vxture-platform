@@ -458,7 +458,7 @@ describe.skipIf(!url)("operations execution authority real PostgreSQL", () => {
           precondition(enabled.revision),
           true,
         ),
-      ).rejects.toMatchObject({ code: "OPS_REQUEST_INVALID" });
+      ).rejects.toMatchObject({ code: "OPS_PROFILE_NOT_READY" });
     } finally {
       await restricted.end();
     }

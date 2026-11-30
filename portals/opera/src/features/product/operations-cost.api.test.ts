@@ -14,6 +14,44 @@ const product = "25a51166-5d04-4011-ab91-7d7749464de4";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("operations inventory transport", () => {
+  it("keeps template preview separate from the explicit CAS-protected batch save", async () => {
+    const fetch = vi
+      .fn()
+      .mockImplementation(
+        async () => new Response(JSON.stringify({ entries: [], items: [] })),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const body = {
+      reason: "Reviewed",
+      entries: [
+        {
+          metric: "storage.bytes",
+          revision: "0",
+          limit: "9223372036854775807",
+          period: "none" as const,
+          effective_from: "immediate",
+        },
+      ],
+    };
+    await operationsCostApi.previewQuotaBatch(product, "beta", body);
+    expect(fetch).toHaveBeenLastCalledWith(
+      `/api/products/${product}/operations/environments/beta/quota-batch/preview`,
+      expect.objectContaining({ method: "POST", body: JSON.stringify(body) }),
+    );
+    const headers = {
+      "If-Match": '"1"',
+      "Idempotency-Key": "reviewed-template",
+    };
+    await operationsCostApi.putQuotaBatch(product, "beta", body, headers);
+    expect(fetch).toHaveBeenLastCalledWith(
+      `/api/products/${product}/operations/environments/beta/quota-batch`,
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify(body),
+        headers: { ...headers, "content-type": "application/json" },
+      }),
+    );
+  });
   it.each([null, "0", "9223372036854775807"])(
     "preserves exact inventory %s",
     async (value) => {

@@ -338,7 +338,6 @@ async function main(): Promise<void> {
     for (const environment of ["stable", "beta"]) {
       const client = `${code}-${environment}`,
         subject = randomUUID(),
-        setting = randomUUID(),
         grant = randomUUID();
       await pool.query(
         `INSERT INTO appoidc.oidc_clients(client_id,product_id,client_kind,realm,release_channel,client_secret_hash,redirect_uris)
@@ -356,15 +355,6 @@ async function main(): Promise<void> {
       await pool.query(
         "INSERT INTO metering.cost_subject_account_bindings(subject_id,account_id,effective_from,actor_id,reason) VALUES($1,$2,now(),$3,'Protocol fixture')",
         [subject, account, owner],
-      );
-      await pool.query(
-        "INSERT INTO metering.operations_quota_settings(id,subject_id,metric_key) VALUES($1,$2,'runos.call')",
-        [setting, subject],
-      );
-      await pool.query(
-        `INSERT INTO metering.operations_quota_versions(setting_id,revision,quota_limit,amount_scale,reset_period,effective_from,actor_id,reason)
-      VALUES($1,1,10,0,'month',now(),$2,'Protocol fixture')`,
-        [setting, owner],
       );
       await pool.query(
         `INSERT INTO admin.operations_task_grants(id,product_id,client_id,environment,kind,created_by,task_id,task_type,audiences,expires_at,reason)
@@ -666,11 +656,6 @@ async function main(): Promise<void> {
       "INSERT INTO registry.endpoint_instance(id,capability_id,version,environment,base_url,state) VALUES($1,$2,'1.0.0','prod',$3,'active')",
       [randomUUID(), capability, `http://127.0.0.1:${address.port}/mcp`],
     );
-    for (const productCode of new Set(fixtures.map((f) => f.code)))
-      await runosPool.query(
-        "INSERT INTO governance.capability_grant(grant_id,subject_type,subject_ref,capability_id,risk_scope) VALUES($1,'product',$2,$3,'read')",
-        [randomUUID(), productCode, capability],
-      );
     runosUrl.searchParams.set("options", "-c role=runos_svc");
     supply = fork(process.env.OPERATIONS_RUNOS_BUNDLE, [], {
       windowsHide: true,
@@ -685,6 +670,7 @@ async function main(): Promise<void> {
         S2S_AUDIENCE: "runos",
         OPERATIONS_EXECUTION_ENABLED: "true",
         RUNOS_USAGE_PUSH_ENABLED: "true",
+        RUNOS_ENTITLEMENT_ENFORCED: "false",
         PLATFORM_API_URL: apiBase,
         PLATFORM_TOKEN_URL: `${issuer}/oidc/token`,
         RUNOS_SELF_HOSTED_ENDPOINTS: "",
@@ -1115,7 +1101,7 @@ async function main(): Promise<void> {
       assert.ok(local.rows[0].delivered_at);
       assert.equal(local.rows[0].fact.measurements[0].amount, "1");
       checks.push(
-        `${f.environment}: actual Runos MCP gateway, product grant, supplier HTTP, durable outbox, platform settlement`,
+        `${f.environment}: actual Runos MCP gateway, shared open product policy, no call quota, supplier HTTP, durable outbox, platform settlement`,
       );
     }
     const range = {
