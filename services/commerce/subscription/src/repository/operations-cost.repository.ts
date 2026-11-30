@@ -195,7 +195,7 @@ export class OperationsCostRepository {
       throw new OperationsCostError("OPS_RESOURCE_NOT_FOUND", 404);
   }
   async admission(db: Db, productId: string, lock = false): Promise<boolean> {
-    const ops = await db.query<{ enabled: boolean }>(
+    const productOperations = await db.query<{ enabled: boolean }>(
       `SELECT enabled FROM admin.product_operations WHERE product_id=$1 ${lock ? "FOR SHARE" : ""}`,
       [productId],
     );
@@ -203,7 +203,7 @@ export class OperationsCostRepository {
       `SELECT a.id FROM admin.product_operations_members m JOIN admin.operator_account a ON a.id=m.operator_id WHERE m.product_id=$1 AND m.role='owner' AND m.revoked_at IS NULL AND a.status='active' AND a.deleted_at IS NULL AND a.is_workforce_visible ${lock ? "FOR SHARE OF m,a" : ""}`,
       [productId],
     );
-    return ops.rows[0]?.enabled === true && !!owners.rowCount;
+    return productOperations.rows[0]?.enabled === true && !!owners.rowCount;
   }
   async executionProfile(
     db: Db,
