@@ -17,6 +17,10 @@
  */
 
 import { Module } from "@nestjs/common";
+import {
+  operationsPoolProvider,
+  OperationsPoolLifecycle,
+} from "./operations.pool";
 import { ScheduleModule } from "@nestjs/schedule";
 import { VxConfigModule } from "@vxture/core-config";
 import { AccountModule } from "@vxture/service-account";
@@ -118,6 +122,8 @@ import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-ex
     S2sTokenVerifier,
     JobHeartbeatService,
     OperationsReservationExpiryJob,
+    operationsPoolProvider,
+    OperationsPoolLifecycle,
     // 裁定 4(2026-10-04):库会话时区 ≠ UTC 时启动期记一条 error 日志(只信号,不拒启)
     DatabaseTimezoneCheck,
     // P2-g：客户通知（站内 + 邮件）挂到 OrderService / SubscriptionService（setter 注入）

@@ -6,7 +6,8 @@
  * @author AI-Generated
  * @date 2026-11-30
  */
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
+import { OPERATIONS_PG_POOL } from "../operations.pool";
 import { Interval } from "@nestjs/schedule";
 import type { Pool } from "pg";
 // ⚠️ 跨层引用: subscription owns reservation lifecycle and quota release.
@@ -22,10 +23,14 @@ export class OperationsReservationExpiryJob {
     @Inject("COMMERCE_PG_POOL") pool: Pool,
     @Inject(JobHeartbeatService)
     private readonly heartbeat: JobHeartbeatService,
+    @Optional() @Inject(OPERATIONS_PG_POOL) executionPool?: Pool,
   ) {
-    this.metering = new OperationsMeteringService(pool, async () => {
-      throw new Error("Expiry cannot authorize execution");
-    });
+    this.metering = new OperationsMeteringService(
+      executionPool ?? pool,
+      async () => {
+        throw new Error("Expiry cannot authorize execution");
+      },
+    );
   }
   /** @returns One bounded cleanup pass; dispatched/unknown work remains reserved. */
   @Interval(60000)

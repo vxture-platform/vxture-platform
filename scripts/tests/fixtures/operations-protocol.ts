@@ -50,6 +50,16 @@ if (
 )
   throw new Error("Explicit isolated local operations database required");
 const pool = new Pool({ connectionString: connection, max: 8 });
+const authOperationsPool = new Pool({
+  connectionString: connection,
+  options: "-c role=svc_auth_bff",
+  max: 4,
+});
+const meteringOperationsPool = new Pool({
+  connectionString: connection,
+  options: "-c role=svc_platform_api",
+  max: 4,
+});
 let auth: INestApplication | undefined, api: INestApplication | undefined;
 let supply: ChildProcess | undefined,
   supplier: Server | undefined,
@@ -263,7 +273,11 @@ async function main(): Promise<void> {
     {
       keys,
       clients,
-      tokenExchangeSvc: new TokenExchangeService(pool, keys),
+      tokenExchangeSvc: new TokenExchangeService(
+        pool,
+        keys,
+        authOperationsPool,
+      ),
       getJwks: async () => keys.getJwks(),
     },
   );
@@ -291,6 +305,7 @@ async function main(): Promise<void> {
       { provide: OidcKeyService, useValue: keys },
       { provide: PgOidcClientRepository, useValue: clients },
       { provide: "COMMERCE_PG_POOL", useValue: pool },
+      { provide: "OPERATIONS_PG_POOL", useValue: authOperationsPool },
       { provide: VxConfigService, useValue: config },
     ],
   })
@@ -302,6 +317,7 @@ async function main(): Promise<void> {
     providers: [
       S2sTokenVerifier,
       { provide: "COMMERCE_PG_POOL", useValue: pool },
+      { provide: "OPERATIONS_PG_POOL", useValue: meteringOperationsPool },
       { provide: VxConfigService, useValue: config },
     ],
   })
@@ -1092,4 +1108,6 @@ main()
     await api?.close();
     await auth?.close();
     await pool.end();
+    await authOperationsPool.end();
+    await meteringOperationsPool.end();
   });

@@ -293,7 +293,9 @@ export class OperationsCostService {
     const identity = JSON.stringify({
       actor,
       resource,
-      filters: Object.entries(filters).sort(),
+      filters: Object.entries(filters).sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      ),
     });
     const snapshot = createHash("sha256")
       .update(JSON.stringify(items))

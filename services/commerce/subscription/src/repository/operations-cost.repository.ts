@@ -48,11 +48,13 @@ interface VersionRow {
 const iso = (date: Date) => date.toISOString();
 function quotaVersion(row: VersionRow): QuotaConfiguration {
   const raw = row.limit.padStart(row.scale + 1, "0");
+  let fractionEnd = raw.length;
+  const integerEnd = raw.length - row.scale;
+  while (fractionEnd > integerEnd && raw[fractionEnd - 1] === "0")
+    fractionEnd -= 1;
+  const fraction = raw.slice(integerEnd, fractionEnd);
   const limit = row.scale
-    ? `${raw.slice(0, -row.scale)}.${raw.slice(-row.scale)}`.replace(
-        /\.?0+$/,
-        "",
-      )
+    ? `${raw.slice(0, integerEnd)}${fraction ? `.${fraction}` : ""}`
     : raw;
   return {
     revision: row.revision,

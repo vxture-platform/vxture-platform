@@ -42,12 +42,14 @@
 import {
   BadRequestException,
   Inject,
+  Optional,
   Injectable,
   Logger,
 } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { OidcKeyService } from "./oidc-key.service";
+import { OPERATIONS_PG_POOL } from "../operations.pool";
 // ⚠️ 跨层引用: IAM persists live product operations authority.
 import {
   OperationsExecutionService,
@@ -205,6 +207,9 @@ export class TokenExchangeService {
   constructor(
     @Inject(COMMERCE_PG_POOL) private readonly pool: Pool,
     @Inject(OidcKeyService) private readonly keys: OidcKeyService,
+    @Optional()
+    @Inject(OPERATIONS_PG_POOL)
+    private readonly executionPool?: Pool,
   ) {}
 
   /** @param caller Authenticated product client. @param req Explicit operations fields. @param employee Verified employee/session or null. @param checkSession IdP live session check. @returns Restricted service token. */
@@ -214,7 +219,10 @@ export class TokenExchangeService {
     employee: OperationsEmployee | null,
     checkSession: OperationsSessionCheck,
   ): Promise<TokenExchangeResult> {
-    const authority = new OperationsExecutionService(this.pool, checkSession);
+    const authority = new OperationsExecutionService(
+      this.executionPool ?? this.pool,
+      checkSession,
+    );
     const { execution, productCode, environment } = await authority.admit(
       caller.clientId,
       employee,

@@ -14,6 +14,7 @@ import {
   HttpCode,
   HttpException,
   Inject,
+  Optional,
   Post,
   Req,
   Res,
@@ -33,6 +34,7 @@ import {
 } from "@vxture/service-iam";
 import { OidcService } from "../oidc/oidc.service";
 import { OidcKeyService } from "../oidc/oidc-key.service";
+import { OPERATIONS_PG_POOL } from "../operations.pool";
 import { parseSessionStatusCredentials } from "../oidc/session-status";
 // ⚠️ 跨层引用: Auth orchestrates product-scoped reads without sharing IAM internals.
 import {
@@ -47,16 +49,19 @@ import {
 export class ProductOperationsRouter {
   private readonly operations: ProductOperationsService;
   private readonly execution: OperationsExecutionService;
+  private readonly executionPool: Pool;
   constructor(
     @Inject("COMMERCE_PG_POOL") private readonly pool: Pool,
     @Inject(PgOidcClientRepository)
     private readonly clients: PgOidcClientRepository,
     @Inject(OidcService) private readonly oidc: OidcService,
     @Inject(OidcKeyService) private readonly keys: OidcKeyService,
+    @Optional() @Inject(OPERATIONS_PG_POOL) executionPool?: Pool,
   ) {
+    this.executionPool = executionPool ?? pool;
     this.operations = new ProductOperationsService(pool);
     this.execution = new OperationsExecutionService(
-      pool,
+      this.executionPool,
       (employee, clientId) =>
         this.oidc.requireOperationsSession(employee, clientId),
     );
@@ -170,7 +175,7 @@ export class ProductOperationsRouter {
         kind === "context" ? "context" : "records",
       );
       const actor = employee?.operatorId ?? grantId!;
-      const costs = new OperationsCostService(this.pool);
+      const costs = new OperationsCostService(this.executionPool);
       if (kind === "context") {
         const subject = await costs.getSubject(
           scope.productId,

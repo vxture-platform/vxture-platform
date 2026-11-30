@@ -15,6 +15,7 @@ import {
   HttpCode,
   HttpException,
   Inject,
+  Optional,
   Param,
   Post,
   Req,
@@ -29,6 +30,7 @@ import {
   type OperationsExecutionIdentity,
 } from "@vxture/service-subscription";
 import { S2sTokenVerifier } from "../authn/s2s-token-verifier.service";
+import { OPERATIONS_PG_POOL } from "../operations.pool";
 
 // ============================================================================
 // This surface never accepts the legacy shared secret or a product service token.
@@ -39,7 +41,10 @@ export class OperationsUsageRouter {
     @Inject("COMMERCE_PG_POOL") private readonly pool: Pool,
     @Inject(S2sTokenVerifier) private readonly verifier: S2sTokenVerifier,
     @Inject(VxConfigService) private readonly config: VxConfigService,
-  ) {}
+    @Optional() @Inject(OPERATIONS_PG_POOL) executionPool?: Pool,
+  ) {
+    this.pool = executionPool ?? this.pool;
+  }
   private async reporter(
     req: Request,
   ): Promise<{ reporter: string; authorization: string }> {

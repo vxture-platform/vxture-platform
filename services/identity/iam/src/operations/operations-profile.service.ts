@@ -111,7 +111,9 @@ export class OperationsProfileService {
       environment,
       {
         enabled: b.enabled,
-        audiences: [...b.audiences].sort() as string[],
+        audiences: ([...b.audiences] as string[]).sort((a, b) =>
+          a < b ? -1 : a > b ? 1 : 0,
+        ),
         reason: b.reason,
       },
       condition,

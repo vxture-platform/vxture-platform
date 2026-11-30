@@ -94,7 +94,7 @@ export class OperationsMeteringRepository {
       rate.cache_read_micro_per_1k,
     ]
       .map(BigInt)
-      .reduce((a, b) => (a > b ? a : b));
+      .reduce((a, b) => (a > b ? a : b), 0n);
     const numerator =
       maxima.input * inputRate +
       maxima.output * BigInt(rate.output_micro_per_1k);
