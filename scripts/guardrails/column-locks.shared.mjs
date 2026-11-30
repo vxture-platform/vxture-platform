@@ -7,6 +7,10 @@
 
 /** 规则⑤：显式安全语义锚点列（schema.table.column）。 */
 export const EXTRA_ANCHOR = new Set([
+  // Gauge identity is immutable; updates only advance the inventory snapshot.
+  "metering.usage_gauges.workspace_id",
+  "metering.usage_gauges.product_id",
+  "metering.usage_gauges.metric_key",
   "billing.wallet_card_allocations.voucher_id",
   "billing.wallet_card_allocations.payment_id",
   "billing.wallet_card_allocations.amount",
