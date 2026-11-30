@@ -10,7 +10,7 @@
 
 > 日期：2026-11-24（Asia/Shanghai）。状态：C2 RP 修复、C3/C4 可靠退出/恢复、C6 Console 退出 SSE、C5 事实事件与 changes-v1 恢复读取已本地验证；变化投递/接收、完整页面失效、轮询退役、发布及跨产品验收待后续批次。当前状态统一见 [120 进展页](./120-identity-sync-progress.md)。
 > 用户已确认的目标：**有变化才通知，页面立即响应，漏消息能够恢复，访问权限始终由服务端确认。**
-> 本文记录技术选择、实施顺序和验收条件。跨仓接口的权威仍为[产品接入通则](https://claude.ai/code/artifact/20e37039-ea59-4c5d-9fab-ba3ca3ad54f0)及[产品接入范本](https://claude.ai/code/artifact/f0bd83c7-6296-4200-a7d8-108b7755f584)。本次用户授权新增身份事件协议独立编制，候选定义及产品接收步骤见 [150-event-sync-api.md](../30-design/identity/150-event-sync-api.md)；已有 OIDC / 商业契约不复制。本文继续只记录技术路线。
+> 本文记录技术选择、实施顺序和验收条件。跨仓接口的权威仍为[产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)及[产品接入范本](https://vxturestudio.feishu.cn/wiki/VRi0wAooni0Kjnkj4PrcnHqNnlc)。本次用户授权新增身份事件协议独立编制，候选定义及产品接收步骤见 [150-event-sync-api.md](../30-design/identity/150-event-sync-api.md)；已有 OIDC / 商业契约不复制。本文继续只记录技术路线。
 > 平台中心侧的任务拆分、依赖及接口文档交付清单见 [110-identity-center-batches.md](./110-identity-center-batches.md)；该计划将接口通则与范本定稿设为实现前置条件。
 
 <!-- Executive route -->

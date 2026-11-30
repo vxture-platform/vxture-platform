@@ -710,3 +710,61 @@ REVOKE DELETE,TRUNCATE ON admin.product_operations,admin.product_operations_memb
 REVOKE UPDATE,DELETE,TRUNCATE ON admin.product_operations_events,admin.product_operations_commands FROM platform_svc,svc_auth_bff;
 GRANT SELECT,INSERT,UPDATE ON admin.product_operations,admin.product_operations_members TO platform_svc,svc_auth_bff;
 GRANT SELECT,INSERT ON admin.product_operations_events,admin.product_operations_commands TO platform_svc,svc_auth_bff;
+
+-- Product operations configuration is exclusive to Opera governance.
+REVOKE ALL ON metering.cost_accounts,metering.cost_subjects,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_cost_events,metering.operations_cost_commands FROM PUBLIC,svc_console_bff,svc_admin_bff,svc_auth_bff,svc_platform_api;
+GRANT SELECT,INSERT ON metering.cost_accounts,metering.cost_subjects,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_cost_events,metering.operations_cost_commands TO platform_svc;
+REVOKE UPDATE,DELETE,TRUNCATE ON metering.cost_accounts,metering.cost_subjects,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_cost_events,metering.operations_cost_commands FROM platform_svc;
+GRANT UPDATE(enabled,revision,updated_at) ON metering.cost_subjects TO platform_svc;
+GRANT UPDATE(effective_to) ON metering.cost_subject_account_bindings TO platform_svc;
+GRANT UPDATE(revision) ON metering.operations_quota_settings TO platform_svc;
+GRANT UPDATE(superseded_at) ON metering.operations_quota_versions TO platform_svc;
+REVOKE ALL ON metering.operations_cost_cursor_key FROM PUBLIC,reporting_ro,svc_console_bff,svc_admin_bff,svc_auth_bff,svc_platform_api;
+REVOKE UPDATE,DELETE,TRUNCATE ON metering.operations_cost_cursor_key FROM platform_svc;
+GRANT SELECT,INSERT ON metering.operations_cost_cursor_key TO platform_svc;
+
+-- Profiles are explicit governance configuration, never enabled by migration.
+REVOKE ALL ON admin.operations_execution_profiles,admin.operations_provider_profiles,admin.operations_task_grants,admin.operations_execution_events,admin.operations_execution_commands,metering.operations_executions FROM PUBLIC,svc_console_bff,svc_admin_bff,svc_platform_api;
+REVOKE ALL ON admin.operations_execution_profiles,admin.operations_provider_profiles,admin.operations_task_grants,admin.operations_execution_events,admin.operations_execution_commands,metering.operations_executions FROM platform_svc,svc_auth_bff;
+GRANT SELECT ON admin.operations_execution_profiles,admin.operations_provider_profiles TO svc_auth_bff;
+GRANT SELECT,INSERT ON admin.operations_task_grants,admin.operations_execution_events,admin.operations_execution_commands,metering.operations_executions TO svc_auth_bff;
+GRANT UPDATE(revoked_at,revision) ON admin.operations_task_grants TO svc_auth_bff;
+GRANT SELECT,INSERT ON admin.operations_execution_profiles,admin.operations_provider_profiles TO platform_svc;
+GRANT UPDATE(enabled,audiences,revision,updated_at) ON admin.operations_execution_profiles TO platform_svc;
+GRANT UPDATE(enabled,revision) ON admin.operations_provider_profiles TO platform_svc;
+GRANT SELECT ON admin.operations_task_grants,admin.operations_execution_events,metering.operations_executions TO platform_svc;
+GRANT UPDATE(revoked_at,revision) ON admin.operations_task_grants TO platform_svc;
+GRANT SELECT ON metering.cost_subjects,metering.cost_accounts,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions TO svc_auth_bff;
+
+REVOKE ALL ON metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_commands,metering.operations_attempt_events,metering.operations_dispatch_outbox,metering.operations_settlements,metering.operations_cost_entries,metering.operations_cost_evidence FROM PUBLIC,svc_console_bff,svc_admin_bff,svc_auth_bff,svc_platform_api;
+GRANT SELECT,INSERT ON metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_commands,metering.operations_attempt_events,metering.operations_dispatch_outbox,metering.operations_settlements,metering.operations_cost_entries TO svc_platform_api;
+GRANT UPDATE(reserved,config_revision) ON metering.operations_quota_periods TO svc_platform_api;
+GRANT UPDATE(state,revision,dispatched_at) ON metering.operations_attempts TO svc_platform_api;
+GRANT SELECT ON metering.cost_subjects,metering.cost_accounts,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_executions,metering.operations_cost_evidence TO svc_platform_api;
+GRANT SELECT ON metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_events,metering.operations_settlements,metering.operations_cost_entries,metering.operations_cost_evidence TO platform_svc;
+GRANT INSERT ON metering.operations_cost_evidence TO platform_svc;
+REVOKE ALL ON metering.operations_attempt_rates FROM PUBLIC,svc_console_bff,svc_admin_bff,svc_auth_bff;
+REVOKE UPDATE,DELETE,TRUNCATE ON metering.operations_attempt_rates FROM svc_platform_api,platform_svc;
+GRANT SELECT,INSERT ON metering.operations_attempt_rates TO svc_platform_api;
+GRANT SELECT ON metering.operations_attempt_rates TO platform_svc;
+REVOKE ALL ON FUNCTION admin.lock_operations_execution(uuid) FROM PUBLIC,svc_auth_bff,svc_console_bff,svc_admin_bff,platform_svc;
+GRANT USAGE ON SCHEMA admin TO svc_platform_api;
+GRANT EXECUTE ON FUNCTION admin.lock_operations_execution(uuid) TO svc_platform_api;
+-- Product self-queries are scoped by live IAM authorization in Auth.
+GRANT SELECT ON metering.operations_attempts,metering.operations_attempt_items,
+  metering.operations_attempt_facts,metering.operations_attempt_events,
+  metering.operations_settlements,metering.operations_cost_entries,
+  metering.usage_events,metering.operations_quota_periods,metering.quota_pools TO svc_auth_bff;
+GRANT SELECT,INSERT ON metering.operations_cost_cursor_key TO svc_auth_bff;
+GRANT SELECT,INSERT ON admin.operations_execution_commands TO platform_svc;
+GRANT INSERT ON admin.operations_execution_events TO platform_svc;
+
+REVOKE ALL ON metering.operations_evidence_reviews FROM PUBLIC,svc_console_bff,svc_admin_bff,svc_auth_bff,svc_platform_api;
+REVOKE UPDATE,DELETE,TRUNCATE ON metering.operations_evidence_reviews FROM platform_svc;
+GRANT SELECT,INSERT ON metering.operations_evidence_reviews TO platform_svc;
+
+-- Override inherited/default broad grants on the new accounting tables.
+REVOKE ALL ON metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_commands,metering.operations_attempt_events,metering.operations_dispatch_outbox,metering.operations_settlements,metering.operations_cost_entries,metering.operations_cost_evidence,metering.operations_attempt_rates FROM platform_svc;
+GRANT SELECT ON metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_events,metering.operations_settlements,metering.operations_cost_entries,metering.operations_cost_evidence,metering.operations_attempt_rates TO platform_svc;
+GRANT INSERT ON metering.operations_cost_evidence TO platform_svc;
+REVOKE ALL ON metering.cost_accounts,metering.cost_subjects,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_cost_events,metering.operations_cost_commands,metering.operations_cost_cursor_key,metering.operations_executions,metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_commands,metering.operations_attempt_events,metering.operations_dispatch_outbox,metering.operations_settlements,metering.operations_cost_entries,metering.operations_cost_evidence,metering.operations_attempt_rates,metering.operations_evidence_reviews,admin.operations_execution_commands,admin.operations_execution_events,admin.operations_execution_profiles,admin.operations_provider_profiles,admin.operations_task_grants FROM reporting_ro;

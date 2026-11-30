@@ -73,6 +73,10 @@ on:
           - restamp-ddl-baseline
           - opener-seats-preflight
           - opener-seats-repair
+      migrate_from:
+        description: "migrate/migration-plan: inclusive first filename or unique prefix for an additive upgrade"
+        required: false
+        default: ""
       migrate_until:
         description: "migrate/migration-plan: exact filename or unique prefix; B02/B10/B11 cannot be split"
         required: false
@@ -166,16 +170,17 @@ jobs:
 
       # Use the real offline planner, so cutoff and content checks cannot drift.
       - name: Review migration plan
-        if: ${{ inputs.action == 'migrate' || inputs.action == 'migration-plan' || inputs.migrate_until != '' }}
+        if: ${{ inputs.action == 'migrate' || inputs.action == 'migration-plan' || inputs.migrate_from != '' || inputs.migrate_until != '' }}
         env:
           DB_ACTION: ${{ inputs.action }}
+          MIGRATE_FROM: ${{ inputs.migrate_from }}
           MIGRATE_UNTIL: ${{ inputs.migrate_until }}
           MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
         run: |
           set -euo pipefail
           case "$DB_ACTION" in
             migrate|migration-plan) ;;
-            *) echo 'migrate_until requires migrate or migration-plan' >&2; exit 1;;
+            *) echo 'migration bounds require migrate or migration-plan' >&2; exit 1;;
           esac
           bash deploy/scripts/28d-apply-migrations.sh --plan | tee "$RUNNER_TEMP/migration-plan.txt"
           if [ "$DB_ACTION" = migrate ] && ! grep -Fxq "MIGRATION_PLAN_SHA256=$MIGRATE_PLAN_SHA256" "$RUNNER_TEMP/migration-plan.txt"; then
@@ -255,6 +260,7 @@ jobs:
           # 主机布局来自环境级 vars（治理标准 §6），未设回落已验证默认。
           DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
           DEPLOY_RUNTIME_DIR: ${{ vars.DEPLOY_RUNTIME_DIR }}
+          MIGRATE_FROM: ${{ inputs.migrate_from }}
           MIGRATE_UNTIL: ${{ inputs.migrate_until }}
           MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
           TEST_DELIVERY_PRODUCT: ${{ inputs.test_delivery_product }}
@@ -278,7 +284,7 @@ jobs:
           #   ssh-keyscan -t ed25519 <host> | ssh-keygen -lf - | awk '{print $2}'
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           command_timeout: 30m
-          envs: DB_ACTION,DEPLOY_DIR,DEPLOY_RUNTIME_DIR,MIGRATE_UNTIL,MIGRATE_PLAN_SHA256,MIGRATE_TARGET_SHA256,MIGRATE_BACKUP_SHA256,MIGRATE_RESTORE_EVIDENCE,MIGRATE_CUTOVER_EVIDENCE,MIGRATE_QUIESCED_AT,MIGRATE_WRITES_STOPPED,MIGRATE_RESTORE_VERIFIED,TEST_DELIVERY_PRODUCT,TEST_DELIVERY_ACCOUNT,TEST_DELIVERY_WORKSPACE_ID,TEST_DELIVERY_EVENT,STAGE_DIR
+          envs: DB_ACTION,DEPLOY_DIR,DEPLOY_RUNTIME_DIR,MIGRATE_FROM,MIGRATE_UNTIL,MIGRATE_PLAN_SHA256,MIGRATE_TARGET_SHA256,MIGRATE_BACKUP_SHA256,MIGRATE_RESTORE_EVIDENCE,MIGRATE_CUTOVER_EVIDENCE,MIGRATE_QUIESCED_AT,MIGRATE_WRITES_STOPPED,MIGRATE_RESTORE_VERIFIED,TEST_DELIVERY_PRODUCT,TEST_DELIVERY_ACCOUNT,TEST_DELIVERY_WORKSPACE_ID,TEST_DELIVERY_EVENT,STAGE_DIR
           script: |
             set -e
             SRC="${STAGE_DIR:?}/deploy"

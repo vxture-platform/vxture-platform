@@ -276,6 +276,8 @@ const ENV_FILE_RULES = [
     // - OIDC_FUTURE_APP_HASH_KEYS: saas app RP hashes documented for tracking
     //   but not yet required until each RP is deployed (Phase E per app).
     placeholderOptionalKeys: new Set([
+      // Operations remains disabled until its dedicated role is provisioned.
+      "OPERATIONS_DATABASE_URL",
       "OPERATOR_TOTP_ENC_KEY",
       "OPERATOR_SUPERADMIN_PASSWORD_HASH",
       // Seed projection only; provision separately before enabling the watchdog.
@@ -639,6 +641,7 @@ const ENV_FILE_RULES = [
     requiredExample: true,
     // Webhook signing degrades to retry/dead-letter when unset — never blocks deploy.
     placeholderOptionalKeys: new Set([
+      "OPERATIONS_DATABASE_URL",
       // 旧路径：**每产品一个**密钥进环境。接一个智能体就要改 .env + 重新部署——
       // 产品接入配置化（2026-09-10）正是来去掉这条的。这三个是存量，等它们迁到
       // 密文落库后一并退役；**新产品不要再往这里加**。

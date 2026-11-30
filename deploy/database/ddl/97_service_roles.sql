@@ -356,3 +356,6 @@ END $$;
 GRANT USAGE ON SCHEMA session TO svc_rp_identity;
 GRANT SELECT,INSERT ON session.rp_revocation_receipts,session.rp_identity_inbox TO svc_rp_identity;
 GRANT SELECT,INSERT,UPDATE ON session.rp_identity_versions TO svc_rp_identity;
+
+-- Operations cost privileges are narrowed after broad schema grants in 98.
+GRANT SELECT,INSERT ON metering.cost_accounts,metering.cost_subjects,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_cost_events,metering.operations_cost_commands TO platform_svc;

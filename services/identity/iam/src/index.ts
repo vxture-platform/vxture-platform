@@ -65,3 +65,13 @@ export type {
   OperatorLoginHistory,
   OperatorLoginContext,
 } from "./operator-mfa/login-anomaly";
+export { OperationsExecutionService } from "./operations/operations-execution.service";
+export { OperationsProfileService } from "./operations/operations-profile.service";
+export type { OperationsProfileView } from "./operations/operations-execution.types";
+export type { OperationsSessionCheck } from "./operations/operations-execution.service";
+export type {
+  OperationsEmployee,
+  OperationsExecution,
+  OperationsExecutionContext,
+  OperationsTaskGrant,
+} from "./operations/operations-execution.types";

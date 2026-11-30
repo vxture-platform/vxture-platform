@@ -42,12 +42,20 @@
 import {
   BadRequestException,
   Inject,
+  Optional,
   Injectable,
   Logger,
 } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { OidcKeyService } from "./oidc-key.service";
+import { OPERATIONS_PG_POOL } from "../operations.pool";
+// ⚠️ 跨层引用: IAM persists live product operations authority.
+import {
+  OperationsExecutionService,
+  type OperationsEmployee,
+  type OperationsSessionCheck,
+} from "@vxture/service-iam";
 
 // Inline the DI token (same idiom as app-scope.resolver.ts): avoid importing
 // SubscriptionModule directly here, which pulls NestJS module-level code that
@@ -169,6 +177,11 @@ export interface TokenExchangeCaller {
 }
 
 export interface TokenExchangeRequest {
+  taskId?: string | undefined;
+  runId?: string | undefined;
+  callId?: string | undefined;
+  taskGrantId?: string | undefined;
+  subjectTokenType?: string | undefined;
   /** Target product_code — becomes the minted token's `aud`. */
   audience: string | undefined;
   /** OBO mode when present: a user access_token this IdP issued. */
@@ -183,6 +196,8 @@ export interface TokenExchangeRequest {
 export interface TokenExchangeResult {
   accessToken: string;
   expiresIn: number;
+  executionId?: string;
+  scope?: string;
 }
 
 @Injectable()
@@ -192,7 +207,63 @@ export class TokenExchangeService {
   constructor(
     @Inject(COMMERCE_PG_POOL) private readonly pool: Pool,
     @Inject(OidcKeyService) private readonly keys: OidcKeyService,
+    @Optional()
+    @Inject(OPERATIONS_PG_POOL)
+    private readonly executionPool?: Pool,
   ) {}
+
+  /** @param caller Authenticated product client. @param req Explicit operations fields. @param employee Verified employee/session or null. @param checkSession IdP live session check. @returns Restricted service token. */
+  async exchangeOperations(
+    caller: TokenExchangeCaller,
+    req: TokenExchangeRequest,
+    employee: OperationsEmployee | null,
+    checkSession: OperationsSessionCheck,
+  ): Promise<TokenExchangeResult> {
+    const authority = new OperationsExecutionService(
+      this.executionPool ?? this.pool,
+      checkSession,
+    );
+    const { execution, productCode, environment } = await authority.admit(
+      caller.clientId,
+      employee,
+      {
+        taskId: req.taskId ?? "",
+        runId: req.runId ?? "",
+        callId: req.callId ?? "",
+        audience: req.audience ?? "",
+        ...(req.taskGrantId ? { taskGrantId: req.taskGrantId } : {}),
+      },
+    );
+    const now = Math.floor(Date.now() / 1000),
+      expires = Math.floor(execution.expires_at.getTime() / 1000),
+      ttl = expires - now;
+    if (ttl <= 0) throw new BadRequestException("invalid_grant");
+    return {
+      accessToken: this.keys.sign(
+        {
+          act: { sub: productCode },
+          mode: "service",
+          scope: `tool:${execution.audience}`,
+          profile: "cost-subject-v1",
+          cost_subject_id: execution.subject_id,
+          environment,
+          purpose: "product_operations",
+          execution_id: execution.id,
+          authz_ref: execution.authz_ref,
+          task_id: execution.task_id,
+          call_id: execution.call_id,
+        },
+        {
+          audience: execution.audience,
+          expiresInSec: ttl,
+          jwtid: randomUUID(),
+        },
+      ),
+      expiresIn: ttl,
+      executionId: execution.id,
+      scope: `tool:${execution.audience}`,
+    };
+  }
 
   async exchange(
     caller: TokenExchangeCaller,

@@ -404,3 +404,11 @@ test("browser-only deployments allow an absent desktop secret", (t) => {
   const result = audit(root);
   assert.equal(result.status, 0, result.output);
 });
+
+test("operations database identities are registered but optional before activation", (t) => {
+  const root = fixture(t);
+  for (const file of [".env.auth-bff", ".env.platform-api"])
+    setKey(root, "runtime/" + file, "OPERATIONS_DATABASE_URL", "");
+  const result = audit(root);
+  assert.equal(result.status, 0, result.output);
+});

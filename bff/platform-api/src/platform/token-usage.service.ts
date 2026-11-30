@@ -22,7 +22,11 @@
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
-import { ConsumeService } from "@vxture/service-subscription";
+// ⚠️ 跨层引用: the domain owns shared exact metering conversion.
+import {
+  ConsumeService,
+  calculateTokenCreditsMicro,
+} from "@vxture/service-subscription";
 import type {
   TokenCreditSkipReason,
   TokenUsageOutcome,
@@ -118,15 +122,7 @@ export function creditsFor(
   },
   extras: { rerankCandidates?: number; parsePages?: number } = {},
 ): bigint {
-  const perToken =
-    tokens.input * rate.inputMicroPer1k +
-    tokens.output * rate.outputMicroPer1k +
-    tokens.cacheWrite * rate.cacheWriteMicroPer1k +
-    tokens.cacheRead * rate.cacheReadMicroPer1k;
-  const units =
-    BigInt(extras.rerankCandidates ?? 0) * rate.rerankMicroPerCandidate +
-    BigInt(extras.parsePages ?? 0) * rate.parseMicroPerPage;
-  return perToken / 1000n + units;
+  return calculateTokenCreditsMicro(tokens, rate, extras);
 }
 
 /**

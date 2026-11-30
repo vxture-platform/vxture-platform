@@ -44,6 +44,10 @@ import { TokenModule } from "./token/token.module";
 import { OidcService } from "./oidc/oidc.service";
 import { AppScopeResolver } from "./oidc/app-scope.resolver";
 import { TokenExchangeService } from "./oidc/token-exchange.service";
+import {
+  operationsPoolProvider,
+  OperationsPoolLifecycle,
+} from "./operations.pool";
 import { OperatorLoginGuard } from "./oidc/operator-login-guard.service";
 import { OperatorMfaService } from "./oidc/operator-mfa.service";
 import { OperatorWebauthnService } from "./oidc/operator-webauthn.service";
@@ -135,6 +139,8 @@ import { customerNotificationsProvider } from "./notifications/customer-notifica
     OidcService,
     AppScopeResolver,
     TokenExchangeService,
+    operationsPoolProvider,
+    OperationsPoolLifecycle,
     SocialAuthService,
     OperatorLoginGuard,
     OperatorMfaService,

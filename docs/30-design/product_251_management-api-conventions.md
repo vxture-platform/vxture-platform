@@ -2,12 +2,12 @@
 
 > **本文是指针，不是规范。** 一行内容都不要往这里加。
 >
-> | 你要找的                 | 去哪                                                                                                                |
-> | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-> | **条款正文**（唯一权威） | [产品接入通则](https://claude.ai/code/artifact/20e37039-ea59-4c5d-9fab-ba3ca3ad54f0) · 「API 形状 · MUST 条款全集」 |
-> | 沿革与旧条款号对照       | [L1 API 规范 · 已归档](https://claude.ai/code/artifact/070c254f-148c-4d3e-abf2-92be1b46efd7)                        |
-> | **三方符合性**           | `pnpm lint:conformance`——**不再写在任何文档里**                                                                     |
-> | platform 自己怎么落地    | [`20-specs/000-platform/opera/30-management-api.md`](../20-specs/000-platform/opera/30-management-api.md)           |
+> | 你要找的                 | 去哪                                                                                                           |
+> | ------------------------ | -------------------------------------------------------------------------------------------------------------- |
+> | **条款正文**（唯一权威） | [产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab) · 「API 形状 · MUST 条款全集」 |
+> | 沿革与旧条款号对照       | [L1 API 规范 · 已归档](https://claude.ai/code/artifact/070c254f-148c-4d3e-abf2-92be1b46efd7)                   |
+> | **三方符合性**           | `pnpm lint:conformance`——**不再写在任何文档里**                                                                |
+> | platform 自己怎么落地    | [`20-specs/000-platform/opera/30-management-api.md`](../20-specs/000-platform/opera/30-management-api.md)      |
 
 ## 为什么归档
 
