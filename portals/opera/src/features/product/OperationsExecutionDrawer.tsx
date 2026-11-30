@@ -9,7 +9,13 @@
  */
 import { useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
-import { Button, Drawer, NativeSelect, Textarea } from "@vxture/design-system";
+import {
+  Button,
+  Checkbox,
+  Drawer,
+  NativeSelect,
+  Textarea,
+} from "@vxture/design-system";
 import { useStepUp, isStepUpCancelled } from "@/features/stepup/StepUpProvider";
 import { OperaApiError } from "@/lib/api";
 import { FormField } from "./DetailForm";
@@ -140,15 +146,14 @@ export function OperationsExecutionDrawer({
           <legend>{t("executionProviders")}</legend>
           {profile.providers.map((provider) => (
             <label key={provider.audience} className="flex items-center gap-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={audiences.includes(provider.audience)}
                 disabled={
                   !provider.enabled && !audiences.includes(provider.audience)
                 }
-                onChange={(e) =>
+                onCheckedChange={(checked) =>
                   setAudiences((current) =>
-                    e.target.checked
+                    checked === true
                       ? [...current, provider.audience]
                       : current.filter((a) => a !== provider.audience),
                   )
