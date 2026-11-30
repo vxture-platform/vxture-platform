@@ -43,18 +43,18 @@ test("workflow sends the same optional lower bound to local preview and SSH", ()
   assert.match(workflow, /envs: [^\n]*MIGRATE_FROM,MIGRATE_UNTIL,/);
   assert.match(workflow, /inputs\.migrate_from != ''/);
 });
-test("real planner selects only eight operations increments and binds the exact scope", () => {
-  const selected = plan("2026-12-25", "2027-01-01");
+test("real planner selects only nine operations increments and binds the exact scope", () => {
+  const selected = plan("2026-12-25", "2027-01-02");
   assert.equal(selected.status, 0, selected.stderr);
-  assert.match(selected.stdout, /MIGRATION_SELECTED_COUNT=8/);
+  assert.match(selected.stdout, /MIGRATION_SELECTED_COUNT=9/);
   assert.match(selected.stdout, /MIGRATION_FULL=0/);
   const runs = selected.stdout
     .split(/\r?\n/)
     .filter((line) => line.startsWith("run "));
-  assert.equal(runs.length, 8);
+  assert.equal(runs.length, 9);
   assert.match(runs[0], /2026-12-25-product-operations-cost/);
-  assert.match(runs.at(-1), /2027-01-01-operations-evidence-reviews/);
-  const narrower = plan("2026-12-26", "2027-01-01");
+  assert.match(runs.at(-1), /2027-01-02-operations-runtime-privileges/);
+  const narrower = plan("2026-12-26", "2027-01-02");
   assert.equal(narrower.status, 0, narrower.stderr);
   assert.notEqual(
     selected.stdout.match(/MIGRATION_PLAN_SHA256=(\w+)/)[1],
