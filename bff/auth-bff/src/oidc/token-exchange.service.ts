@@ -245,7 +245,11 @@ export class TokenExchangeService {
           task_id: execution.task_id,
           call_id: execution.call_id,
         },
-        { audience: execution.audience, expiresInSec: ttl, jwtid: randomUUID() },
+        {
+          audience: execution.audience,
+          expiresInSec: ttl,
+          jwtid: randomUUID(),
+        },
       ),
       expiresIn: ttl,
       executionId: execution.id,

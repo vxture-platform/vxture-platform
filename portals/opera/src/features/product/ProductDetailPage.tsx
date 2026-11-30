@@ -1348,8 +1348,15 @@ export function ProductDetailPage({
             ) : null}
           </>
         ) : null}
-        {!integration && !editing && product && (product.layer === "L2" || product.layer === "L3") ? (
-          <OperationsCostSection productId={product.id} productName={product.productName} canManage={hasManagePermission} />
+        {!integration &&
+        !editing &&
+        product &&
+        (product.layer === "L2" || product.layer === "L3") ? (
+          <OperationsCostSection
+            productId={product.id}
+            productName={product.productName}
+            canManage={hasManagePermission}
+          />
         ) : null}
         {integration && !editing && product ? (
           <Section title={t("metricsTitle")} level={2}>
