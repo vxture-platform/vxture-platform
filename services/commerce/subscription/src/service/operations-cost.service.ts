@@ -8,6 +8,7 @@
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { Pool } from "pg";
+import { OperationsInventoryService } from "./operations-inventory.service";
 import { OperationsCostRepository } from "../repository/operations-cost.repository";
 import { OperationsReportRepository } from "../repository/operations-report.repository";
 import type {
@@ -53,7 +54,7 @@ export class OperationsCostService {
   private readonly repository: OperationsCostRepository;
   private readonly reports: OperationsReportRepository;
   private cursorKey: Promise<Buffer> | undefined;
-  constructor(pool: Pool) {
+  constructor(private readonly pool: Pool) {
     this.repository = new OperationsCostRepository(pool);
     this.reports = new OperationsReportRepository(pool);
   }
@@ -202,6 +203,40 @@ export class OperationsCostService {
     );
   }
 
+  /** @param productId Product UUID. @param environment Stable/beta. @returns Independently gated resource configuration. @throws OperationsCostError */
+  async resourceAvailability(productId: string, environment: string) {
+    const id = costUuid(productId),
+      env = costEnvironment(environment);
+    const subject = await this.repository.subject(id, env),
+      quotas = await this.repository.quotas(id, env),
+      channels = await this.repository.resourceChannels(id, env);
+    const storage = await new OperationsInventoryService(this.pool).read(
+      id,
+      env,
+    );
+    return quotas.map((q) => {
+      const provider =
+        q.metric === "ai.credit"
+          ? "atlas"
+          : q.metric.startsWith("runos.")
+            ? "runos"
+            : null;
+      const reason =
+        q.kind === "gauge"
+          ? storage.items[0]!.admission === "allowed"
+            ? null
+            : storage.items[0]!.admission
+          : !subject.ready
+            ? (subject.readiness_errors[0] ?? "SUBJECT_NOT_READY")
+            : !q.current
+              ? "QUOTA_REQUIRED"
+              : provider && !channels.has(provider)
+                ? "EXECUTION_CHANNEL_UNAVAILABLE"
+                : null;
+      return { metric: q.metric, kind: q.kind, ready: reason === null, reason };
+    });
+  }
+
   /** @param actorId Governance employee. @param productId Product UUID. @param environment stable/beta. @param metric Registered cost-bearing metric. @param input Exact quantity and period. @param condition CAS/replay headers. @returns Atomic quota version. @throws OperationsCostError */
   putQuota(
     actorId: string,
@@ -234,6 +269,8 @@ export class OperationsCostService {
         );
         if (!current)
           throw new OperationsCostError("OPS_METRIC_INVALID", 400, "metric");
+        if (current.kind === "gauge" && body.period !== "none")
+          throw new OperationsCostError("OPS_REQUEST_INVALID", 400, "period");
         this.revision(current.revision, condition);
         let effective = costEffectiveTime(body.effective_from, now);
         if (current.current && current.current.period !== body.period) {

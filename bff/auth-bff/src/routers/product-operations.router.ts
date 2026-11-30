@@ -24,6 +24,7 @@ import type { Pool } from "pg";
 // ⚠️ 跨层引用: IAM owns client authentication and product employee authorization.
 import {
   PgOidcClientRepository,
+  InventoryProfileService,
   ProductOperationsService,
   OperationsError,
   OperationsExecutionService,
@@ -65,6 +66,86 @@ export class ProductOperationsRouter {
       (employee, clientId) =>
         this.oidc.requireOperationsSession(employee, clientId),
     );
+  }
+
+  @Post("metering-token")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  async inventoryToken(
+    @Headers("authorization") authorization: string | undefined,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ) {
+    try {
+      if (
+        !req.is("application/json") ||
+        Object.keys(req.query).length ||
+        !body ||
+        typeof body !== "object" ||
+        Array.isArray(body) ||
+        Object.keys(body).join() !== "scope" ||
+        (body as { scope: unknown }).scope !== "operations:storage:report"
+      )
+        throw new OperationsError("INVALID_REQUEST", 400);
+      const credentials = parseSessionStatusCredentials(authorization);
+      const client = await this.clients.authenticateClient(
+        credentials.clientId,
+        credentials.clientSecret!,
+      );
+      if (
+        !client ||
+        client.realm !== "workforce" ||
+        client.tokenEndpointAuthMethod !== "client_secret_basic"
+      )
+        throw new OperationsError("INVALID_CLIENT", 401);
+      const authority = await new InventoryProfileService(
+        this.executionPool,
+      ).authority(client.clientId);
+      const access_token = this.keys.sign(
+        {
+          purpose: "operations_inventory",
+          scope: "operations:storage:report",
+          client_id: client.clientId,
+          product_id: authority.product_id,
+          environment: authority.environment,
+          cost_subject_id: authority.cost_subject_id,
+          profile_revision: authority.revision,
+        },
+        { audience: "vxture", expiresInSec: 300 },
+      );
+      return {
+        access_token,
+        token_type: "Bearer",
+        expires_in: 300,
+        scope: "operations:storage:report",
+        product_id: authority.product_id,
+        environment: authority.environment,
+        cost_subject_id: authority.cost_subject_id,
+      };
+    } catch (error) {
+      if (error instanceof OperationsError)
+        throw new HttpException(
+          { code: error.code, message: error.code, retryable: false },
+          error.status,
+        );
+      if (error instanceof HttpException && error.getStatus() < 500)
+        throw new HttpException(
+          {
+            code: "INVALID_CLIENT",
+            message: "Invalid client",
+            retryable: false,
+          },
+          401,
+        );
+      throw new HttpException(
+        {
+          code: "METERING_UNAVAILABLE",
+          message: "Inventory authority unavailable",
+          retryable: true,
+        },
+        503,
+      );
+    }
   }
 
   private executionPrecondition(revision?: string, key?: string) {
@@ -196,6 +277,10 @@ export class ProductOperationsRouter {
           ready: subject.ready,
           execution_available: subject.execution_available,
           quotas,
+          resource_availability: await costs.resourceAvailability(
+            scope.productId,
+            scope.environment,
+          ),
         };
       }
       if (kind === "usage")

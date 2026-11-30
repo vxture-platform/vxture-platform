@@ -6,9 +6,13 @@
  * the contract's remaining_total / per_pool_breakdown enrichment (read-only —
  * this layer never touches quota_used).
  */
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { ConflictException, Inject, Injectable, Logger } from "@nestjs/common";
 import type { Pool } from "pg";
-import { ConsumeService } from "@vxture/service-subscription";
+import {
+  InventoryRepository,
+  OperationsCostError,
+  ConsumeService,
+} from "@vxture/service-subscription";
 import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   resolveOpsNoticeWorkspace,
@@ -227,7 +231,7 @@ export class PlatformUsageService {
 
   /**
    * Record a gauge snapshot (data_commerce_240 §3): absolute water level per
-   * (workspace, product, metric), last-write-wins by observed_at. Not written to
+   * (workspace, product, metric), ordered by observed_at; equal timestamps cannot change value. Not written to
    * usage_events (gauge is not a deduction). Returns applied=false when a newer
    * snapshot already exists (idempotent, older report dropped).
    */
@@ -238,39 +242,25 @@ export class PlatformUsageService {
     value: string;
     observedAt: Date;
   }): Promise<{ applied: boolean; value: string; observedAt: Date }> {
-    const upsert = await this.pool.query<{ value: string; observed_at: Date }>(
-      `INSERT INTO metering.usage_gauges
-         (workspace_id, product_id, metric_key, value, observed_at, updated_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, now(), now())
-       ON CONFLICT (workspace_id, product_id, metric_key) DO UPDATE
-         SET value = EXCLUDED.value, observed_at = EXCLUDED.observed_at, updated_at = now()
-         WHERE EXCLUDED.observed_at >= metering.usage_gauges.observed_at
-       RETURNING value::text AS value, observed_at`,
-      [
-        input.workspaceId,
-        input.productId,
+    try {
+      const result = await new InventoryRepository(this.pool).write(
+        { workspaceId: input.workspaceId, productId: input.productId },
         input.metricKey,
         input.value,
         input.observedAt,
-      ],
-    );
-    if (upsert.rows.length > 0) {
+      );
       return {
-        applied: true,
-        value: upsert.rows[0]!.value,
-        observedAt: upsert.rows[0]!.observed_at,
+        applied: result.status === "applied",
+        value: result.current.value,
+        observedAt: result.current.observed_at,
       };
+    } catch (error) {
+      if (
+        error instanceof OperationsCostError &&
+        error.code === "GAUGE_SNAPSHOT_CONFLICT"
+      )
+        throw new ConflictException({ code: error.code, message: error.code });
+      throw error;
     }
-    // ON CONFLICT WHERE rejected the update (an equal/newer snapshot exists) — return current.
-    const cur = await this.pool.query<{ value: string; observed_at: Date }>(
-      `SELECT value::text AS value, observed_at FROM metering.usage_gauges
-        WHERE workspace_id = $1 AND product_id = $2 AND metric_key = $3`,
-      [input.workspaceId, input.productId, input.metricKey],
-    );
-    return {
-      applied: false,
-      value: cur.rows[0]?.value ?? input.value,
-      observedAt: cur.rows[0]?.observed_at ?? input.observedAt,
-    };
   }
 }

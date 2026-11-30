@@ -35,6 +35,7 @@ import { OidcService } from "../../../bff/auth-bff/src/oidc/oidc.service";
 import { TokenExchangeService } from "../../../bff/auth-bff/src/oidc/token-exchange.service";
 import { OidcRouter } from "../../../bff/auth-bff/src/routers/oidc.router";
 import { ProductOperationsRouter } from "../../../bff/auth-bff/src/routers/product-operations.router";
+import { OperationsInventoryRouter } from "../../../bff/platform-api/src/routers/operations-inventory.router";
 import { OperationsUsageRouter } from "../../../bff/platform-api/src/routers/operations-usage.router";
 import { S2sTokenVerifier } from "../../../bff/platform-api/src/authn/s2s-token-verifier.service";
 
@@ -132,6 +133,165 @@ const post = (
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(10000),
   });
+
+// ===========================================================================
+// Platform-only storage handshake: actual Auth and API roles, no product objects.
+// ===========================================================================
+async function inventoryAcceptance(
+  issuer: string,
+  apiBase: string,
+): Promise<void> {
+  await pool.query(
+    "INSERT INTO product.platform_metrics(metric_key,kind,metric_unit,status) VALUES('storage.bytes','gauge','bytes','active') ON CONFLICT DO NOTHING",
+  );
+  const results: {
+    product_id: string;
+    environment: string;
+    cost_subject_id: string;
+    checks: string[];
+  }[] = [];
+  for (const f of fixtures) {
+    const checks: string[] = [];
+    const mint = () =>
+      post(
+        issuer,
+        "/oidc/operations/metering-token",
+        { scope: "operations:storage:report" },
+        basic(f.client),
+      );
+    assert.equal((await mint()).status, 403);
+    await pool.query(
+      "INSERT INTO admin.operations_metering_profiles(product_id,environment,enabled,revision) VALUES($1,$2,true,1)",
+      [f.product, f.environment],
+    );
+    const setting = randomUUID();
+    await pool.query(
+      "INSERT INTO metering.operations_quota_settings(id,subject_id,metric_key) VALUES($1,$2,'storage.bytes')",
+      [setting, f.subject],
+    );
+    await pool.query(
+      "INSERT INTO metering.operations_quota_versions(setting_id,revision,quota_limit,amount_scale,reset_period,effective_from,actor_id,reason) VALUES($1,1,1000,0,'none',now(),$2,'Inventory acceptance')",
+      [setting, owner],
+    );
+    const minted = await json(await mint());
+    assert.equal(minted.product_id, f.product);
+    assert.equal(minted.environment, f.environment);
+    assert.equal(minted.cost_subject_id, f.subject);
+    const access = String(minted.access_token);
+    const call = (method: string, body?: unknown, token = access) =>
+      fetch(
+        apiBase +
+          "/usage/operations/" +
+          (method === "GET" ? "gauges" : "gauge"),
+        {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+    const first = await json(await call("GET"));
+    assert.equal((first.items as { value: unknown }[])[0]!.value, null);
+    const observed = new Date(Date.now() - 2000).toISOString();
+    const body = {
+      metric: "storage.bytes",
+      value: "100",
+      observed_at: observed,
+    };
+    // Discard the first response just as a product would after losing its receipt.
+    assert.equal((await call("PUT", body)).status, 200);
+    const replay = await json(await call("PUT", body));
+    assert.equal(replay.status, "duplicate");
+    assert.equal((replay.current as { value: string }).value, "100");
+    const older = await json(
+      await call("PUT", {
+        ...body,
+        observed_at: new Date(Date.parse(observed) - 1).toISOString(),
+      }),
+    );
+    assert.equal(older.status, "superseded");
+    assert.equal((await call("PUT", { ...body, value: "101" })).status, 409);
+    assert.equal(
+      (await call("PUT", { ...body, product_id: f.product })).status,
+      400,
+    );
+    checks.push(
+      "Actual confidential client authentication -> IdP signed inventory token -> JWKS verification -> own scope inventory; missing baseline, lost receipt replay, superseded, conflict and forged body scope checked",
+    );
+    const bigger = {
+      ...body,
+      value: "1500",
+      observed_at: new Date(Date.parse(observed) + 1).toISOString(),
+    };
+    assert.equal((await call("PUT", bigger)).status, 200);
+    const over = await json(await call("GET"));
+    assert.equal(
+      (over.items as { admission: string }[])[0]!.admission,
+      "quota_exceeded",
+    );
+    await pool.query(
+      "UPDATE metering.cost_subjects SET enabled=false WHERE id=$1",
+      [f.subject],
+    );
+    assert.equal(
+      (
+        await call("PUT", {
+          ...body,
+          value: "50",
+          observed_at: new Date(Date.parse(observed) + 2).toISOString(),
+        })
+      ).status,
+      200,
+    );
+    checks.push(
+      "Over-quota facts accepted, growth admission denied; disabled execution still permits real maintenance/deallocation",
+    );
+    await pool.query(
+      "UPDATE admin.operations_metering_profiles SET enabled=false,revision=2 WHERE product_id=$1 AND environment=$2",
+      [f.product, f.environment],
+    );
+    assert.equal((await call("GET")).status, 403);
+    assert.equal((await mint()).status, 403);
+    await pool.query(
+      "UPDATE admin.operations_metering_profiles SET enabled=true,revision=3 WHERE product_id=$1 AND environment=$2",
+      [f.product, f.environment],
+    );
+    assert.equal((await call("GET")).status, 403);
+    const restored = await json(await mint());
+    const current = await json(
+      await call("GET", undefined, String(restored.access_token)),
+    );
+    assert.equal((current.items as { value: string }[])[0]!.value, "50");
+    checks.push(
+      "Unexpired token denied on revoke; old revision remains denied after restore; fresh token sees retained inventory",
+    );
+    results.push({
+      product_id: f.product,
+      environment: f.environment,
+      cost_subject_id: f.subject,
+      checks,
+    });
+  }
+  const report = {
+    status: "passed",
+    mode: "inventory_platform_handshake",
+    completed_at: new Date().toISOString(),
+    scopes: results,
+    limitations: [
+      "Local real Auth/API HTTP and PostgreSQL runtime roles; no Karda code, physical object storage, reverse proxy, production configuration, or supplier charges represented.",
+      "Readiness and byte changes are isolated test fixtures; product inventory/outbox restart and concurrency require Karda implementation acceptance.",
+    ],
+  };
+  if (process.env.OPERATIONS_PROTOCOL_REPORT_PATH)
+    await writeFile(
+      process.env.OPERATIONS_PROTOCOL_REPORT_PATH,
+      JSON.stringify(report, null, 2),
+    );
+  console.log(JSON.stringify(report, null, 2));
+}
 
 async function main(): Promise<void> {
   const { hash } = await import("bcryptjs");
@@ -313,7 +473,7 @@ async function main(): Promise<void> {
   auth = await NestFactory.create(AuthFixture, { logger: false });
   await auth.listen(Number(new URL(issuer).port), "127.0.0.1");
   @Module({
-    controllers: [OperationsUsageRouter],
+    controllers: [OperationsInventoryRouter, OperationsUsageRouter],
     providers: [
       S2sTokenVerifier,
       { provide: "COMMERCE_PG_POOL", useValue: pool },
@@ -332,6 +492,10 @@ async function main(): Promise<void> {
   });
   await api.listen(0, "127.0.0.1");
   const apiBase = await api.getUrl();
+  if (process.env.OPERATIONS_INVENTORY_ONLY === "true") {
+    await inventoryAcceptance(issuer, apiBase);
+    return;
+  }
   if (process.env.OPERATIONS_ATLAS_BUNDLE) {
     const connection = process.env.ATLAS_OPERATIONS_TEST_DATABASE_URL;
     if (!connection) throw new Error("Atlas database required");

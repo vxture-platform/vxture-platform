@@ -766,7 +766,7 @@
     "notReady": "Not ready",
     "account": "Cost responsibility account",
     "pendingAccount": "Scheduled responsibility account",
-    "quotaHint": "Quotas require explicit configuration. Zero blocks calls; unlimited quotas are unsupported. Usage and reservations use the current UTC quota period.",
+    "quotaHint": "Call quotas require explicit configuration; 0 blocks calls. Used and reserved amounts follow each metric’s current UTC quota period; non-resetting quotas accumulate.",
     "pendingQuota": "Scheduled: {limit} · {period} · {at}",
     "configureQuota": "Configure quota",
     "noMetrics": "No eligible cost metrics. Check the product metric catalog first.",
@@ -903,6 +903,43 @@
       "pending": "Cost pending confirmation",
       "pendingCount": "Calls pending confirmation: {count}",
       "next": "Next page"
-    }
+    },
+    "counterTitle": "Atlas / Runos usage and quotas",
+    "storageTitle": "Storage current capacity",
+    "reloadStorage": "Refresh capacity",
+    "configureMetering": "Configure metering authority",
+    "configureCapacity": "Configure capacity limit",
+    "capacityPeriod": "Current capacity (no reset)",
+    "capacityHint": "storage.bytes is the absolute current inventory in bytes. It does not accumulate or reset monthly, and is not automatically converted to money or GB-month. Unreported does not mean zero.",
+    "meteringHint": "Authorize the operations client for this product and environment to maintain storage.bytes only. Employee roles and Atlas / Runos execution channels are configured separately. Deletion and reconciliation reports can continue when execution is disabled. Enabling this profile still requires client and cost subject readiness and grants no business execution permission.",
+    "meteringState": "Metering maintenance authority",
+    "unknown": "Unknown",
+    "storageValue": "Last reported capacity",
+    "freshnessLabel": "Report freshness",
+    "capacityLimit": "Current capacity limit",
+    "remainingCapacity": "Remaining in last snapshot (bytes)",
+    "overageCapacity": "Overage in last snapshot (bytes)",
+    "observedAt": "Product observation (UTC)",
+    "receivedAt": "Platform receipt (UTC)",
+    "snapshotAt": "Queried at: {at}",
+    "inventoryUnavailable": "Current inventory is unavailable. Refresh to retry.",
+    "staleCapacityHint": "The report is stale. Capacity, remaining and overage describe the last snapshot only and cannot establish current available capacity.",
+    "freshness": {
+      "unreported": "Unreported",
+      "stale": "Stale report",
+      "current": "Current report"
+    },
+    "admission": {
+      "subject_disabled": "The cost subject is disabled; new storage is blocked.",
+      "quota_unconfigured": "No capacity limit is configured; new storage is blocked.",
+      "baseline_required": "Waiting for an initial inventory baseline; new storage is blocked.",
+      "inventory_stale": "Inventory is stale. Report again before admitting new storage.",
+      "quota_exceeded": "Capacity exceeded. Clean up storage or adjust the limit.",
+      "subject_not_ready": "Client, owner or cost account prerequisites are not ready.",
+      "allowed": "Snapshot capacity check passed. New storage still requires live authority and capacity checks."
+    },
+    "capacityEffectiveHint": "Apply the capacity limit immediately or at the scheduled UTC time. Existing inventory is not reset.",
+    "capacityConfigurationHint": "Configure the storage.bytes capacity limit. Metering maintenance authority and execution channels are managed separately.",
+    "capacityInputLabel": "Capacity limit (bytes)"
   }
 }

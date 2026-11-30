@@ -22,6 +22,7 @@ import { OperationsCostDrawer } from "./OperationsCostDrawer";
 import { OperationsRecords } from "./OperationsRecords";
 import { OperationsExecutionDrawer } from "./OperationsExecutionDrawer";
 import { OperationsTaskGrants } from "./OperationsTaskGrants";
+import { OperationsInventorySection } from "./OperationsInventorySection";
 import { SectionBody } from "./DetailForm";
 
 // ============================================================================
@@ -205,58 +206,70 @@ function CostEnvironmentSummary({
               ))}
             </ul>
           ) : null}
+          <h3>{t("counterTitle")}</h3>
           <p className="text-body-small text-muted-foreground">
             {t("quotaHint")}
           </p>
           <ul className="flex min-w-0 flex-col gap-md">
-            {data.quotas.map((quota) => (
-              <li
-                key={quota.metric}
-                className="flex min-w-0 flex-wrap items-start justify-between gap-sm"
-              >
-                <div className="min-w-0">
-                  <p className="break-words">
-                    {quota.metric} {quota.unit ? `(${quota.unit})` : ""}
-                  </p>
-                  <p>
-                    {quota.current
-                      ? `${quota.current.limit} · ${t(`periods.${quota.current.period}`)}`
-                      : t("notConfigured")}
-                  </p>
-                  {quota.pending ? (
-                    <p className="break-words text-body-small">
-                      {t("pendingQuota", {
-                        limit: quota.pending.limit,
-                        period: t(`periods.${quota.pending.period}`),
-                        at: quota.pending.effective_from,
-                      })}
+            {data.quotas
+              .filter((quota) => quota.kind !== "gauge")
+              .map((quota) => (
+                <li
+                  key={quota.metric}
+                  className="flex min-w-0 flex-wrap items-start justify-between gap-sm"
+                >
+                  <div className="min-w-0">
+                    <p className="break-words">
+                      {quota.metric} {quota.unit ? `(${quota.unit})` : ""}
                     </p>
-                  ) : null}
-                  {quota.metering_available && quota.used !== undefined ? (
-                    <p className="break-words text-body-small">
-                      {t("measuredQuota", {
-                        used: quota.used,
-                        reserved: quota.reserved ?? "0",
-                        remaining: quota.remaining ?? "0",
-                        overage: quota.overage ?? "0",
-                      })}
+                    <p>
+                      {quota.current
+                        ? `${quota.current.limit} · ${t(`periods.${quota.current.period}`)}`
+                        : t("notConfigured")}
                     </p>
+                    {quota.pending ? (
+                      <p className="break-words text-body-small">
+                        {t("pendingQuota", {
+                          limit: quota.pending.limit,
+                          period: t(`periods.${quota.pending.period}`),
+                          at: quota.pending.effective_from,
+                        })}
+                      </p>
+                    ) : null}
+                    {quota.metering_available && quota.used !== undefined ? (
+                      <p className="break-words text-body-small">
+                        {t("measuredQuota", {
+                          used: quota.used,
+                          reserved: quota.reserved ?? t("unknown"),
+                          remaining: quota.remaining ?? t("unknown"),
+                          overage: quota.overage ?? t("unknown"),
+                        })}
+                      </p>
+                    ) : null}
+                  </div>
+                  {canManage ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!data.subject.configured}
+                      onClick={() => setDrawer(quota)}
+                    >
+                      {t("configureQuota")}
+                    </Button>
                   ) : null}
-                </div>
-                {canManage ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={!data.subject.configured}
-                    onClick={() => setDrawer(quota)}
-                  >
-                    {t("configureQuota")}
-                  </Button>
-                ) : null}
-              </li>
-            ))}
+                </li>
+              ))}
           </ul>
           {!data.quotas.length ? <p>{t("noMetrics")}</p> : null}
+          <OperationsInventorySection
+            {...{ productId, environment, canManage }}
+            subjectConfigured={data.subject.configured}
+            quota={
+              data.quotas.find((quota) => quota.metric === "storage.bytes") ??
+              null
+            }
+            onConfigureQuota={setDrawer}
+          />
           <OperationsRecords
             productId={productId}
             environment={environment}
@@ -266,7 +279,7 @@ function CostEnvironmentSummary({
           <OperationsTaskGrants {...{ productId, environment, canManage }} />
         </>
       ) : null}
-      {drawer === "execution" && data ? (
+      {canManage && drawer === "execution" && data ? (
         <OperationsExecutionDrawer
           productId={productId}
           environment={environment}
@@ -277,7 +290,7 @@ function CostEnvironmentSummary({
             void reload();
           }}
         />
-      ) : drawer && drawer !== "execution" && data ? (
+      ) : canManage && drawer && drawer !== "execution" && data ? (
         <OperationsCostDrawer
           productId={productId}
           productName={productName}

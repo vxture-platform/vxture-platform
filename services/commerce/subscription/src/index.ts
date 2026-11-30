@@ -178,3 +178,16 @@ export type {
 } from "./types/operations-metering.types";
 export { calculateTokenCreditsMicro } from "./service/token-credit";
 export type { TokenCreditRate } from "./service/token-credit";
+
+export { InventoryRepository } from "./repository/inventory.repository";
+
+export {
+  OperationsInventoryService,
+  inventoryIdentity,
+} from "./service/operations-inventory.service";
+export type { InventoryIdentity } from "./service/operations-inventory.service";
+
+export type {
+  InventoryScope,
+  InventorySnapshot,
+} from "./repository/inventory.repository";

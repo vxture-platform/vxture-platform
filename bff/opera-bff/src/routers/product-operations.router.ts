@@ -27,6 +27,7 @@ import {
   ProductOperationsService,
   OperationsError,
   OperationsProfileService,
+  InventoryProfileService,
   parseOperationsCommand,
   type OperationsCommand,
 } from "@vxture/service-iam";
@@ -41,11 +42,50 @@ import { assertCanManage, assertCanRead } from "./product-authz";
 // ============================================================================
 @Controller("api")
 export class ProductOperationsRouter {
+  private readonly inventory: InventoryProfileService;
   private readonly operations: ProductOperationsService;
   private readonly profiles: OperationsProfileService;
   constructor(@Inject(OPERA_BFF_RW_POOL) pool: Pool) {
+    this.inventory = new InventoryProfileService(pool);
     this.operations = new ProductOperationsService(pool);
     this.profiles = new OperationsProfileService(pool);
+  }
+  @Get("products/:id/operations/environments/:environment/metering-profile")
+  @Header("Cache-Control", "no-store")
+  inventoryProfile(
+    @Param("id") id: string,
+    @Param("environment") environment: string,
+    @Req() req: Request & RequestContext,
+  ) {
+    assertCanRead(req);
+    return this.run(() => {
+      if (Object.keys(req.query).length)
+        throw new OperationsError("INVALID_REQUEST", 400);
+      return this.inventory.read(id, environment);
+    });
+  }
+  @Put("products/:id/operations/environments/:environment/metering-profile")
+  @Header("Cache-Control", "no-store")
+  @RequireStepUp()
+  saveInventoryProfile(
+    @Param("id") id: string,
+    @Param("environment") environment: string,
+    @Req() req: Request & RequestContext,
+    @Body() body: unknown,
+    @Headers("if-match") revision: string | undefined,
+    @Headers("idempotency-key") key: string | undefined,
+  ) {
+    assertCanManage(req);
+    return this.run(() => {
+      if (Object.keys(req.query).length)
+        throw new OperationsError("INVALID_REQUEST", 400);
+      if (!revision || !/^"(0|[1-9][0-9]{0,18})"$/.test(revision) || !key)
+        throw new OperationsError("OPS_PRECONDITION_REQUIRED", 428);
+      return this.inventory.save(req.operator!.id, id, environment, body, {
+        revision: revision.slice(1, -1),
+        idempotencyKey: key,
+      });
+    });
   }
   @Get("products/:id/operations/environments/:environment/task-grants")
   @Header("Cache-Control", "no-store")

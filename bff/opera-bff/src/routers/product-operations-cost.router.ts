@@ -26,6 +26,7 @@ import type { Pool } from "pg";
 // ⚠️ 跨层引用: subscription owns cost governance transactions and validation.
 import {
   OperationsCostService,
+  OperationsInventoryService,
   OperationsEvidenceService,
   OperationsCostError,
   costPrecondition,
@@ -44,11 +45,27 @@ const ROOT = "products/:productId/operations/environments/:environment";
 // ============================================================================
 @Controller("api")
 export class ProductOperationsCostRouter {
+  private readonly inventory: OperationsInventoryService;
   private readonly costs: OperationsCostService;
   private readonly evidence: OperationsEvidenceService;
   constructor(@Inject(OPERA_BFF_RW_POOL) pool: Pool) {
+    this.inventory = new OperationsInventoryService(pool);
     this.costs = new OperationsCostService(pool);
     this.evidence = new OperationsEvidenceService(pool);
+  }
+  @Get(`${ROOT}/gauges`)
+  @Header("Cache-Control", "no-store")
+  gauges(
+    @Req() req: OperatorRequest,
+    @Param("productId") productId: string,
+    @Param("environment") environment: string,
+  ) {
+    this.read(req);
+    return this.run(() => {
+      if (Object.keys(req.query).length)
+        throw new OperationsCostError("INVALID_REQUEST", 400);
+      return this.inventory.read(productId, environment);
+    });
   }
   @Post(`${ROOT}/cost-evidence`)
   @Header("Cache-Control", "no-store")

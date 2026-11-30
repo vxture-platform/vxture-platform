@@ -768,3 +768,16 @@ REVOKE ALL ON metering.operations_quota_periods,metering.operations_attempts,met
 GRANT SELECT ON metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_events,metering.operations_settlements,metering.operations_cost_entries,metering.operations_cost_evidence,metering.operations_attempt_rates TO platform_svc;
 GRANT INSERT ON metering.operations_cost_evidence TO platform_svc;
 REVOKE ALL ON metering.cost_accounts,metering.cost_subjects,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_cost_events,metering.operations_cost_commands,metering.operations_cost_cursor_key,metering.operations_executions,metering.operations_quota_periods,metering.operations_attempts,metering.operations_attempt_items,metering.operations_attempt_facts,metering.operations_attempt_commands,metering.operations_attempt_events,metering.operations_dispatch_outbox,metering.operations_settlements,metering.operations_cost_entries,metering.operations_cost_evidence,metering.operations_attempt_rates,metering.operations_evidence_reviews,admin.operations_execution_commands,admin.operations_execution_events,admin.operations_execution_profiles,admin.operations_provider_profiles,admin.operations_task_grants FROM reporting_ro;
+
+-- Inventory maintenance cannot alter identity keys or execute capability attempts.
+REVOKE ALL ON admin.operations_metering_profiles FROM PUBLIC,reporting_ro,svc_console_bff,svc_admin_bff,svc_auth_bff,svc_platform_api,platform_svc;
+GRANT SELECT ON admin.operations_metering_profiles TO svc_auth_bff,svc_platform_api;
+GRANT SELECT,INSERT ON admin.operations_metering_profiles TO platform_svc;
+GRANT UPDATE(enabled,metrics,revision,updated_at) ON admin.operations_metering_profiles TO platform_svc;
+REVOKE UPDATE ON metering.usage_gauges FROM platform_svc,svc_platform_api;
+GRANT SELECT,INSERT ON metering.usage_gauges TO svc_platform_api;
+GRANT SELECT ON metering.usage_gauges TO svc_auth_bff;
+GRANT UPDATE(value,observed_at,received_at,updated_at) ON metering.usage_gauges TO platform_svc,svc_platform_api;
+GRANT SELECT(client_id,product_id,realm,client_kind,release_channel,status,token_endpoint_auth_method) ON appoidc.oidc_clients TO svc_platform_api;
+GRANT EXECUTE ON FUNCTION admin.lock_inventory_reporter(text,uuid,text,uuid,bigint) TO svc_auth_bff,svc_platform_api;
+GRANT EXECUTE ON FUNCTION admin.inventory_admission(uuid,text) TO platform_svc,svc_auth_bff,svc_platform_api;

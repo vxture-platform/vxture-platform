@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // ⚠️ 跨层引用: Exercise the actual IAM repositories and domain service.
 import {
   PgOidcClientRepository,
+  InventoryProfileService,
   PgOperatorRepository,
   ProductOperationsService,
 } from "@vxture/service-iam";
@@ -357,6 +358,96 @@ describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
       ).toBe(401);
       invalidSession = false;
     }
+  });
+  it("issues a purpose-bound maintenance token without an employee session", async () => {
+    const subject = randomUUID();
+    await pool.query(
+      "INSERT INTO metering.cost_subjects(id,kind,product_id,environment) VALUES($1,'product_operations',$2,'stable')",
+      [subject, product],
+    );
+    expect(
+      (await post("metering-token", { scope: "operations:storage:report" }))
+        .status,
+    ).toBe(403);
+    const profiles = new InventoryProfileService(pool);
+    const command = { enabled: true, metrics: ["storage.bytes"] };
+    const condition = { revision: "0", idempotencyKey: randomUUID() };
+    const configured = await profiles.save(
+      governor,
+      product,
+      "stable",
+      command,
+      condition,
+    );
+    expect(
+      await profiles.save(governor, product, "stable", command, condition),
+    ).toEqual(configured);
+    await expect(
+      profiles.save(
+        governor,
+        product,
+        "stable",
+        { ...command, enabled: false },
+        condition,
+      ),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    invalidSession = true;
+    const result = await post("metering-token", {
+      scope: "operations:storage:report",
+    });
+    expect(result.status).toBe(200);
+    const response = (await result.json()) as { access_token: string };
+    expect(response).toMatchObject({
+      expires_in: 300,
+      product_id: product,
+      environment: "stable",
+      cost_subject_id: subject,
+    });
+    expect(keys.verify(response.access_token)).toMatchObject({
+      purpose: "operations_inventory",
+      scope: "operations:storage:report",
+      profile_revision: "1",
+    });
+    expect(keys.verify(response.access_token).sub).toBeUndefined();
+    expect(
+      (
+        await post(
+          "metering-token",
+          { scope: "operations:storage:report" },
+          basic(platform),
+        )
+      ).status,
+    ).toBe(403);
+    invalidSession = false;
+    await profiles.save(
+      governor,
+      product,
+      "stable",
+      { ...command, enabled: false },
+      { revision: "1", idempotencyKey: randomUUID() },
+    );
+    expect(
+      (await post("metering-token", { scope: "operations:storage:report" }))
+        .status,
+    ).toBe(403);
+  });
+  it("rejects forged maintenance scope, customer/platform clients and invalid credentials", async () => {
+    for (const body of [
+      { scope: "operations:storage:report", product_id: product },
+      { scope: "tool:atlas" },
+      { scope: "operations:storage:report", subject_token: sign() },
+    ])
+      expect((await post("metering-token", body)).status).toBe(400);
+    for (const auth of [null, basic(client, "wrong"), basic(customer)])
+      expect(
+        (
+          await post(
+            "metering-token",
+            { scope: "operations:storage:report" },
+            auth,
+          )
+        ).status,
+      ).toBe(401);
   });
   it("fails closed immediately after the employee is disabled", async () => {
     await pool.query(

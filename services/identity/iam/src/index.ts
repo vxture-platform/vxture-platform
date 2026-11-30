@@ -75,3 +75,5 @@ export type {
   OperationsExecutionContext,
   OperationsTaskGrant,
 } from "./operations/operations-execution.types";
+
+export { InventoryProfileService } from "./operations/inventory-profile.service";
