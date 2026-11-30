@@ -68,7 +68,9 @@ export function OperationsCostDrawer({
   const [reference, setReference] = useState("");
   const [limit, setLimit] = useState(quota?.configuration?.limit ?? "");
   const [period, setPeriod] = useState<CostQuotaConfig["period"]>(
-    quota?.configuration?.period ?? "month",
+    quota?.kind === "gauge"
+      ? "none"
+      : (quota?.configuration?.period ?? "month"),
   );
   const scheduledTime =
     mode === "subject"
@@ -89,7 +91,7 @@ export function OperationsCostDrawer({
       ? t("createAccount")
       : mode === "subject"
         ? t("configureSubject")
-        : t("configureQuota");
+        : t(quota?.kind === "gauge" ? "configureCapacity" : "configureQuota");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -119,7 +121,7 @@ export function OperationsCostDrawer({
             }
           : {
               limit: limit.trim(),
-              period,
+              period: quota?.kind === "gauge" ? "none" : period,
               effective_from: effective.trim(),
               reason: reason.trim(),
             };
@@ -227,9 +229,11 @@ export function OperationsCostDrawer({
       >
         <p className="text-body-small text-muted-foreground">
           {t(
-            subject.execution_available
-              ? "executionAvailable"
-              : "executionUnavailable",
+            quota?.kind === "gauge"
+              ? "capacityConfigurationHint"
+              : subject.execution_available
+                ? "executionAvailable"
+                : "executionUnavailable",
           )}
         </p>
         {mode === "account" ? (
@@ -312,11 +316,17 @@ export function OperationsCostDrawer({
           </>
         ) : (
           <>
-            <FormField id="cost-limit" label={t("quotaLimit")} required>
+            <FormField
+              id="cost-limit"
+              label={t(
+                quota?.kind === "gauge" ? "capacityInputLabel" : "quotaLimit",
+              )}
+              required
+            >
               <Input
                 id="cost-limit"
                 value={limit}
-                inputMode="decimal"
+                inputMode={quota?.kind === "gauge" ? "numeric" : "decimal"}
                 required
                 disabled={busy}
                 maxLength={32}
@@ -332,18 +342,26 @@ export function OperationsCostDrawer({
               <NativeSelect
                 id="cost-period"
                 value={period}
-                disabled={busy}
+                disabled={busy || quota?.kind === "gauge"}
                 onChange={(event) =>
                   setPeriod(event.target.value as CostQuotaConfig["period"])
                 }
               >
-                <option value="none">{t("periods.none")}</option>
-                <option value="day">{t("periods.day")}</option>
-                <option value="month">{t("periods.month")}</option>
+                <option value="none">
+                  {t(
+                    quota?.kind === "gauge" ? "capacityPeriod" : "periods.none",
+                  )}
+                </option>
+                {quota?.kind !== "gauge" ? (
+                  <>
+                    <option value="day">{t("periods.day")}</option>
+                    <option value="month">{t("periods.month")}</option>
+                  </>
+                ) : null}
               </NativeSelect>
             </FormField>
             <p className="text-body-small text-muted-foreground">
-              {t("periodHint")}
+              {t(quota?.kind === "gauge" ? "capacityHint" : "periodHint")}
             </p>
           </>
         )}
@@ -377,7 +395,11 @@ export function OperationsCostDrawer({
               </FormField>
             ) : null}
             <p className="text-body-small text-muted-foreground">
-              {t("effectiveHint")}
+              {t(
+                quota?.kind === "gauge"
+                  ? "capacityEffectiveHint"
+                  : "effectiveHint",
+              )}
             </p>
           </>
         ) : null}

@@ -33,6 +33,7 @@ interface SubjectRow {
   revision: string;
 }
 interface QuotaRow {
+  kind: "counter" | "gauge";
   metric_key: string;
   metric_unit: string | null;
   revision: string | null;
@@ -228,6 +229,40 @@ export class OperationsCostRepository {
       )
     ).rowCount;
   }
+  async resourceChannels(
+    productId: string,
+    environment: OperationsEnvironment,
+  ) {
+    const result = await this.pool.query<{ audience: string }>(
+      `SELECT y.audience FROM appoidc.oidc_clients c
+      JOIN admin.operations_execution_profiles x ON x.client_id=c.client_id AND x.enabled
+      JOIN admin.operations_provider_profiles y ON y.audience=ANY(x.audiences) AND y.enabled AND y.profile='cost-subject-v1'
+      JOIN appoidc.oidc_clients provider ON provider.client_id=y.audience AND provider.status='active' AND provider.client_kind='platform'
+      WHERE c.product_id=$1 AND c.release_channel=$2 AND c.realm='workforce' AND c.client_kind='product'
+      AND c.status='active' AND c.token_endpoint_auth_method='client_secret_basic'`,
+      [productId, environment],
+    );
+    return new Set(result.rows.map((r) => r.audience));
+  }
+  async inventorySubject(
+    productId: string,
+    environment: OperationsEnvironment,
+  ) {
+    await this.product(this.pool, productId);
+    const result = await this.pool.query<{
+      id: string;
+      enabled: boolean;
+      admission: boolean;
+      account_ready: boolean;
+    }>(
+      `SELECT c.id,c.enabled,admin.inventory_admission($1,$2) admission,
+       EXISTS(SELECT 1 FROM metering.cost_subject_account_bindings b JOIN metering.cost_accounts a ON a.id=b.account_id
+       WHERE b.subject_id=c.id AND b.effective_from<=now() AND (b.effective_to IS NULL OR b.effective_to>now()) AND a.enabled) account_ready
+       FROM metering.cost_subjects c WHERE c.product_id=$1 AND c.environment=$2 AND c.kind='product_operations'`,
+      [productId, environment],
+    );
+    return result.rows[0] ?? null;
+  }
   async subject(
     productId: string,
     environment: OperationsEnvironment,
@@ -365,9 +400,9 @@ export class OperationsCostRepository {
     const rows = (
       await db.query<QuotaRow>(
         `WITH metrics AS (
-      SELECT metric_key,metric_unit FROM product.platform_metrics WHERE kind='counter' AND status='active'
-      UNION ALL SELECT metric_key,metric_unit FROM product.product_metrics WHERE product_id=$1 AND merge_strategy='pool' AND cost_class='cost_bearing'
-    ) SELECT m.metric_key,m.metric_unit,s.revision::text,
+      SELECT metric_key,metric_unit,kind FROM product.platform_metrics WHERE status='active'
+      UNION ALL SELECT metric_key,metric_unit,'counter' AS kind FROM product.product_metrics WHERE product_id=$1 AND merge_strategy='pool' AND cost_class='cost_bearing'
+    ) SELECT m.metric_key,m.metric_unit,m.kind,s.revision::text,
       (SELECT jsonb_agg(jsonb_build_object('revision',v.revision::text,'limit',v.quota_limit::text,'scale',v.amount_scale,'period',v.reset_period,'effective_from',v.effective_from) ORDER BY v.effective_from DESC,v.revision DESC)
        FROM metering.operations_quota_versions v WHERE v.setting_id=s.id AND v.superseded_at IS NULL) AS versions
       FROM metrics m LEFT JOIN metering.cost_subjects c ON c.product_id=$1 AND c.environment=$2 AND c.kind='product_operations'
@@ -398,6 +433,13 @@ export class OperationsCostRepository {
         [productId, environment, now],
       )
     ).rows;
+    const gauges = (
+      await db.query<{ metric_key: string; value: string }>(
+        `SELECT g.metric_key,g.value::text FROM metering.usage_gauges g JOIN metering.cost_subjects c ON c.id=g.cost_subject_id
+       WHERE c.product_id=$1 AND c.environment=$2 AND c.kind='product_operations'`,
+        [productId, environment],
+      )
+    ).rows;
     return rows.map((row) => {
       const versions = row.versions ?? [];
       const current = versions.find((v) => new Date(v.effective_from) <= now);
@@ -406,7 +448,10 @@ export class OperationsCostRepository {
         (a, b) => (!a || BigInt(b.revision) > BigInt(a.revision) ? b : a),
         undefined,
       );
-      const measured = counters.find((c) => c.metric_key === row.metric_key);
+      const measured =
+        row.kind === "gauge"
+          ? undefined
+          : counters.find((c) => c.metric_key === row.metric_key);
       const usage =
         current && measured
           ? (() => {
@@ -425,7 +470,26 @@ export class OperationsCostRepository {
               };
             })()
           : {};
+      const gauge = gauges.find((g) => g.metric_key === row.metric_key);
+      const gaugeUsage = gauge
+        ? {
+            value: gauge.value,
+            ...(current
+              ? {
+                  remaining: (BigInt(current.limit) > BigInt(gauge.value)
+                    ? BigInt(current.limit) - BigInt(gauge.value)
+                    : 0n
+                  ).toString(),
+                  overage: (BigInt(gauge.value) > BigInt(current.limit)
+                    ? BigInt(gauge.value) - BigInt(current.limit)
+                    : 0n
+                  ).toString(),
+                }
+              : {}),
+          }
+        : { value: null };
       return {
+        kind: row.kind,
         metric: row.metric_key,
         unit: row.metric_unit,
         configured: !!latest,
@@ -433,8 +497,9 @@ export class OperationsCostRepository {
         configuration: latest ? quotaVersion(latest) : null,
         current: current ? quotaVersion(current) : null,
         pending: pending ? quotaVersion(pending) : null,
-        metering_available: !!current && !!measured,
-        ...usage,
+        metering_available:
+          !!current && (row.kind === "gauge" ? !!gauge : !!measured),
+        ...(row.kind === "gauge" ? gaugeUsage : usage),
       };
     });
   }

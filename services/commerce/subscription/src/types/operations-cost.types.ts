@@ -43,6 +43,8 @@ export interface QuotaConfiguration {
   effective_from: string;
 }
 export interface OperationsQuota {
+  kind: "counter" | "gauge";
+  value?: string | null;
   metric: string;
   unit: string | null;
   configured: boolean;

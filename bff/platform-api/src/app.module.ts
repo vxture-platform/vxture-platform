@@ -74,6 +74,7 @@ import { PlatformProvisioningRouter } from "./routers/platform-provisioning.rout
 import { PlatformProvisioningReadRouter } from "./routers/platform-provisioning-read.router";
 import { PlatformSharingRouter } from "./routers/platform-sharing.router";
 import { PlatformUsageRouter } from "./routers/platform-usage.router";
+import { OperationsInventoryRouter } from "./routers/operations-inventory.router";
 import { OperationsUsageRouter } from "./routers/operations-usage.router";
 import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-expiry.job";
 
@@ -98,6 +99,8 @@ import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-ex
     PlatformProductAccessRouter,
     PlatformProductRosterRouter,
     PlatformUsageRouter,
+    // Static inventory paths precede the attempt receipt /:id route.
+    OperationsInventoryRouter,
     OperationsUsageRouter,
     PlatformSharingRouter,
     PlatformProvisioningRouter,

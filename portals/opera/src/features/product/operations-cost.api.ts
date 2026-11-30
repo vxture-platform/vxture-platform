@@ -9,6 +9,39 @@
 import { api } from "@/lib/api";
 
 export type CostEnvironment = "stable" | "beta";
+export interface MeteringProfileView {
+  enabled: boolean;
+  revision: string;
+  metrics: ["storage.bytes"];
+}
+export interface InventoryView {
+  as_of: string;
+  items: {
+    metric: "storage.bytes";
+    kind: "gauge";
+    unit: "bytes";
+    period: "none";
+    value: string | null;
+    observed_at: string | null;
+    received_at: string | null;
+    freshness: "unreported" | "stale" | "current";
+    stale_after_seconds: number;
+    quota: {
+      configured: boolean;
+      limit: string | null;
+      remaining: string | null;
+      overage: string | null;
+    };
+    admission:
+      | "subject_disabled"
+      | "quota_unconfigured"
+      | "baseline_required"
+      | "inventory_stale"
+      | "quota_exceeded"
+      | "subject_not_ready"
+      | "allowed";
+  }[];
+}
 export interface OperationsTaskGrantView {
   id: string;
   kind: "employee_delegated" | "product_service";
@@ -60,6 +93,8 @@ export interface CostQuotaConfig {
 }
 export interface CostQuotaView {
   metric: string;
+  kind: "counter" | "gauge";
+  value?: string | null;
   unit: string | null;
   configured: boolean;
   revision: string;
@@ -139,6 +174,23 @@ async function allPages<T>(path: string): Promise<T[]> {
   return items;
 }
 export const operationsCostApi = {
+  gauges: (productId: string, environment: CostEnvironment) =>
+    api.get<InventoryView>(`${costResource(productId, environment)}/gauges`),
+  meteringProfile: (productId: string, environment: CostEnvironment) =>
+    api.get<MeteringProfileView>(
+      `${costResource(productId, environment)}/metering-profile`,
+    ),
+  putMeteringProfile: (
+    productId: string,
+    environment: CostEnvironment,
+    body: Pick<MeteringProfileView, "enabled" | "metrics">,
+    headers: Record<string, string>,
+  ) =>
+    api.putWithHeaders<MeteringProfileView>(
+      `${costResource(productId, environment)}/metering-profile`,
+      body,
+      headers,
+    ),
   verifyEvidence: (
     productId: string,
     environment: CostEnvironment,

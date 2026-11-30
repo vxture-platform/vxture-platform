@@ -1,6 +1,6 @@
 # 产品运营成本：工程实施与发布进度
 
-更新：2026-11-30。**已获测试与上线授权。Atlas v0.10.3、Runos v0.29.2 已完成生产迁移与部署，健康检查通过，运营执行仍关闭；平台 PR #764 正在最终 CI，生产尚未迁移。不能将 L1 发布视为整体上线完成。**
+更新：2026-11-30。**平台 v0.33.23、Atlas v0.10.3、Runos v0.29.2 已部署；生产迁移、基线及健康检查通过。Karda stable 成本配置和 Atlas 执行通道已启用，产品实时就绪与查询联调通过；真实模型调用因 Karda 单库授权目录问题 #427 尚未验收。**
 
 本文只记录工程任务、验证范围和发布待办。外部产品应遵循飞书中的架构与接口规范；本页不构成另一份接入标准。
 
@@ -26,6 +26,19 @@
 | 单次整体发布           | L1 两仓已完成；平台备份恢复、结构及权限对比完成，最后修正已推送 PR #764     | 平台 CI、迁移计划审批、生产凭据配置及正式迁移/发布待完成                           |
 
 ## 当前发布事实与下一步（优先于下方历史候选记录）
+
+### 最新线上验收（2026-11-30，优先于后续发布准备历史）
+
+- 平台 PR #764 已合并至 `5c3d343e457e65347576a6d140962894a3f729b5`；最终 CI `46350984390` 全部通过，包含 SonarCloud。v0.33.23 镜像构建 `46352181987` 成功，部署 `46352182098` 第二次运行成功；Auth、platform-api、Opera BFF/门户实际镜像标签及 revision 已核对，容器健康。
+- 正式迁移 `46352287053` 完成全部9份增量；停写前后的新备份已在隔离库恢复并核对行数。生产结构与有效角色权限对比 `equivalent:true,differences:[]`；用户单独批准后，基线重签/校验 `46361195554` 成功。停写的10个服务已恢复健康。备份及比较证据保留在服务器，不上传密钥或业务数据。
+- 用户单独批准服务凭据、L1运行配置及Opera持久会话配置。Auth/计量分别采用独立数据库角色；Atlas/Runos既有客户端真实换取上报票均HTTP200，票据未输出。两服务启用 `OPERATIONS_EXECUTION_ENABLED=true`，Atlas切换bearer模式，平台provider登记显式启用并记录审计。重建Atlas时首次漏传prod部署环境造成容器名称短暂变为dev，已按相同镜像、完整prod参数修正；两服务最终健康。
+- 发现Auth已有 `WORKFORCE_IDENTITY_SYNC_ENABLED=true`，而Opera BFF缺少同名配置，导致通道保存被拒绝。用户批准后仅补Opera配置并按v0.33.23原镜像重建；健康通过，现有持久员工会话可继续使用。仓内env模板已补登记（本轮未提交），环境审计35项通过。
+- 以下Karda配置均通过页面并经过现有TOTP验证保存：责任账户“平台产品运营”；stable主体启用、每UTC自然月1000000 ai.credit；beta主体停用、每月100000 ai.credit；stable执行profile仅允许Atlas。beta无运营客户端，未开启执行。`runos.call`尚未登记，原推荐stable100000/beta10000调用次数额度尚未配置，不以Karda业务指标替代，Karda未开放Runos通道。
+- 当前唯一实名owner仍为Super Admin。用户明确批准后，在Karda页面另行分配librarian、auditor（全部公共库），不将owner身份当作业务权限。Karda实时显示stable成本主体已配置、额度就绪、通道可执行，月额度1000000/已用0/预留0；产品范围调用及费用查询成功返回空记录。
+- 创建未发布验收库“运营成本联调验收-20261130”和一条平台自有无敏感来源文本。点击模型抽取因后端同时要求production与edit权限而拒绝：librarian只有前者，尚未产生供应商调用。页面未提示组合权限已提交Karda [#426](https://github.com/vxture/vxture-karda/issues/426)。
+- 用户批准只为该验收库增加editor；但Karda人员角色页的“指定公共库”目录遗漏该统一知识库，刷新仍无可选项，故未保存editor，未扩大到全部库。已提交Karda [#427](https://github.com/vxture/vxture-karda/issues/427)。真实模型派发、额度结算及费用归集仍待#427修复后继续；平台operations_attempts核对为0，不能宣称真实计费整链路完成。
+
+### 前序发布准备记录（以下状态已被上述实际结果更新）
 
 - Runos PR #143 合并于 `c791848375a60e44d8e015c728878b74a6823720`，生产迁移运行 `46346097554` 与 v0.29.2 部署运行 `46346539754` 成功。
 - Atlas PR #151 合并于 `854e3fd9c40420ec4beeb1762e9cbfdd22b453d0`，生产迁移运行 `46346583451` 与 v0.10.3 部署运行 `46346995700` 成功；用户分别放行 production 审批门。最新全套覆盖率测试 1757 项通过、9 项跳过。
@@ -132,3 +145,70 @@
 | vxture-platform | `codex/product-connections-stable-beta` | 本任务新增修改未提交 |
 | vxture-atlas    | `codex/operations-cost-subject`         | 未提交               |
 | vxture-runos    | `codex/operations-cost-subject`         | 未提交               |
+
+## M2 运营资源计量补齐（2026-11-30，本地实施；未提交、未上线）
+
+用户已批准 M2-01—M2-06 代码、本地验证与文档同步。本批不包含生产迁移、凭据、额度或开关变更；不修改 Atlas/Runos/Karda 和门户页面。
+
+| 编号  | 实施交付                                                       | 检查结果                                                                     |
+| ----- | -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| M2-01 | Runos 通用指标登记；counter/gauge 配额分支；资源级就绪         | 月度存储额度拒绝；Atlas/Runos/Storage 独立判断验证通过                       |
+| M2-02 | 同表扩展运营库存；保留旧租户三列唯一约束；最小权限及身份触发器 | 新库/旧基线升级及迁移两次重放通过；新增库存结构、约束、函数和列权限对比一致  |
+| M2-03 | 显式 profile；300 秒服务库存票；实时撤销及事务锁               | 不依赖员工会话；撤销未过期票；锁持有期间撤销等待；越权拒绝                   |
+| M2-04 | 共享 InventoryRepository；运营薄路由；精确水位及回执           | 幂等、乱序、同时间异值冲突、大整数、未知首报、陈旧、超额事实及旧租户写入通过 |
+| M2-05 | 自读、Opera 库存查询、profile 管理、context 资源级就绪         | 真 HTTP、治理权限、step-up、CAS/重放及 runtime role 验证通过                 |
+| M2-06 | 迁移/回退交付与文档同步                                        | 详细参数继续仅维护飞书 API；本文件不复制契约                                 |
+
+### 验证证据与边界
+
+- 最终隔离库：`p2_cost_m2_clean_final`（当前完整 DDL）、`p2_cost_m2_upgrade_final`（HEAD 旧基线 + 新迁移）。都执行新增迁移两次；并发索引在事务外构建，构建失败/无效必须停止部署。未重置任何旧数据库。
+- 结构比对仅针对本批库存表、约束、函数与列权限，结果 equivalent=true，两侧 SHA256 为 `d8bc6414f8202409dc3986d836a2b3823e860672f59951a4241c06d956662da0`；不冒充整个平台全量基线签名。
+- 真库：库存 12 项、既有成本治理 9 项通过。真 HTTP：Auth 23 项、平台库存 3 项（实际 svc_platform_api 角色 + RS256/JWKS）、Opera 7 项通过。分层结果不累加为整链路次数。
+- subscription 全套默认回归：26 文件 708 项通过，13 文件 143 项因专用环境未启用而跳过；上列真库用例另行显式启用，不将跳过视为通过。
+- 旧租户请求/响应形状保持不变；同时间异值现在明确拒绝，较新快照照常更新，运营库存不进入租户空间。真实 PostgreSQL 夹具校验旧 ON CONFLICT 写法仍可运行。
+- 当前验证是平台后端；产品真实库存、物理对象增删、产品 outbox 重启恢复由 M3 验证；Opera 页面由 M4 验证；完整真实资源与成本闭环由 M5 验证。未执行真实供应商调用。
+
+### 迁移、配置与回退交接
+
+新增迁移：`deploy/database/migrations/2027-01-03-operations-inventory.sql`。旧数据不搬账、不补零；默认不创建 profile/额度，不启用产品。先完整迁移并确认有效唯一索引，再发布应用。已有 active Runos 指标的消耗粒度保持原值，单位/类型冲突则中止；干净环境按通用 atomic counter 登记，不自动赋额。
+
+回退先禁止新增运营存储增长、停签库存票，确认产品旧版本不会继续绕过计量写入后再回退应用。保留库存、profile、审计和产品待报队列，不能把水位置零或删除新表。旧租户可以继续运行；同时间异值不得回到静默覆盖。并发索引残留无效时必须单列恢复操作审批，不能自动删除重建。
+
+规范原件：[架构](https://vxturestudio.feishu.cn/wiki/J5oWwxdovifcP1ka8QPcSZUanhh)、[独立 API](https://vxturestudio.feishu.cn/wiki/H1SswJnHyitBhgk6egVcV0Rxngc)、[通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)、[范本](https://vxturestudio.feishu.cn/wiki/VRi0wAooni0Kjnkj4PrcnHqNnlc)、[接口目录](https://vxturestudio.feishu.cn/wiki/BMqTwyzRbilVphkYuotc7RE0nwd)。
+
+新增公共入口示例（仅服务端）：`import { OperationsInventoryService } from "@vxture/service-subscription"`；库存维护配置使用 `import { InventoryProfileService } from "@vxture/service-iam"`。
+
+### M2 最终交付检查
+
+- 飞书五份原件已保存并回读确认：M2 已本地实现、待成果验收、未提交/未上线；独立 API 版本 `v0.7-M2-local`，通则/范本成对同步。新增 `subject_not_ready`、revision 字符串及实际错误码在 API 原件校订。
+- 五个目标包类型检查通过（subscription 新测试的 strict tuple 类型修正后复验通过）；platform-api/Opera BFF lint 通过；三 BFF 最终 bundle 与完整 DI 启动通过；Prettier、列锁、显式注入及 git diff --check 通过。
+- 新增文件：subscription 的 inventory.repository、operations-inventory.service、operations-inventory.itest.spec；IAM 的 inventory-profile.repository/service；platform-api 的 operations-inventory.router/http.spec；数据库 2027-01-03-operations-inventory.sql。
+- 修改文件：Auth product-operations.router/http.spec；Opera product-operations.router、product-operations-cost.router/http.spec；platform-api app.module、platform-usage.service；subscription index、operations-cost.repository/service/types；IAM index；数据库 81_product_operations、98_column_locks、seed-catalog；本进度文件。没有修改产品仓及门户。
+- 尚未执行 git commit/push/PR、远端工作流或部署。保持本地候选，后续可先验收M2，再规划M3产品适配；发布仍按统一审批节奏执行。
+
+## M3 平台侧联调准备（2026-11-30，Karda任务已转交）
+
+- Karda专项要求已交接至飞书原件 https://vxturestudio.feishu.cn/wiki/DQJ7wEy5WiZ6HSk1pmFcc9eKnQc ，本轮继续平台侧验证，不修改产品仓。
+- 现有 `scripts/tests/operations-protocol-acceptance.mjs` 支持 `OPERATIONS_INVENTORY_ONLY=true` 运行模式；显式设置隔离本地 `OPERATIONS_PROTOCOL_TEST_URL`，凭据仅经安全环境传入，不写文档。库存模式不需Atlas/Runos运行时或员工会话。
+- 使用真实保密型客户端验证、Auth签发、RS256/JWKS、platform-api HTTP及svc_auth_bff/svc_platform_api角色，完成独立L2/L3各stable/beta共4主体的库存握手。覆盖未启profile、首报未知、丢回执重放、旧快照、同时间冲突、body伪造scope、超额事实、停用执行后维护、撤销未过期票、恢复后旧票仍失效与原库存保留。
+- 串联验证发现M2分层测试漏检：`GET /usage/operations/gauges` 被既有 `/:id` receipt 动态路由遮蔽，返回OPS_POLICY_DENIED。已将AppModule及真实组合夹具的库存静态路由提前注册，修正后4主体串联通过。
+- 证据：`output/operations-acceptance/355c7f37-76a3-4049-bde6-5ca32bcab4ef/report.json`，2026-11-30 17:44:06（Asia/Shanghai），status=passed。初次失败产物保留；不将其记为成功。产物忽略、不含令牌和真实凭据。
+- 边界：这只是平台库存握手，不是Karda物理对象/outbox/并发准入验收。Karda接入返回实现SHA、环境、迁移与A01—A16证据后再做产品联调；平台M2仍未提交/上线，不提供虚构生产可用地址或新凭据。
+- 下一平台板块为M4 Opera页面：产品环境详情资源摘要、gauge容量抽屉、metering profile独立配置、陈旧/未知/超额状态和权限/移动端验证；实施需按新批次列明范围获批。不因Karda交接而自动上线或改配额。
+
+## M4 Opera 页面本地交付（2026-11-30；待成果验收，未提交、未上线）
+
+用户已批准 M4-01—M4-06 页面实施范围。本节更新上方“M4 待实施”的历史状态；未修改 Karda、Atlas、Runos 代码或任何生产配置。
+
+- M4-01：产品管理详情保留 stable/beta 隔离。Atlas/Runos counter 用量、额度与 Storage 当前绝对容量分别展示；成本责任账户和计费历史不搬迁。库存读取失败单独显示，不抹去调用额度与既有记录查询。
+- M4-02：容量额度仍复用现有配额命令，独立侧边抽屉固定 `period=none`，字节数以精确字符串提交；容量专用标题、单位和生效文案不再沿用调用周期描述，支持既有预约生效。
+- M4-03：新增独立计量维护授权抽屉，复用 M2 profile 接口、OperaManage、step-up、CAS 和幂等键；不与执行通道混合，不自动启用主体、执行或员工权限。版本冲突锁定保存，关闭并刷新后重新配置。
+- M4-04：显示首报未知、零值、过期、超额、未配置、观测/接收/查询时间；过期值明确仅是最近快照。不补零、不使用浮点换算，不伪造存储金额。前台每 60 秒刷新，后台停止，回前台补取；编辑期间暂停轮询。
+- M4-05：只读用户不显示写入口；环境切换卸载旧摘要与抽屉。113 项门户单测（含新增 8 项传输检查）、类型检查、相关 lint、Next 生产构建通过。构建保留两个既有警告：capability/registry 的 Hook 依赖、ProductDetailPage 的 img 建议，不在本批改动。隔离真实 React 组件浏览器矩阵 32 项断言通过，覆盖六种库存状态、320/390/1440 宽度、只读、环境切换、冲突锁定、网络重试及两个抽屉。额外交互核验：step-up 前后同一 body/revision/幂等键，容量 `9223372036854775807` 无精度丢失且 period=none。
+- M4-06：飞书架构、独立 API 与接口总目录原件已更新并确认云端保存，明确本地交付/未发布。接口形状未变，不另写标准，通则/范本本批无需新增义务。浏览器证据是模拟传输的界面验收，不等于产品真实库存、outbox 或提供方闭环。
+
+本批新增：`OperationsInventorySection.tsx`、`OperationsMeteringDrawer.tsx`、`operations-cost.api.test.ts`。修改：`OperationsCostSection.tsx`、`OperationsCostDrawer.tsx`、`operations-cost.api.ts`、Opera 中英文消息及本进度文件。无新增导航，产品接入页面不变，本批未新增 BFF 修改。
+
+证据：`output/playwright/m4/report.txt`（32 项隔离界面断言）、容量/维护抽屉截图；产物忽略、不含真实凭据。测试夹具使用 Opera 已分配的 3040 回环地址，所有 HTTP 均为模拟，不连接生产。
+
+下一步建议 M5：先取得 Karda 实现 SHA、迁移及 A01—A16 证据，再对齐平台候选版本执行真实 Atlas/Runos/Storage 和 Opera 记录核对，形成发布、迁移、回退清单。代码提交、迁移、部署与生产授权变更仍按各步骤单独审批。

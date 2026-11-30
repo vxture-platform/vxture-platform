@@ -3196,6 +3196,8 @@ export async function seedCatalog(client) {
     // [metric_key, kind, consume_mode, unit, reset_period, status]
     ["storage.bytes", "gauge", null, "bytes", "none", "active"],
     ["ai.credit", "counter", "atomic", "credits", "month", "active"],
+    ["runos.call", "counter", "atomic", "call", "month", "active"],
+    ["runos.sandbox_mb_ms", "counter", "atomic", "mb_ms", "month", "active"],
     ["compute.gpu", null, null, null, "none", "reserved"],
     ["compute.cpu", null, null, null, "none", "reserved"],
     ["egress.bytes", null, null, null, "none", "reserved"],
@@ -3210,12 +3212,14 @@ export async function seedCatalog(client) {
         kind = excluded.kind, consume_mode = excluded.consume_mode,
         metric_unit = excluded.metric_unit, reset_period = excluded.reset_period,
         status = excluded.status
+      where product.platform_metrics.status = 'reserved'
+         or excluded.metric_key not in ('runos.call','runos.sandbox_mb_ms')
     `,
       [key, kind, mode, unit, reset, status],
     );
   }
   console.log(
-    "✓  product — platform_metrics (L0 resource catalog: 2 active + 4 reserved)",
+    "✓  product — platform_metrics (L0 resource catalog: 4 active + 4 reserved)",
   );
 
   // ── token→credit 默认费率（#547 / ADR-013 D5）──────────────────────────

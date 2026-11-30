@@ -102,6 +102,65 @@ describe.skipIf(!url)("operations cost HTTP acceptance", () => {
     reason: "Acceptance",
   };
 
+  it("protects inventory profile mutations with governance, step-up and CAS", async () => {
+    const path = `${base}/api/products/${product}/operations/environments/stable/metering-profile`;
+    const body = { enabled: true, metrics: ["storage.bytes"] };
+    for (const [cap, proof] of [
+      ["integration:product.read", "valid"],
+      ["integration:product.manage", ""],
+      ["integration:product.manage", "expired"],
+      ["integration:product.manage", "other"],
+    ]) {
+      const result = await fetch(path, {
+        method: "PUT",
+        headers: headers(cap, proof),
+        body: JSON.stringify(body),
+      });
+      expect(result.status).toBe(403);
+    }
+    const h = headers("integration:product.manage", "valid");
+    let result = await fetch(path, {
+      method: "PUT",
+      headers: h,
+      body: JSON.stringify(body),
+    });
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ enabled: true, revision: "1" });
+    result = await fetch(path, {
+      method: "PUT",
+      headers: h,
+      body: JSON.stringify(body),
+    });
+    expect(result.status).toBe(200);
+    result = await fetch(path, {
+      method: "PUT",
+      headers: headers("integration:product.manage", "valid"),
+      body: JSON.stringify(body),
+    });
+    expect(result.status).toBe(409);
+    const read = await fetch(path, {
+      headers: headers("integration:product.read", ""),
+    });
+    expect(read.status).toBe(200);
+    const gauge = await fetch(
+      `${base}/api/products/${product}/operations/environments/stable/gauges`,
+      { headers: headers("integration:product.read", "") },
+    );
+    expect(gauge.status).toBe(200);
+    expect(
+      ((await gauge.json()) as { items: unknown[] }).items[0],
+    ).toMatchObject({
+      value: null,
+      freshness: "unreported",
+    });
+    expect(
+      (
+        await fetch(path + "?workspace_id=forged", {
+          headers: headers("integration:product.read", ""),
+        })
+      ).status,
+    ).toBe(400);
+  });
   it("requires a session and governance capabilities for reading", async () => {
     expect((await fetch(`${base}/api/operations/cost-accounts`)).status).toBe(
       401,

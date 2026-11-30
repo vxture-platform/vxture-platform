@@ -766,7 +766,7 @@
     "notReady": "尚未就绪",
     "account": "成本责任账户",
     "pendingAccount": "待生效责任账户",
-    "quotaHint": "额度需明确配置。0 表示禁止调用；不支持无限额度。已用与预留按当前 UTC 配额周期统计。",
+    "quotaHint": "调用额度需明确配置，0 表示禁止调用。已用与预留按各指标当前 UTC 配额周期统计；不重置的额度持续累计。",
     "pendingQuota": "待生效：{limit} · {period} · {at}",
     "configureQuota": "配置额度",
     "noMetrics": "暂无可配置的成本计量指标。请先检查产品的计量目录。",
@@ -903,6 +903,43 @@
       "pending": "金额待确认",
       "pendingCount": "待确认调用：{count}",
       "next": "下一页"
-    }
+    },
+    "counterTitle": "Atlas / Runos 调用用量与额度",
+    "storageTitle": "Storage 当前容量",
+    "reloadStorage": "刷新容量",
+    "configureMetering": "配置计量维护授权",
+    "configureCapacity": "配置容量上限",
+    "capacityPeriod": "当前容量（不重置）",
+    "capacityHint": "storage.bytes 记录当前绝对容量，单位为 bytes，不累计、不按月清零。容量不自动折算为金额或 GB-month；未上报不代表 0。",
+    "meteringHint": "仅授权本产品、本环境的运营客户端维护 storage.bytes。与员工角色、Atlas / Runos 执行通道分别配置；执行关闭后仍可上报删除和对账结果。启用后仍需完成客户端与成本主体等配置，不会自动授予业务调用权限。",
+    "meteringState": "计量维护授权",
+    "unknown": "未知",
+    "storageValue": "最近上报容量",
+    "freshnessLabel": "上报状态",
+    "capacityLimit": "当前容量上限",
+    "remainingCapacity": "最近快照剩余（bytes）",
+    "overageCapacity": "最近快照超额（bytes）",
+    "observedAt": "产品观测时间（UTC）",
+    "receivedAt": "平台接收时间（UTC）",
+    "snapshotAt": "查询时间：{at}",
+    "inventoryUnavailable": "当前容量数据不可用，请刷新重试。",
+    "staleCapacityHint": "上报已过期；容量及剩余、超额仅代表最近快照，不能作为当前可用容量。",
+    "freshness": {
+      "unreported": "尚未上报",
+      "stale": "上报已过期",
+      "current": "上报有效"
+    },
+    "admission": {
+      "subject_disabled": "成本主体尚未启用，暂不可新增占用。",
+      "quota_unconfigured": "容量上限尚未配置，暂不可新增占用。",
+      "baseline_required": "等待首次容量基线，暂不可新增占用。",
+      "inventory_stale": "容量数据已过期，需重新上报后判断新增占用。",
+      "quota_exceeded": "容量已超额，请清理存储或调整上限。",
+      "subject_not_ready": "客户端、owner 或责任账户等前置配置尚未就绪。",
+      "allowed": "快照容量检查通过；新增占用仍须实时核验维护授权与剩余容量。"
+    },
+    "capacityEffectiveHint": "容量上限可立即或按预约 UTC 时间生效，不重置已有容量。",
+    "capacityConfigurationHint": "配置 storage.bytes 的容量上限。计量维护授权与执行通道分别配置。",
+    "capacityInputLabel": "容量上限（bytes）"
   }
 }
