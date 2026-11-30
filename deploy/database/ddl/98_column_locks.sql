@@ -251,7 +251,7 @@ GRANT UPDATE (workspace_id, tenant_id, metric_key, product_id, created_by_type, 
 
 -- metering.usage_gauges  [anchor: id, created_at]  (水位表:LWW upsert 实写 value/observed_at/updated_at;身份列不变)
 REVOKE UPDATE ON metering.usage_gauges FROM platform_svc;
-GRANT UPDATE (workspace_id, product_id, metric_key, value, observed_at, updated_at) ON metering.usage_gauges TO platform_svc;
+GRANT UPDATE (value, observed_at, updated_at) ON metering.usage_gauges TO platform_svc;
 
 -- product.plans  [anchor: id, created_by, created_at]
 REVOKE UPDATE ON product.plans FROM platform_svc;
