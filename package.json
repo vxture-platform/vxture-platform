@@ -214,8 +214,10 @@
       "websocket-driver": "^0.7.5",
       "yaml@2": "^2.8.3",
       "nodemailer": "^10.1.4",
-      "glob@13": "^14.0.3",
-      "minimatch@10": "^11.0.4"
+      "glob@13": "^14.0.6",
+      "minimatch@10": "^11.0.4",
+      "glob@14": ">=14.0.6 <15",
+      "cross-spawn@>=7.0.0 <7.1.0": ">=7.1.0 <8"
     },
     "patchedDependencies": {
       "picomatch@2.3.2": "patches/picomatch@2.3.2.patch",

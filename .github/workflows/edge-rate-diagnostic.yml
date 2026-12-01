@@ -1,0 +1,63 @@
+name: edge-rate-diagnostic
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-11-30
+# Aggregate read-only diagnostics; never emit raw requests or query parameters.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-rate-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    name: Read-only edge limit counters
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Require a pinned host fingerprint
+        env:
+          HOST_FINGERPRINT: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: test -n "$HOST_FINGERPRINT"
+
+      - name: Join tailnet
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.TAILSCALE_OAUTH_CLIENT_TAG }}
+
+      - name: Aggregate configuration and recent rejection counters
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          command_timeout: 5m
+          script: |
+            bash -seuo pipefail <<'EDGE_READONLY'
+            test "$(hostname -s)" = vx-worker-01
+            sudo -n docker inspect vxture-nginx --format '{{.State.Status}} {{.State.StartedAt}}'
+            sudo -n docker exec vxture-nginx nginx -T 2>&1 | awk '
+              /^[[:space:]]*(limit_req_zone|limit_conn_zone|limit_req[[:space:]]|limit_conn[[:space:]]|limit_req_status|limit_conn_status)/ {print}
+            '
+            sudo -n tail -n 30000 /srv/vxture/data/nginx/logs/nginx/error.log | awk '
+              {stamp=$1 " " $2; if (stamp !~ /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) stamp=""}
+              /limiting requests/ {rate++; if ($0 ~ /host: "yucer[.]vxture[.]com"/) {product_rate++; if (stamp!="") last_rate=stamp}}
+              /limiting connections/ {concurrent++; if ($0 ~ /host: "yucer[.]vxture[.]com"/) {product_concurrent++; if (stamp!="") last_concurrent=stamp}}
+              END {
+                printf "sample_last_lines=30000 rate_limit=%d concurrent_limit=%d yucer_rate_limit=%d yucer_concurrent_limit=%d\n",rate,concurrent,product_rate,product_concurrent
+                printf "yucer_last_rate_time=%s yucer_last_concurrent_time=%s\n",last_rate,last_concurrent
+              }
+            '
+            EDGE_READONLY
