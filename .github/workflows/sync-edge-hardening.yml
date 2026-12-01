@@ -138,12 +138,14 @@ jobs:
               set +e
               if [ "$status" = 0 ]; then status=1; fi
               rollback_failed=0
+              live_restored=1
+              rollback_syntax=1
               sudo -n cp -a "$stage/previous-source.conf" "$src" || rollback_failed=1
-              sudo -n cp -a "$stage/previous-live.conf" "$live" || rollback_failed=1
+              sudo -n cp -a "$stage/previous-live.conf" "$live" || { rollback_failed=1; live_restored=0; }
               sudo -n cmp "$stage/previous-source.conf" "$src" || rollback_failed=1
-              sudo -n cmp "$stage/previous-live.conf" "$live" || rollback_failed=1
-              sudo -n docker exec vxture-nginx nginx -t || rollback_failed=1
-              if [ "$reload_attempted" = 1 ] && [ "$rollback_failed" = 0 ]; then
+              sudo -n cmp "$stage/previous-live.conf" "$live" || { rollback_failed=1; live_restored=0; }
+              sudo -n docker exec vxture-nginx nginx -t || { rollback_failed=1; rollback_syntax=0; }
+              if [ "$reload_attempted" = 1 ] && [ "$live_restored" = 1 ] && [ "$rollback_syntax" = 1 ]; then
                 rollback_workers="$(workers)"
                 sudo -n docker exec vxture-nginx nginx -s reload || rollback_failed=1
                 wait_generation "$rollback_workers" || rollback_failed=1
