@@ -89,6 +89,14 @@ export interface ProductEntitlementView extends SubscriptionFacts {
   bundled: boolean;
   limits: Record<string, number>;
   quota_pools: QuotaPoolView[];
+  /** Resource governance is independent of subscription and capability authorization. */
+  resource_policies?: {
+    metric: string;
+    kind: "counter" | "gauge";
+    unit: string | null;
+    quota_policy: "observe" | "hard";
+    provider_audience: string | null;
+  }[];
 }
 
 /** C2 single-product HTTP body: `GET /platform/entitlements?workspace_id&product`. */

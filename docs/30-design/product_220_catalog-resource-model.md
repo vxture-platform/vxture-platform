@@ -129,6 +129,8 @@ GET /platform/entitlements?workspace_id={W}&product={P}
 
 ### 4.1 目录清单(owner 2026-07-08 裁定)
 
+2026-12-01 R1—R6 实现补充（待发布）：平台目录归属与额度治理分开，`quota_policy=observe|hard` 声明是否需要硬额度，`provider_audience` 声明执行提供方。租户应用与产品运营采用同一目录，不因运营身份增加能力授权清单。`runos.call` 为 observe，真实计量但不要求次数池；`ai.credit`、`storage.bytes`、`runos.sandbox_mb_ms` 为 hard，仍由对应管理入口显式配置。`compute.cpu/gpu` 保持 reserved，可信计量与资源准入未就绪前拒绝事前申请。observe 的租户 reserve 只预检、不造用量事实，实际 report 幂等记账；运营保留既有派发与结算协议及产品×环境归属。准确接口与外部接入义务只维护在[飞书通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)及其独立 API 分册。
+
 | metric_key                       | kind    | consume_mode                  | 周期     | 状态                                                                                  |
 | -------------------------------- | ------- | ----------------------------- | -------- | ------------------------------------------------------------------------------------- |
 | `storage.bytes`                  | gauge   | —(准入制,产品侧 admission,D5) | 无(水位) | ✅ v1 生效(自 arda 目录升格;**归属=WS 级,§4.4**;limit 过渡态 Σ 产品贡献→目标态 ws 池) |

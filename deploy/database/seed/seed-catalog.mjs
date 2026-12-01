@@ -3193,29 +3193,65 @@ export async function seedCatalog(client) {
   // components only CONTRIBUTE amounts (quota jsonb keys). reserved rows are
   // key-name placeholders (no pools until a metering entrant exists).
   const PLATFORM_METRICS = [
-    // [metric_key, kind, consume_mode, unit, reset_period, status]
-    ["storage.bytes", "gauge", null, "bytes", "none", "active"],
-    ["ai.credit", "counter", "atomic", "credits", "month", "active"],
-    ["runos.call", "counter", "atomic", "call", "month", "active"],
-    ["runos.sandbox_mb_ms", "counter", "atomic", "mb_ms", "month", "active"],
-    ["compute.gpu", null, null, null, "none", "reserved"],
-    ["compute.cpu", null, null, null, "none", "reserved"],
-    ["egress.bytes", null, null, null, "none", "reserved"],
-    ["ingress.bytes", null, null, null, "none", "reserved"],
+    // Resource policy and provider routing belong to the shared catalog.
+    ["storage.bytes", "gauge", null, "bytes", "none", "active", "hard", null],
+    [
+      "ai.credit",
+      "counter",
+      "atomic",
+      "credits",
+      "month",
+      "active",
+      "hard",
+      "atlas",
+    ],
+    [
+      "runos.call",
+      "counter",
+      "atomic",
+      "call",
+      "month",
+      "active",
+      "observe",
+      "runos",
+    ],
+    [
+      "runos.sandbox_mb_ms",
+      "counter",
+      "atomic",
+      "mb_ms",
+      "month",
+      "active",
+      "hard",
+      "runos",
+    ],
+    ["compute.gpu", null, null, null, "none", "reserved", "hard", null],
+    ["compute.cpu", null, null, null, "none", "reserved", "hard", null],
+    ["egress.bytes", null, null, null, "none", "reserved", "hard", null],
+    ["ingress.bytes", null, null, null, "none", "reserved", "hard", null],
   ];
-  for (const [key, kind, mode, unit, reset, status] of PLATFORM_METRICS) {
+  for (const [
+    key,
+    kind,
+    mode,
+    unit,
+    reset,
+    status,
+    quotaPolicy,
+    provider,
+  ] of PLATFORM_METRICS) {
     await client.query(
       `
-      insert into product.platform_metrics (metric_key, kind, consume_mode, metric_unit, reset_period, status, created_at)
-      values ($1, $2, $3, $4, $5, $6, now())
+      insert into product.platform_metrics (metric_key, kind, consume_mode, metric_unit, reset_period, status, quota_policy, provider_audience, created_at)
+      values ($1, $2, $3, $4, $5, $6, $7, $8, now())
       on conflict (metric_key) do update set
         kind = excluded.kind, consume_mode = excluded.consume_mode,
         metric_unit = excluded.metric_unit, reset_period = excluded.reset_period,
-        status = excluded.status
+        status = excluded.status, quota_policy=excluded.quota_policy, provider_audience=excluded.provider_audience
       where product.platform_metrics.status = 'reserved'
          or excluded.metric_key not in ('runos.call','runos.sandbox_mb_ms')
     `,
-      [key, kind, mode, unit, reset, status],
+      [key, kind, mode, unit, reset, status, quotaPolicy, provider],
     );
   }
   console.log(

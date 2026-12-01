@@ -182,6 +182,8 @@ CREATE TABLE product.platform_metrics (
     reset_period  varchar(16)  NOT NULL DEFAULT 'none',
     status        varchar(16)  NOT NULL DEFAULT 'active',             -- active | reserved
     created_at    timestamptz  NOT NULL DEFAULT now(),
+    quota_policy varchar(16) NOT NULL DEFAULT 'hard' CHECK (quota_policy IN ('observe','hard')),
+    provider_audience varchar(64),
     CONSTRAINT chk_platform_metrics_kind    CHECK (kind IS NULL OR kind IN ('counter','gauge')),
     CONSTRAINT chk_platform_metrics_status  CHECK (status IN ('active','reserved')),
     CONSTRAINT chk_platform_metrics_reset   CHECK (reset_period IN ('none','day','month')),

@@ -56,7 +56,7 @@ export interface OperationsAttemptReceipt {
 export interface OperationsReservation {
   reservation_id: string;
   state: "held";
-  period_id: string;
+  period_id: string | null;
   revision: string;
   expires_at: string;
   account_binding_id: string;

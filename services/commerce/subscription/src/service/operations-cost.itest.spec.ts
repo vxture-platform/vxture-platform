@@ -38,6 +38,9 @@ describe.skipIf(!url)("operations cost real PostgreSQL", () => {
     await pool.query(
       "INSERT INTO product.platform_metrics(metric_key,kind,consume_mode,metric_unit) VALUES('ai.credit','counter','divisible','credit') ON CONFLICT DO NOTHING",
     );
+    await pool.query(
+      "INSERT INTO product.platform_metrics(metric_key,kind,metric_unit) VALUES('storage.bytes','gauge','bytes') ON CONFLICT(metric_key) DO UPDATE SET kind='gauge',metric_unit='bytes',status='active',consume_mode=NULL",
+    );
   });
   beforeEach(async () => {
     actor = randomUUID();
@@ -122,17 +125,8 @@ describe.skipIf(!url)("operations cost real PostgreSQL", () => {
     ).rejects.toMatchObject({ code: "OPS_SUBJECT_NOT_READY" });
     expect((await service.getSubject(product, "stable")).id).toBeNull();
   });
-  it("enables only with an effective employee owner and explicitly configured quota", async () => {
+  it("keeps configured hard-resource quotas when enabling a subject with an owner", async () => {
     await owner();
-    await expect(
-      service.putSubject(
-        actor,
-        product,
-        "stable",
-        subjectBody(true),
-        condition(),
-      ),
-    ).rejects.toMatchObject({ code: "OPS_SUBJECT_NOT_READY" });
     const subject = await service.putSubject(
       actor,
       product,
@@ -175,6 +169,95 @@ describe.skipIf(!url)("operations cost real PostgreSQL", () => {
       [actor],
     );
     expect((await service.getSubject(product, "stable")).ready).toBe(false);
+  });
+  it("enables an owned attributed subject without inventing any resource quota", async () => {
+    await owner();
+    const value = await service.putSubject(
+      actor,
+      product,
+      "stable",
+      subjectBody(true),
+      condition(),
+    );
+    expect(value.value).toMatchObject({ enabled: true, ready: true });
+    expect(
+      (await service.listQuotas(actor, product, "stable", {})).items.every(
+        (q) => !q.configured,
+      ),
+    ).toBe(true);
+  });
+  it("previews without writes and saves an explicit resource template atomically with CAS", async () => {
+    await owner();
+    const subject = await service.putSubject(
+      actor,
+      product,
+      "stable",
+      subjectBody(false),
+      condition(),
+    );
+    const body = {
+      reason: "Reviewed resource template",
+      entries: [
+        {
+          metric: "ai.credit",
+          revision: "0",
+          limit: "100",
+          period: "month",
+          effective_from: "immediate",
+        },
+        {
+          metric: "storage.bytes",
+          revision: "0",
+          limit: "10737418240",
+          period: "none",
+          effective_from: "immediate",
+        },
+      ],
+    };
+    const preview = await service.previewQuotaBatch(product, "stable", body);
+    expect(preview.subject_revision).toBe(subject.value.revision);
+    expect(
+      (await service.listQuotas(actor, product, "stable", {})).items.every(
+        (q) => !q.configured,
+      ),
+    ).toBe(true);
+    const key = condition(subject.value.revision);
+    const saved = await service.putQuotaBatch(
+      actor,
+      product,
+      "stable",
+      body,
+      key,
+    );
+    expect(saved.value.items).toHaveLength(2);
+    expect(
+      await service.putQuotaBatch(actor, product, "stable", body, key),
+    ).toEqual(saved);
+    await expect(
+      service.putQuotaBatch(
+        actor,
+        product,
+        "stable",
+        {
+          ...body,
+          entries: [
+            { ...body.entries[0]!, revision: "1", limit: "200" },
+            body.entries[1]!,
+          ],
+        },
+        condition(subject.value.revision),
+      ),
+    ).rejects.toMatchObject({ code: "OPS_REVISION_MISMATCH" });
+    expect(
+      (await service.listQuotas(actor, product, "stable", {})).items.find(
+        (q) => q.metric === "ai.credit",
+      )?.current?.limit,
+    ).toBe("100");
+    expect(
+      (await service.listQuotas(actor, product, "beta", {})).items.every(
+        (q) => !q.configured,
+      ),
+    ).toBe(true);
   });
   it("serializes concurrent first creation and replays the original result", async () => {
     const key = randomUUID(),

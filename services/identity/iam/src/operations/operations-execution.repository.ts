@@ -77,7 +77,10 @@ export class OperationsExecutionRepository {
       revision: string;
       audiences: string[];
     }>(
-      `SELECT p.id product_id,p.product_code,c.release_channel,o.revision::text,x.audiences
+      `SELECT p.id product_id,p.product_code,c.release_channel,o.revision::text,
+      ARRAY(SELECT y.audience FROM admin.operations_provider_profiles y JOIN appoidc.oidc_clients provider
+        ON provider.client_id=y.audience AND provider.status='active' AND provider.client_kind='platform'
+        WHERE y.enabled AND y.profile='cost-subject-v1' ORDER BY y.audience) audiences
       FROM appoidc.oidc_clients c JOIN product.products p ON p.id=c.product_id
       JOIN admin.product_operations o ON o.product_id=p.id
       JOIN admin.operations_execution_profiles x ON x.client_id=c.client_id
@@ -133,8 +136,6 @@ export class OperationsExecutionRepository {
       WHERE c.product_id=$1 AND c.environment=$2 AND c.kind='product_operations' AND c.enabled
       AND EXISTS(SELECT 1 FROM metering.cost_subject_account_bindings b JOIN metering.cost_accounts a ON a.id=b.account_id
         WHERE b.subject_id=c.id AND a.enabled AND b.effective_from<=now() AND (b.effective_to IS NULL OR b.effective_to>now()))
-      AND EXISTS(SELECT 1 FROM metering.operations_quota_settings s JOIN metering.operations_quota_versions v ON v.setting_id=s.id
-        WHERE s.subject_id=c.id AND v.effective_from<=now() AND v.superseded_at IS NULL)
       `,
       [context.productId, context.environment],
     );

@@ -141,6 +141,51 @@ describe.skipIf(!RUN)("consume · intent=reserve（真库）", () => {
     await pool.end();
   });
 
+  it("admits observation preflight without a pool or fake fact and deduplicates the actual report", async () => {
+    const repo = new PgConsumeRepository(pool);
+    const input = {
+      workspaceId: WORKSPACE,
+      productId: PROD_HARD,
+      metricKey: "runos.call",
+      amount: "1",
+      idempotencyKey: `resource-observe-${RUN_ID}`,
+      intent: "reserve" as const,
+    };
+    const before = await eventCount();
+    const result = await repo.consume(input);
+    expect(result).toMatchObject({ status: "ok", consumed: "0", perPool: [] });
+    expect(await eventCount()).toBe(before);
+    expect(await repo.consume({ ...input, intent: "report" })).toMatchObject({
+      status: "ok",
+      consumed: "1",
+    });
+    expect(await repo.consume({ ...input, intent: "report" })).toMatchObject({
+      status: "ok",
+      replayed: true,
+    });
+    expect(await eventCount()).toBe(before + 1);
+  });
+  it.each(["compute.cpu", "compute.gpu"])(
+    "does not authorize the reserved %s resource as an unknown soft metric",
+    async (metric) => {
+      await pool.query(
+        "INSERT INTO product.platform_metrics(metric_key,status) VALUES($1,'reserved') ON CONFLICT DO NOTHING",
+        [metric],
+      );
+      const before = await eventCount();
+      const result = await new PgConsumeRepository(pool).consume({
+        workspaceId: WORKSPACE,
+        productId: PROD_HARD,
+        metricKey: metric,
+        amount: "1",
+        idempotencyKey: `resource-reserved-${metric}-${RUN_ID}`,
+        intent: "reserve",
+      });
+      expect(result.status).toBe("denied");
+      expect(await eventCount()).toBe(before);
+    },
+  );
+
   it("reserve + 硬限 + 额度不足 → denied，且一行用量事件都没写", async () => {
     await setPool(PROD_HARD, METRIC_HARD, 10, 10); // 余 0
     const before = await eventCount();

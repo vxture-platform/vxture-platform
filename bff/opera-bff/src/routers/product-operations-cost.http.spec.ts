@@ -178,6 +178,98 @@ describe.skipIf(!url)("operations cost HTTP acceptance", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
+  it("keeps batch preview read-only and requires governance plus step-up for atomic saves", async () => {
+    const batchProduct = randomUUID();
+    await pool.query(
+      "INSERT INTO product.products(id,product_code,product_type,product_name,layer) VALUES($1,$2,'undefined','Batch HTTP acceptance','L3')",
+      [batchProduct, batchProduct.slice(0, 20)],
+    );
+    await pool.query(
+      "INSERT INTO product.platform_metrics(metric_key,kind,consume_mode,metric_unit,provider_audience) VALUES('ai.credit','counter','atomic','credits','atlas') ON CONFLICT DO NOTHING",
+    );
+    const root = `${base}/api/products/${batchProduct}/operations/environments/stable`;
+    const account = await fetch(`${base}/api/operations/cost-accounts`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify(accountBody),
+    });
+    const accountId = ((await account.json()) as { id: string }).id;
+    const subject = await fetch(`${root}/cost-subject`, {
+      method: "PUT",
+      headers: headers(),
+      body: JSON.stringify({
+        enabled: false,
+        account_id: accountId,
+        account_effective_from: "immediate",
+        reason: "Batch acceptance",
+      }),
+    });
+    expect(subject.status).toBe(201);
+    const revision = ((await subject.json()) as { revision: string }).revision;
+    const body = {
+      reason: "Explicit reviewed batch",
+      entries: [
+        {
+          metric: "ai.credit",
+          revision: "0",
+          limit: "100",
+          period: "month",
+          effective_from: "immediate",
+        },
+      ],
+    };
+    const preview = await fetch(`${root}/quota-batch/preview`, {
+      method: "POST",
+      headers: headers("integration:product.manage", ""),
+      body: JSON.stringify(body),
+    });
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({
+      subject_revision: revision,
+      entries: [{ metric: "ai.credit", limit: "100" }],
+    });
+    expect(
+      (
+        await pool.query(
+          "SELECT id FROM metering.operations_quota_settings WHERE subject_id IN (SELECT id FROM metering.cost_subjects WHERE product_id=$1)",
+          [batchProduct],
+        )
+      ).rowCount,
+    ).toBe(0);
+    for (const [cap, proof] of [
+      ["integration:product.read", "valid"],
+      ["integration:product.manage", ""],
+      ["integration:product.manage", "expired"],
+    ]) {
+      expect(
+        (
+          await fetch(`${root}/quota-batch`, {
+            method: "PUT",
+            headers: { ...headers(cap, proof), "if-match": `"${revision}"` },
+            body: JSON.stringify(body),
+          })
+        ).status,
+      ).toBe(403);
+    }
+    const saveHeaders = { ...headers(), "if-match": `"${revision}"` };
+    const save = () =>
+      fetch(`${root}/quota-batch`, {
+        method: "PUT",
+        headers: saveHeaders,
+        body: JSON.stringify(body),
+      });
+    const first = await save(),
+      second = await save();
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual(await second.json());
+    expect(
+      (
+        await fetch(`${root}/resources`, {
+          headers: headers("integration:product.read", ""),
+        })
+      ).status,
+    ).toBe(200);
+  });
   it("rejects read-only, absent, expired and other-employee step-up writes", async () => {
     for (const [capability, proof] of [
       ["integration:product.read", "valid"],

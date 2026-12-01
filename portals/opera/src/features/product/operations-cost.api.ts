@@ -92,6 +92,8 @@ export interface CostQuotaConfig {
   revision: string;
 }
 export interface CostQuotaView {
+  quota_policy: "observe" | "hard";
+  provider_audience: string | null;
   metric: string;
   kind: "counter" | "gauge";
   value?: string | null;
@@ -110,6 +112,35 @@ export interface CostQuotaView {
 interface Page<T> {
   items: T[];
   nextCursor: string | null;
+}
+export interface QuotaBatchEntry {
+  metric: string;
+  revision: string;
+  limit: string;
+  period: CostQuotaConfig["period"];
+  effective_from: string;
+}
+export interface QuotaBatchInput {
+  entries: QuotaBatchEntry[];
+  reason: string;
+}
+export interface QuotaBatchPreview extends QuotaBatchInput {
+  entries: (QuotaBatchEntry & {
+    unit: string | null;
+    previous: CostQuotaConfig | null;
+    effective_at: string;
+  })[];
+  product_id: string;
+  environment: CostEnvironment;
+  subject_revision: string;
+}
+export interface ResourceAvailabilityView {
+  metric: string;
+  quota_policy: "observe" | "hard";
+  provider_audience: string | null;
+  ready: boolean;
+  reason: string | null;
+  reasons: string[];
 }
 export interface OperationsReportRow {
   bucket: string;
@@ -174,6 +205,30 @@ async function allPages<T>(path: string): Promise<T[]> {
   return items;
 }
 export const operationsCostApi = {
+  resources: (productId: string, environment: CostEnvironment) =>
+    api.get<ResourceAvailabilityView[]>(
+      `${costResource(productId, environment)}/resources`,
+    ),
+  previewQuotaBatch: (
+    productId: string,
+    environment: CostEnvironment,
+    body: QuotaBatchInput,
+  ) =>
+    api.post<QuotaBatchPreview>(
+      `${costResource(productId, environment)}/quota-batch/preview`,
+      body,
+    ),
+  putQuotaBatch: (
+    productId: string,
+    environment: CostEnvironment,
+    body: QuotaBatchInput,
+    headers: Record<string, string>,
+  ) =>
+    api.putWithHeaders<{ items: CostQuotaView[] }>(
+      `${costResource(productId, environment)}/quota-batch`,
+      body,
+      headers,
+    ),
   gauges: (productId: string, environment: CostEnvironment) =>
     api.get<InventoryView>(`${costResource(productId, environment)}/gauges`),
   meteringProfile: (productId: string, environment: CostEnvironment) =>

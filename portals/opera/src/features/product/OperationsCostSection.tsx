@@ -17,12 +17,14 @@ import {
   type CostQuotaView,
   type CostSubjectView,
   type ExecutionProfileView,
+  type ResourceAvailabilityView,
 } from "./operations-cost.api";
 import { OperationsCostDrawer } from "./OperationsCostDrawer";
 import { OperationsRecords } from "./OperationsRecords";
 import { OperationsExecutionDrawer } from "./OperationsExecutionDrawer";
 import { OperationsTaskGrants } from "./OperationsTaskGrants";
 import { OperationsInventorySection } from "./OperationsInventorySection";
+import { OperationsQuotaBatchDrawer } from "./OperationsQuotaBatchDrawer";
 import { SectionBody } from "./DetailForm";
 
 // ============================================================================
@@ -84,23 +86,27 @@ function CostEnvironmentSummary({
     quotas: CostQuotaView[];
     accounts: CostAccountView[];
     profile: ExecutionProfileView;
+    resources: ResourceAvailabilityView[];
   } | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [drawer, setDrawer] = useState<
-    "subject" | "account" | "execution" | CostQuotaView | null
+    "subject" | "account" | "execution" | "batch" | CostQuotaView | null
   >(null);
   const reload = useCallback(async () => {
     setLoading(true);
     setError(false);
     try {
-      const [subject, quotas, accounts, profile] = await Promise.all([
-        operationsCostApi.subject(productId, environment),
-        operationsCostApi.quotas(productId, environment),
-        operationsCostApi.accounts(),
-        operationsCostApi.profile(productId, environment),
-      ]);
-      setData({ subject, quotas, accounts, profile });
+      const [subject, quotas, accounts, profile, resources] = await Promise.all(
+        [
+          operationsCostApi.subject(productId, environment),
+          operationsCostApi.quotas(productId, environment),
+          operationsCostApi.accounts(),
+          operationsCostApi.profile(productId, environment),
+          operationsCostApi.resources(productId, environment),
+        ],
+      );
+      setData({ subject, quotas, accounts, profile, resources });
     } catch {
       setError(true);
       setData(null);
@@ -130,6 +136,16 @@ function CostEnvironmentSummary({
       ) : null}
       {error ? <p role="alert">{t("readFailed")}</p> : null}
       <div className="flex flex-wrap gap-sm">
+        {canManage && data ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!data.subject.configured}
+            onClick={() => setDrawer("batch")}
+          >
+            {t("batchTitle")}
+          </Button>
+        ) : null}
         {canManage && data ? (
           <Button
             type="button"
@@ -208,6 +224,9 @@ function CostEnvironmentSummary({
           ) : null}
           <h3>{t("counterTitle")}</h3>
           <p className="text-body-small text-muted-foreground">
+            {t("computeReserved")}
+          </p>
+          <p className="text-body-small text-muted-foreground">
             {t("quotaHint")}
           </p>
           <ul className="flex min-w-0 flex-col gap-md">
@@ -223,10 +242,24 @@ function CostEnvironmentSummary({
                       {quota.metric} {quota.unit ? `(${quota.unit})` : ""}
                     </p>
                     <p>
-                      {quota.current
-                        ? `${quota.current.limit} · ${t(`periods.${quota.current.period}`)}`
-                        : t("notConfigured")}
+                      {quota.quota_policy === "observe"
+                        ? t("observeOnly")
+                        : quota.current
+                          ? `${quota.current.limit} · ${t(`periods.${quota.current.period}`)}`
+                          : t("notConfigured")}
                     </p>
+                    {data.resources
+                      .find((r) => r.metric === quota.metric)
+                      ?.reasons.map((code) => (
+                        <p
+                          key={code}
+                          className="text-body-small text-muted-foreground"
+                        >
+                          {t.has(`resourceReasons.${code}`)
+                            ? t(`resourceReasons.${code}`)
+                            : t("resourceUnknown")}
+                        </p>
+                      ))}
                     {quota.pending ? (
                       <p className="break-words text-body-small">
                         {t("pendingQuota", {
@@ -236,7 +269,9 @@ function CostEnvironmentSummary({
                         })}
                       </p>
                     ) : null}
-                    {quota.metering_available && quota.used !== undefined ? (
+                    {quota.quota_policy === "observe" ? (
+                      <p>{t("observedUsage", { used: quota.used ?? "0" })}</p>
+                    ) : quota.metering_available && quota.used !== undefined ? (
                       <p className="break-words text-body-small">
                         {t("measuredQuota", {
                           used: quota.used,
@@ -247,7 +282,7 @@ function CostEnvironmentSummary({
                       </p>
                     ) : null}
                   </div>
-                  {canManage ? (
+                  {canManage && quota.quota_policy !== "observe" ? (
                     <Button
                       type="button"
                       variant="outline"
@@ -279,7 +314,18 @@ function CostEnvironmentSummary({
           <OperationsTaskGrants {...{ productId, environment, canManage }} />
         </>
       ) : null}
-      {canManage && drawer === "execution" && data ? (
+      {canManage && drawer === "batch" && data ? (
+        <OperationsQuotaBatchDrawer
+          productId={productId}
+          environment={environment}
+          quotas={data.quotas}
+          onClose={() => setDrawer(null)}
+          onSaved={() => {
+            setDrawer(null);
+            void reload();
+          }}
+        />
+      ) : canManage && drawer === "execution" && data ? (
         <OperationsExecutionDrawer
           productId={productId}
           environment={environment}
@@ -290,7 +336,11 @@ function CostEnvironmentSummary({
             void reload();
           }}
         />
-      ) : canManage && drawer && drawer !== "execution" && data ? (
+      ) : canManage &&
+        drawer &&
+        drawer !== "execution" &&
+        drawer !== "batch" &&
+        data ? (
         <OperationsCostDrawer
           productId={productId}
           productName={productName}

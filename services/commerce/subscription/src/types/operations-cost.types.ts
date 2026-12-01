@@ -43,6 +43,8 @@ export interface QuotaConfiguration {
   effective_from: string;
 }
 export interface OperationsQuota {
+  quota_policy: "observe" | "hard";
+  provider_audience: string | null;
   kind: "counter" | "gauge";
   value?: string | null;
   metric: string;

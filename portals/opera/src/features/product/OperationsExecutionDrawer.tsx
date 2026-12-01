@@ -9,13 +9,7 @@
  */
 import { useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
-import {
-  Button,
-  Checkbox,
-  Drawer,
-  NativeSelect,
-  Textarea,
-} from "@vxture/design-system";
+import { Button, Drawer, NativeSelect, Textarea } from "@vxture/design-system";
 import { useStepUp, isStepUpCancelled } from "@/features/stepup/StepUpProvider";
 import { OperaApiError } from "@/lib/api";
 import { FormField } from "./DetailForm";
@@ -44,7 +38,9 @@ export function OperationsExecutionDrawer({
 }) {
   const t = useTranslations("operationsCost");
   const [enabled, setEnabled] = useState(profile.enabled);
-  const [audiences, setAudiences] = useState(profile.audiences);
+  const audiences = profile.providers
+    .filter((p) => p.enabled)
+    .map((p) => p.audience);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -142,26 +138,13 @@ export function OperationsExecutionDrawer({
             <option value="on">{t("enabled")}</option>
           </NativeSelect>
         </FormField>
-        <fieldset disabled={busy} className="flex flex-col gap-sm">
+        <fieldset className="flex flex-col gap-sm">
           <legend>{t("executionProviders")}</legend>
           {profile.providers.map((provider) => (
-            <label key={provider.audience} className="flex items-center gap-sm">
-              <Checkbox
-                checked={audiences.includes(provider.audience)}
-                disabled={
-                  !provider.enabled && !audiences.includes(provider.audience)
-                }
-                onCheckedChange={(checked) =>
-                  setAudiences((current) =>
-                    checked === true
-                      ? [...current, provider.audience]
-                      : current.filter((a) => a !== provider.audience),
-                  )
-                }
-              />
+            <p key={provider.audience} className="flex items-center gap-sm">
               {provider.audience} ·{" "}
               {t(provider.enabled ? "enabled" : "disabled")}
-            </label>
+            </p>
           ))}
         </fieldset>
         <FormField id="operations-execution-reason" label={t("reason")}>

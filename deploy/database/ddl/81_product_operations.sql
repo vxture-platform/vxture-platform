@@ -231,10 +231,12 @@ CREATE TABLE IF NOT EXISTS metering.operations_attempts (
 );
 CREATE TABLE IF NOT EXISTS metering.operations_attempt_items (
  attempt_id uuid NOT NULL REFERENCES metering.operations_attempts(id),
- period_id uuid NOT NULL REFERENCES metering.operations_quota_periods(id),
+ period_id uuid REFERENCES metering.operations_quota_periods(id),
  metric_key varchar(64) NOT NULL,
  authorized_max bigint NOT NULL CHECK(authorized_max>0),
  metric_unit varchar(32),
+ quota_policy varchar(16) NOT NULL DEFAULT 'hard' CHECK (quota_policy IN ('observe','hard')),
+ CHECK(period_id IS NOT NULL OR quota_policy='observe'),
  PRIMARY KEY(attempt_id,metric_key)
 );
 CREATE TABLE IF NOT EXISTS metering.operations_attempt_facts (
@@ -334,7 +336,7 @@ BEGIN
  AND c.realm='workforce' AND c.token_endpoint_auth_method='client_secret_basic'
  AND c.product_id=v_product AND c.release_channel=v_environment
  AND p.layer IN ('L2','L3') AND p.status='active' AND p.deleted_at IS NULL
- AND o.enabled AND x.enabled AND e.audience=ANY(x.audiences)
+ AND o.enabled AND x.enabled
  FOR SHARE OF c,p,o,x;
  IF NOT FOUND THEN RETURN false; END IF;
  PERFORM p.audience FROM admin.operations_provider_profiles p
@@ -477,3 +479,9 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog 
  AND c.client_kind='product' AND c.token_endpoint_auth_method='client_secret_basic');
 $$;
 REVOKE ALL ON FUNCTION admin.inventory_admission(uuid,text) FROM PUBLIC;
+
+-- Registry policy applies equally to tenant and operations callers.
+UPDATE product.platform_metrics SET quota_policy='observe',provider_audience='runos' WHERE metric_key='runos.call';
+UPDATE product.platform_metrics SET provider_audience='runos' WHERE metric_key='runos.sandbox_mb_ms';
+UPDATE product.platform_metrics SET provider_audience='atlas' WHERE metric_key='ai.credit';
+CREATE INDEX IF NOT EXISTS idx_usage_operations_subject_metric ON metering.usage_events(cost_subject_id,metric_key) INCLUDE(total_amount) WHERE cost_subject_id IS NOT NULL;
