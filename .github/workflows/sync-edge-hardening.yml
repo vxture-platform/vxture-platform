@@ -1,0 +1,181 @@
+name: sync-edge-hardening
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-01
+# Install one reviewed hardening file with syntax validation and rollback.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact checked main commit whose hardening file will be installed
+        required: true
+        type: string
+permissions:
+  contents: read
+  checks: read
+concurrency:
+  group: shared-product-edge
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Require checked main revision and pinned host
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GH_TOKEN: ${{ github.token }}
+          HOST_FINGERPRINT: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -n "$HOST_FINGERPRINT"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$EXPECTED_SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | [.name,.conclusion] | @tsv' > /tmp/edge-checks.tsv
+          for check in quality-gate build test-coverage audit gitleaks; do
+            grep -Fxq "$(printf '%s\tsuccess' "$check")" /tmp/edge-checks.tsv
+          done
+      - name: Join tailnet
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.TAILSCALE_OAUTH_CLIENT_TAG }}
+      - name: Upload reviewed hardening configuration
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          source: deploy/nginx/conf.d/00-hardening.conf
+          target: /tmp/vxture-hardening-${{ github.run_id }}
+      - name: Install with syntax validation and rollback
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          EDGE_RUN_ID: ${{ github.run_id }}
+          EDGE_SHA: ${{ inputs.expected_sha }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          envs: EDGE_RUN_ID,EDGE_SHA
+          script: |
+            bash -seuo pipefail <<'EDGE_APPLY'
+            test "$(hostname -s)" = vx-worker-01
+            [[ "$EDGE_RUN_ID" =~ ^[0-9]+$ ]]
+            [[ "$EDGE_SHA" =~ ^[a-f0-9]{40}$ ]]
+            stage="/tmp/vxture-hardening-$EDGE_RUN_ID"
+            incoming="$stage/deploy/nginx/conf.d/00-hardening.conf"
+            src=/srv/vxture/deploy/nginx/conf.d/00-hardening.conf
+            live=/srv/vxture/data/nginx/conf/conf.d/00-hardening.conf
+            sudo -n test -s "$incoming"
+            sudo -n test -f "$src"
+            sudo -n test -f "$live"
+            workers() {
+              sudo -n docker top vxture-nginx -eo pid,ppid,args | awk '
+                /nginx: worker process/ && !/shutting down/ {print $1}
+              ' | sort
+            }
+            master() {
+              sudo -n docker top vxture-nginx -eo pid,ppid,args | awk '/nginx: master process/ {print $1}'
+            }
+            started="$(sudo -n docker inspect vxture-nginx --format '{{.State.StartedAt}}')"
+            master_before="$(master)"
+            workers_before="$(workers)"
+            test -n "$started"
+            test -n "$master_before"
+            test -n "$workers_before"
+            container_unchanged() {
+              test "$(sudo -n docker inspect vxture-nginx --format '{{.State.StartedAt}}')" = "$started" &&
+                test "$(sudo -n docker inspect vxture-nginx --format '{{.State.Running}} {{.State.OOMKilled}}')" = 'true false' &&
+                test "$(master)" = "$master_before"
+            }
+            wait_generation() {
+              local previous="$1" current fresh stable=""
+              for attempt in $(seq 1 15); do
+                current="$(workers)"
+                fresh="$(comm -13 <(printf '%s\n' "$previous" | sort) <(printf '%s\n' "$current" | sort))"
+                if [ -n "$fresh" ]; then
+                  if [ "$current" = "$stable" ]; then container_unchanged; return; fi
+                  stable="$current"
+                else
+                  stable=""
+                fi
+                sleep 1
+              done
+              return 1
+            }
+            health() {
+              local response
+              response="$(curl --fail --silent --show-error --max-time 20 \
+                --resolve yucer.vxture.com:443:127.0.0.1 \
+                https://yucer.vxture.com/api/health)"
+              printf '%s' "$response" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' &&
+                printf '%s' "$response" | grep -Eq '"product"[[:space:]]*:[[:space:]]*"yucer"'
+            }
+            container_unchanged
+            sudo -n cp -a "$src" "$stage/previous-source.conf"
+            sudo -n cp -a "$live" "$stage/previous-live.conf"
+            committed=0
+            reload_attempted=0
+            rollback_on_failure() {
+              status=$?
+              trap - EXIT INT TERM HUP
+              if [ "$committed" = 1 ]; then return; fi
+              set +e
+              if [ "$status" = 0 ]; then status=1; fi
+              rollback_failed=0
+              live_restored=1
+              rollback_syntax=1
+              sudo -n cp -a "$stage/previous-source.conf" "$src" || rollback_failed=1
+              sudo -n cp -a "$stage/previous-live.conf" "$live" || { rollback_failed=1; live_restored=0; }
+              sudo -n cmp "$stage/previous-source.conf" "$src" || rollback_failed=1
+              sudo -n cmp "$stage/previous-live.conf" "$live" || { rollback_failed=1; live_restored=0; }
+              sudo -n docker exec vxture-nginx nginx -t || { rollback_failed=1; rollback_syntax=0; }
+              if [ "$reload_attempted" = 1 ] && [ "$live_restored" = 1 ] && [ "$rollback_syntax" = 1 ]; then
+                rollback_workers="$(workers)"
+                sudo -n docker exec vxture-nginx nginx -s reload || rollback_failed=1
+                wait_generation "$rollback_workers" || rollback_failed=1
+              fi
+              container_unchanged || rollback_failed=1
+              health || rollback_failed=1
+              if [ "$rollback_failed" = 0 ]; then
+                printf 'Previous hardening restored and verified; backup retained at %s\n' "$stage" >&2
+              else
+                printf 'Rollback verification FAILED; inspect retained backup at %s\n' "$stage" >&2
+              fi
+              exit "$status"
+            }
+            trap rollback_on_failure EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            trap 'exit 129' HUP
+            sudo -n install -m 0644 "$incoming" "$src"
+            sudo -n install -m 0644 "$incoming" "$live"
+            sudo -n cmp "$incoming" "$src"
+            sudo -n cmp "$incoming" "$live"
+            sudo -n docker exec vxture-nginx nginx -t
+            reload_attempted=1
+            sudo -n docker exec vxture-nginx nginx -s reload
+            wait_generation "$workers_before"
+            container_unchanged
+            for round in 1 2 3; do health; done
+            sudo -n cmp "$incoming" "$src"
+            sudo -n cmp "$incoming" "$live"
+            sudo -n sha256sum "$incoming" "$src" "$live"
+            printf 'Applied commit %s; master=%s; new workers=%s; container start unchanged. Backup retained at %s\n' "$EDGE_SHA" "$master_before" "$(workers | tr '\n' ',')" "$stage"
+            committed=1
+            EDGE_APPLY
