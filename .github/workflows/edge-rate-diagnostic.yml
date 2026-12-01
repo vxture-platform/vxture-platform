@@ -52,8 +52,12 @@ jobs:
               /^[[:space:]]*(limit_req_zone|limit_conn_zone|limit_req[[:space:]]|limit_conn[[:space:]]|limit_req_status|limit_conn_status)/ {print}
             '
             sudo -n tail -n 30000 /srv/vxture/data/nginx/logs/nginx/error.log | awk '
-              /limiting requests/ {rate++; if ($0 ~ /host: "yucer[.]vxture[.]com"/) product_rate++}
-              /limiting connections/ {concurrent++; if ($0 ~ /host: "yucer[.]vxture[.]com"/) product_concurrent++}
-              END {printf "sample_last_lines=30000 rate_limit=%d concurrent_limit=%d yucer_rate_limit=%d yucer_concurrent_limit=%d\n",rate,concurrent,product_rate,product_concurrent}
+              {stamp=$1 " " $2; if (stamp !~ /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) stamp=""}
+              /limiting requests/ {rate++; if ($0 ~ /host: "yucer[.]vxture[.]com"/) {product_rate++; if (stamp!="") last_rate=stamp}}
+              /limiting connections/ {concurrent++; if ($0 ~ /host: "yucer[.]vxture[.]com"/) {product_concurrent++; if (stamp!="") last_concurrent=stamp}}
+              END {
+                printf "sample_last_lines=30000 rate_limit=%d concurrent_limit=%d yucer_rate_limit=%d yucer_concurrent_limit=%d\n",rate,concurrent,product_rate,product_concurrent
+                printf "yucer_last_rate_time=%s yucer_last_concurrent_time=%s\n",last_rate,last_concurrent
+              }
             '
             EDGE_READONLY
