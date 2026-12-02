@@ -107,4 +107,20 @@ describe("read-only edge router", () => {
   ])("maps %s without leaking target details", (message) => {
     expect(() => edgeRegistrationError(new Error(message))).toThrow();
   });
+  it("projects target rejection through the shared policy vocabulary", () => {
+    try {
+      edgeRegistrationError(new Error("EDGE_UPSTREAM_POLICY_DENIED"));
+    } catch (error) {
+      expect(error).toMatchObject({
+        response: {
+          code: "POLICY_DENIED",
+          statusCode: 403,
+          field: "edgeUpstream",
+          retryable: false,
+        },
+      });
+      return;
+    }
+    throw new Error("Expected a policy rejection");
+  });
 });

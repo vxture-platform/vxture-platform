@@ -46,10 +46,11 @@ export function edgeRegistrationError(error: unknown): never {
       "edgeDomain",
     );
   if (message.includes("EDGE_UPSTREAM_POLICY_DENIED"))
-    throw invalidRequest(
-      "EDGE_UPSTREAM_POLICY_DENIED",
+    throw new ApiError(
+      403,
+      "POLICY_DENIED",
       "Target is outside the provisioned edge policy",
-      "edgeUpstream",
+      { field: "edgeUpstream" },
     );
   throw error;
 }
