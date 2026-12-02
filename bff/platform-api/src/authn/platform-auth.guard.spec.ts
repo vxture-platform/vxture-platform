@@ -383,3 +383,56 @@ describe("PlatformAuthGuard — S2S Bearer path (T2, JWKS-verified)", () => {
     await expect(guard.canActivate(ctx(req))).resolves.toBe(true);
   });
 });
+// ============================================================================
+// Signed lifecycle bindings cannot be declared by request data.
+// ============================================================================
+describe("PlatformAuthGuard lifecycle channel binding", () => {
+  it.each(["stable", "beta", "canary"])(
+    "keeps verified %s and OBO subject",
+    async (channel) => {
+      const signer = makeSigner();
+      stubJwks(signer);
+      const token = signer.sign(
+        {
+          act: { sub: "arda" },
+          mode: "obo",
+          scope: "tool:vxture",
+          client_id: "arda-client",
+          release_channel: channel,
+        },
+        { audience: "vxture", expiresInSec: 300, subject: "usr_fixture" },
+      );
+      const req = fakeRequest({ authorization: "Bearer " + token });
+      await expect(makeGuard({}).canActivate(ctx(req))).resolves.toBe(true);
+      expect(req.s2sCaller).toMatchObject({
+        productCode: "arda",
+        clientId: "arda-client",
+        releaseChannel: channel,
+        subject: "usr_fixture",
+      });
+    },
+  );
+  it.each([
+    { client_id: "arda" },
+    { release_channel: "stable" },
+    { client_id: "", release_channel: "stable" },
+    { client_id: "arda", release_channel: "other" },
+  ])("rejects malformed or partial binding %j", async (binding) => {
+    const signer = makeSigner();
+    stubJwks(signer);
+    const token = signer.sign(
+      {
+        act: { sub: "arda" },
+        mode: "service",
+        scope: "tool:vxture",
+        ...binding,
+      },
+      { audience: "vxture", expiresInSec: 300 },
+    );
+    const req = fakeRequest({ authorization: "Bearer " + token });
+    await expect(makeGuard({}).canActivate(ctx(req))).rejects.toThrow(
+      "invalid_token",
+    );
+    expect(req.s2sCaller).toBeUndefined();
+  });
+});

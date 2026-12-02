@@ -2064,7 +2064,10 @@
       "title": "{plan} · v{n}",
       "trial": "试用（天）",
       "unit": "单位",
-      "unitScale": "换算单位"
+      "unitScale": "换算单位",
+      "featuresHeading": "主产品功能键",
+      "featuresHint": "每行一个已交付功能键。只修改当前未发布草稿；留空表示不列功能。保存并核对后，另行发布新版本，已有订阅保留原版本。",
+      "featuresInvalid": "功能键最多 64 项，每项最多 128 字符，以小写字母开头，仅可含小写字母、数字、点、下划线和连字符。"
     },
     "readonly": {
       "back": "返回 {name}",

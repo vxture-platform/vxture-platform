@@ -32,11 +32,14 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ConflictException,
+  ForbiddenException,
   Inject,
   NotFoundException,
   Post,
   UseGuards,
 } from "@nestjs/common";
+import { ProvisioningAckConflict } from "@vxture/service-provisioning"; // ⚠️ 跨层引用: domain ACK conflict contract.
 import { PlatformAuthGuard } from "../authn/platform-auth.guard";
 import { S2sCaller, type S2sCallerCtx } from "../authn/s2s-caller";
 import { scopeToS2sCaller } from "../authn/s2s-scope";
@@ -51,12 +54,17 @@ export interface AckResponseBody {
   /** 首次回执的时间;重放时是**原来那一次**的时间，正是它对账有用的原因。 */
   acked_at: string;
   replayed: boolean;
+  seq: number | null;
+  current_seq: number;
+  binding: "bound" | "legacy";
+  release_channel: "stable";
 }
 
 interface ParsedAckBody {
   workspaceId: string;
   productCode: string;
   deliveryId: string | null;
+  seq?: number;
   status: "ready" | "failed";
   detail?: Record<string, unknown>;
 }
@@ -85,9 +93,27 @@ export function parseAckBody(body: unknown): ParsedAckBody {
     throw new Error("status_must_be_ready_or_failed");
   }
 
-  /* 投递 id 可缺省:产品按通则做定期对账补发的回执没有对应投递。缺省 = 不做幂等。 */
+  // Reconciliation has no delivery ID; explicit seq provides generation-bound replay.
   const deliveryId = str(b["delivery_id"]);
 
+  if (
+    b["seq"] !== undefined &&
+    (!Number.isSafeInteger(b["seq"]) || Number(b["seq"]) < 1)
+  ) {
+    throw new Error("seq_must_be_positive_safe_integer");
+  }
+  if (
+    b["delivery_id"] !== undefined &&
+    b["delivery_id"] !== null &&
+    (typeof b["delivery_id"] !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        b["delivery_id"],
+      ))
+  ) {
+    throw new Error("invalid_delivery_id");
+  }
+  if (b["release_channel"] !== undefined && b["release_channel"] !== "stable")
+    throw new Error("invalid_release_channel");
   const rawDetail = b["detail"];
   const detail =
     typeof rawDetail === "object" &&
@@ -100,6 +126,7 @@ export function parseAckBody(body: unknown): ParsedAckBody {
     workspaceId,
     productCode,
     deliveryId,
+    ...(b["seq"] !== undefined ? { seq: b["seq"] as number } : {}),
     status: rawStatus,
     ...(detail ? { detail } : {}),
   };
@@ -116,7 +143,7 @@ export class PlatformProvisioningRouter {
     private readonly legacyAuth: LegacyAuthUsageService,
   ) {}
 
-  /** POST /provisioning/ack { workspace_id, product, status, delivery_id?, detail? } */
+  /** POST /provisioning/ack; explicit seq requires a channel-bound stable ticket. */
   @Post("provisioning/ack")
   async ack(
     @Body()
@@ -126,6 +153,8 @@ export class PlatformProvisioningRouter {
       status?: unknown;
       delivery_id?: unknown;
       detail?: unknown;
+      seq?: unknown;
+      release_channel?: unknown;
     },
     @S2sCaller() s2sCaller?: S2sCallerCtx,
   ): Promise<AckResponseBody> {
@@ -157,6 +186,23 @@ export class PlatformProvisioningRouter {
       });
     }
 
+    if (s2sCaller?.releaseChannel && s2sCaller.releaseChannel !== "stable") {
+      throw new ForbiddenException({
+        code: "PROVISIONING_ACK_CHANNEL_FORBIDDEN",
+        message:
+          "Commercial lifecycle ACK requires the stable registered client.",
+      });
+    }
+    if (
+      parsed.seq !== undefined &&
+      (s2sCaller?.releaseChannel !== "stable" || !s2sCaller.clientId)
+    ) {
+      throw new ForbiddenException({
+        code: "PROVISIONING_ACK_CLIENT_BINDING_REQUIRED",
+        message:
+          "Re-exchange a channel-bound stable client ticket before sending seq.",
+      });
+    }
     const productId = await this.provisioning.resolveProductId(
       parsed.productCode,
     );
@@ -168,13 +214,27 @@ export class PlatformProvisioningRouter {
       });
     }
 
-    const result = await this.provisioning.recordAck({
-      workspaceId,
-      applicationId: productId,
-      deliveryId: parsed.deliveryId,
-      status: parsed.status,
-      ...(parsed.detail ? { detail: parsed.detail } : {}),
-    });
+    const result = await this.provisioning
+      .recordAck({
+        ...(parsed.seq !== undefined
+          ? { seq: parsed.seq, releaseChannel: "stable" as const }
+          : {}),
+        workspaceId,
+        applicationId: productId,
+        deliveryId: parsed.deliveryId,
+        status: parsed.status,
+        ...(parsed.detail ? { detail: parsed.detail } : {}),
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ProvisioningAckConflict)
+          throw new ConflictException({
+            code: error.code,
+            message: error.message,
+            current_seq: error.currentSeq,
+            retryable: false,
+          });
+        throw error;
+      });
 
     /* 没有开通行 = 平台从没对这个 (workspace, product) 下过开通令。这是 404 而不是
        400:请求本身没毛病，是被回执的那件事不存在。产品这边通常意味着它收到的投递
@@ -187,6 +247,10 @@ export class PlatformProvisioningRouter {
       product: parsed.productCode,
       acked_at: result.ackedAt,
       replayed: result.replayed,
+      seq: result.seq,
+      current_seq: result.currentSeq,
+      binding: result.binding,
+      release_channel: "stable",
     };
   }
 }

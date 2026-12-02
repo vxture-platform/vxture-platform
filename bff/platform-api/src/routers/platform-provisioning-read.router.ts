@@ -35,6 +35,10 @@ export class PlatformProvisioningReadRouter {
     @Query() query: Record<string, unknown>,
     @S2sCaller() caller: S2sCallerCtx,
   ): Promise<ProvisioningReadPage> {
-    return this.provisioning.list(caller.productCode, query);
+    return this.provisioning.list(
+      caller.productCode,
+      query,
+      caller.releaseChannel,
+    );
   }
 }

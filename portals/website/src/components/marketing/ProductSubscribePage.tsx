@@ -152,6 +152,13 @@ export default function ProductSubscribePage() {
   const user = useAuthStore((state) => state.user);
   const hasSession = isAuthenticated && Boolean(user);
   const [currentTier, setCurrentTier] = useState<string | null>(null);
+  const [subscriptionReadState, setSubscriptionReadState] = useState<{
+    product: string;
+    phase: "loading" | "ready" | "error";
+  }>({ product: productCode, phase: "loading" });
+  const [subscriptionStatus, setSubscriptionStatus] = useState<string | null>(
+    null,
+  );
   /* 冻结中的展示态（maintenance / review / restricted / paused）；未冻结为 null。
      HELD_STATUSES 含 suspended，所以 currentTier 照常有值（当前档仍要标出来），
      但换档的 CTA 要靠这一项收掉。 */
@@ -164,16 +171,31 @@ export default function ProductSubscribePage() {
   useEffect(() => {
     if (!hasSession) {
       setCurrentTier(null);
+      setSubscriptionStatus(null);
       setSuspensionState(null);
       setPendingOrder(null);
       return;
     }
     let cancelled = false;
+    setCurrentTier(null);
+    setSubscriptionStatus(null);
+    setSuspensionState(null);
+    setPendingOrder(null);
+    setSubscriptionReadState({ product: productCode, phase: "loading" });
     void fetchProductSubscriptions()
       .then((list) => {
         if (cancelled) return;
+        setSubscriptionReadState({ product: productCode, phase: "ready" });
         const mine = list.find((s) => s.productCode === productCode);
-        setCurrentTier(mine?.subscribed ? mine.tier : null);
+        setSubscriptionStatus(mine?.status ?? null);
+        setCurrentTier(
+          mine &&
+            (mine.subscribed ||
+              mine.status === "expiring" ||
+              mine.status === "expired")
+            ? mine.tier
+            : null,
+        );
         setSuspensionState(
           mine?.subscribed ? (mine.suspensionState ?? null) : null,
         );
@@ -188,14 +210,16 @@ export default function ProductSubscribePage() {
       })
       .catch(() => {
         if (cancelled) return;
+        setSubscriptionReadState({ product: productCode, phase: "error" });
         setCurrentTier(null);
+        setSubscriptionStatus(null);
         setSuspensionState(null);
         setPendingOrder(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [hasSession, productCode]);
+  }, [hasSession, productCode, reloadKey]);
 
   const [cycle, setCycle] = useState<BillingCycle>("yearly");
   const [audience, setAudience] = useState<AudienceView>("person");
@@ -297,6 +321,22 @@ export default function ProductSubscribePage() {
                   variant="outline"
                   size="sm"
                   onClick={() => setReloadKey((k) => k + 1)}
+                >
+                  {t("retry")}
+                </Button>
+              }
+            />
+          ) : hasSession &&
+            subscriptionReadState.product === productCode &&
+            subscriptionReadState.phase === "error" ? (
+            <Banner
+              tone="danger"
+              title={t("subscriptionReadError")}
+              action={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setReloadKey((key) => key + 1)}
                 >
                   {t("retry")}
                 </Button>
@@ -447,6 +487,12 @@ export default function ProductSubscribePage() {
                       selected={plan.tier === activeTier}
                       onSelect={() => setSelectedTier(plan.tier)}
                       currentTier={currentTier}
+                      subscriptionStatus={subscriptionStatus}
+                      subscriptionPending={
+                        hasSession &&
+                        (subscriptionReadState.product !== productCode ||
+                          subscriptionReadState.phase !== "ready")
+                      }
                       suspensionState={suspensionState}
                       pendingOrder={pendingOrder}
                       sunset={model.sunset}

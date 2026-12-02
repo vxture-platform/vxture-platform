@@ -129,6 +129,8 @@ function ticket(
     iat: now,
     exp: now + 300,
     act: { sub: "arda" },
+    client_id: "arda",
+    release_channel: "stable",
     mode: "service",
     scope: "provisioning:read",
     ...overrides,
@@ -142,6 +144,14 @@ function ticket(
   sign.end();
   return `${input}.${sign.sign(foreignKey ? generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey : privateKey).toString("base64url")}`;
 }
+
+const recordAck = vi.fn(async (input: { seq?: number }) => ({
+  ackedAt: "2026-10-12T01:00:00.000Z",
+  replayed: false,
+  seq: input.seq ?? null,
+  currentSeq: 3,
+  binding: input.seq === undefined ? "legacy" : "bound",
+}));
 
 // ── Real Nest routing and JWKS verification ────────────────────────────
 
@@ -158,10 +168,7 @@ function ticket(
       provide: PlatformProvisioningService,
       useValue: {
         resolveProductId: async () => id(301),
-        recordAck: async () => ({
-          ackedAt: "2026-10-12T01:00:00.000Z",
-          replayed: false,
-        }),
+        recordAck,
       },
     },
     { provide: LegacyAuthUsageService, useValue: { record: vi.fn() } },
@@ -205,6 +212,7 @@ describe("provisioning reconciliation HTTP", () => {
   beforeEach(() => {
     facts = seed();
     pool.query.mockClear();
+    recordAck.mockClear();
   });
   const read = (token = ticket(), query = "") =>
     fetch(`${base}/platform/provisioning${query}`, {
@@ -373,5 +381,131 @@ describe("provisioning reconciliation HTTP", () => {
         )
       ).status,
     ).toBe(201);
+  });
+  it.each(["beta", "canary"])(
+    "%s discovery returns diagnostics without production rows or cursor",
+    async (channel) => {
+      const res = await read(
+        ticket({ client_id: "arda-" + channel, release_channel: channel }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        release_channel: channel,
+        applicable: false,
+        reason: "commercial_lifecycle_stable_only",
+        items: [],
+        nextCursor: null,
+      });
+      expect(pool.query).not.toHaveBeenCalled();
+    },
+  );
+  it("beta cannot reuse a stable cursor", async () => {
+    const first = (await (
+      await read(ticket(), "?limit=1")
+    ).json()) as ProvisioningReadPage;
+    pool.query.mockClear();
+    const res = await read(
+      ticket({ client_id: "arda-beta", release_channel: "beta" }),
+      "?cursor=" + first.nextCursor,
+    );
+    expect(res.status).toBe(400);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+  it.each(["beta", "canary"])(
+    "%s cannot ACK even with production seq and delivery",
+    async (channel) => {
+      const res = await fetch(`${base}/provisioning/ack`, {
+        method: "POST",
+        headers: {
+          authorization:
+            "Bearer " +
+            ticket({
+              scope: "tool:vxture",
+              workspace_id: id(102),
+              client_id: "arda-" + channel,
+              release_channel: channel,
+            }),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          workspace_id: id(102),
+          product: "arda",
+          status: "ready",
+          seq: 3,
+          release_channel: "stable",
+          delivery_id: id(8),
+        }),
+      });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({
+        code: "PROVISIONING_ACK_CHANNEL_FORBIDDEN",
+      });
+      expect(recordAck).not.toHaveBeenCalled();
+    },
+  );
+  it("requires re-exchange of old discovery credentials rather than assuming their environment", async () => {
+    const res = await read(ticket({}, ["client_id", "release_channel"]));
+    expect(res.status).toBe(401);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it("stable uses its explicit generation over signed HTTP", async () => {
+    const res = await fetch(`${base}/provisioning/ack`, {
+      method: "POST",
+      headers: {
+        authorization:
+          "Bearer " + ticket({ scope: "tool:vxture", workspace_id: id(102) }),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        workspace_id: id(102),
+        product: "arda",
+        status: "ready",
+        seq: 3,
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({
+      seq: 3,
+      current_seq: 3,
+      binding: "bound",
+      release_channel: "stable",
+    });
+    expect(recordAck).toHaveBeenCalledWith(
+      expect.objectContaining({ seq: 3, releaseChannel: "stable" }),
+    );
+  });
+  it.each([null, [], ["stable"], {}, "unknown"])(
+    "rejects malformed signed channel %j",
+    async (channel) => {
+      const res = await read(ticket({ release_channel: channel }));
+      expect(res.status).toBe(401);
+      expect(pool.query).not.toHaveBeenCalled();
+    },
+  );
+  it("old workspace tokens cannot promote caller-supplied seq into bound evidence", async () => {
+    const res = await fetch(`${base}/provisioning/ack`, {
+      method: "POST",
+      headers: {
+        authorization:
+          "Bearer " +
+          ticket({ scope: "tool:vxture", workspace_id: id(102) }, [
+            "client_id",
+            "release_channel",
+          ]),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        workspace_id: id(102),
+        product: "arda",
+        status: "ready",
+        seq: 3,
+      }),
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: "PROVISIONING_ACK_CLIENT_BINDING_REQUIRED",
+    });
+    expect(recordAck).not.toHaveBeenCalled();
   });
 });

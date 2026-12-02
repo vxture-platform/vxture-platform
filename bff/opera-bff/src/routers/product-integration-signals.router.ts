@@ -85,6 +85,7 @@ import { requireUuid, toIso } from "./router.shared";
 
 /** C2：对方最近一次拉权益。`via` 是它用的凭据（`s2s` / `internal-auth`）。 */
 export interface EntitlementSignal {
+  requestId?: string;
   lastSeenAt: string;
   via: string;
   /** 拉的是哪个工作区。共享内部令牌路径上取请求声明的那个；只给机器看，门户不上屏。 */
@@ -119,6 +120,10 @@ export interface ConsumeSignal {
  * `null` = 没回执过。**这不算失败**:回执是本期新加的次要约定，在产产品都还没实现。
  */
 export interface ProvisionAckSignal {
+  version: string | null;
+  currentVersion: string;
+  binding: string | null;
+  releaseChannel: string | null;
   ackedAt: string;
   /** `ready` = 空间就绪;`failed` = 产品侧建不起来（回执也能说坏消息）。 */
   status: string;
@@ -253,6 +258,10 @@ interface ProvisionRow {
   /* 回执:同一行 metadata 里取，不另开一条查询。两列都可能为 NULL（没回执过）。 */
   ack_at: string | null;
   ack_status: string | null;
+  ack_version: string | null;
+  current_version: string;
+  ack_binding: string | null;
+  ack_channel: string | null;
 }
 
 interface DeliveryRow {
@@ -349,6 +358,7 @@ export function parseEntitlementSignal(
     );
   }
   const value = parsed as {
+    requestId?: unknown;
     lastSeenAt: string;
     via: string;
     workspaceId?: unknown;
@@ -356,6 +366,10 @@ export function parseEntitlementSignal(
   };
   return {
     lastSeenAt: value.lastSeenAt,
+    ...(typeof value.requestId === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(value.requestId)
+      ? { requestId: value.requestId }
+      : {}),
     via: value.via,
     workspaceId:
       typeof value.workspaceId === "string" ? value.workspaceId : null,
@@ -527,8 +541,12 @@ export async function readIntegrationSignals(
      */
     deps.pool.query<ProvisionRow>(
       `SELECT workspace_id, provisioned_at,
-                metadata->'ack'->>'at'     AS ack_at,
-                metadata->'ack'->>'status' AS ack_status
+                coalesce(metadata->'ack', metadata->'ackLegacy')->>'at' AS ack_at,
+                coalesce(metadata->'ack', metadata->'ackLegacy')->>'status' AS ack_status,
+                metadata->'ack'->>'seq' AS ack_version,
+                version::text AS current_version,
+                metadata->'ack'->>'binding' AS ack_binding,
+                metadata->'ack'->>'releaseChannel' AS ack_channel
            FROM provisioning.provisionings
           WHERE product_id = $1
             AND status = 'provisioned'
@@ -632,6 +650,10 @@ export async function readIntegrationSignals(
     provisionAck:
       provisioned && provisioned.ack_at
         ? {
+            version: provisioned.ack_version ?? null,
+            currentVersion: provisioned.current_version,
+            binding: provisioned.ack_binding ?? null,
+            releaseChannel: provisioned.ack_channel ?? null,
             ackedAt: provisioned.ack_at,
             status: provisioned.ack_status ?? "（未记录）",
             workspaceId: provisioned.workspace_id,

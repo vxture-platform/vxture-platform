@@ -18,7 +18,7 @@
  */
 
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import {
   Badge,
   Banner,
@@ -27,6 +27,7 @@ import {
   Drawer,
   Icon,
   Input,
+  NativeSelect,
   SectionHeader,
   Separator,
   StatusBadge,
@@ -36,7 +37,7 @@ import {
 import { useTranslations } from "next-intl";
 import { api, OperaApiError } from "@/lib/api";
 import { isStepUpCancelled, useStepUp } from "@/features/stepup/StepUpProvider";
-import { FormField } from "./DetailForm";
+import { FormField, ToggleRow } from "./DetailForm";
 import { buildOperationsConfig } from "./operations-config";
 import {
   CHANNEL_LABEL,
@@ -87,6 +88,68 @@ export function SecretsDrawer({
   const [secretRef, setSecretRef] = useState("");
   const [secret, setSecret] = useState("");
 
+  const [identityClient, setIdentityClient] = useState("");
+  const [identityUri, setIdentityUri] = useState("");
+  const [identityEnabled, setIdentityEnabled] = useState(false);
+  const [identityLoading, setIdentityLoading] = useState(false);
+  const [loadedIdentityClient, setLoadedIdentityClient] = useState("");
+  const [identityError, setIdentityError] = useState("");
+  useEffect(() => {
+    if (!open || !identityClient) return;
+    let active = true;
+    setIdentityLoading(true);
+    setLoadedIdentityClient("");
+    setIdentityError("");
+    setIdentityUri("");
+    setIdentityEnabled(false);
+    api
+      .get<{ receiver_uri: string | null; enabled: boolean }>(
+        `/api/oidc-clients/${encodeURIComponent(identityClient)}/identity-sync`,
+      )
+      .then((value) => {
+        if (active) {
+          setIdentityUri(value.receiver_uri ?? "");
+          setIdentityEnabled(value.enabled);
+          setLoadedIdentityClient(identityClient);
+        }
+      })
+      .catch((error) => {
+        if (active) setIdentityError(reason(error, "无法读取身份事件登记"));
+      })
+      .finally(() => {
+        if (active) setIdentityLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, identityClient]);
+  async function saveIdentity(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (
+      !canManage ||
+      !identityClient ||
+      loadedIdentityClient !== identityClient ||
+      identityLoading ||
+      identityError
+    )
+      return;
+    setBusy(true);
+    try {
+      await runWithStepUp(() =>
+        api.post(
+          `/api/oidc-clients/${encodeURIComponent(identityClient)}/identity-sync`,
+          { receiverUri: identityUri.trim(), enabled: identityEnabled },
+        ),
+      );
+      toast({ tone: "success", title: "身份事件登记已保存" });
+    } catch (error) {
+      if (!isStepUpCancelled(error))
+        toast({ tone: "danger", title: reason(error, "身份事件登记失败") });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /* 每次打开都按库里的现状重置：上一次没保存的输入不该带进下一次。 */
   useEffect(() => {
     if (open) {
@@ -94,6 +157,10 @@ export function SecretsDrawer({
       setSecret("");
     } else {
       setReveal(null);
+      setIdentityClient("");
+      setLoadedIdentityClient("");
+      setIdentityUri("");
+      setIdentityEnabled(false);
     }
   }, [open, webhook?.webhookSecretRef]);
 
@@ -280,6 +347,81 @@ export function SecretsDrawer({
             )}
           </div>
 
+          <Separator />
+
+          <form onSubmit={saveIdentity} className="flex flex-col gap-md">
+            <SectionHeader level={3} title="身份变更通知与恢复" />
+            <p className="text-body-small text-muted-foreground">
+              身份事件与商业 Webhook 分开登记。customer / workforce、stable /
+              beta / canary
+              使用各自客户端。接收地址不可改，必须是后通道登出同源的独立 HTTPS
+              端点。通知只使缓存失效，不授予产品权限；实际启用状态由产品调用身份
+              capabilities 接口确认。
+            </p>
+            <FormField id="identity-client" label="接收客户端">
+              <NativeSelect
+                id="identity-client"
+                value={identityClient}
+                disabled={!canManage || busy}
+                onChange={(event: ChangeEvent<HTMLSelectElement>) =>
+                  setIdentityClient(event.target.value)
+                }
+              >
+                <option value="">选择已保存的机密客户端</option>
+                {clients
+                  .filter((client) => client.tokenEndpointAuthMethod !== "none")
+                  .map((client) => (
+                    <option key={client.clientId} value={client.clientId}>
+                      {client.clientId} · {client.realm ?? "customer"} ·{" "}
+                      {client.releaseChannel}
+                    </option>
+                  ))}
+              </NativeSelect>
+            </FormField>
+            <FormField id="identity-uri" label="身份事件接收地址">
+              <Input
+                id="identity-uri"
+                value={identityUri}
+                disabled={
+                  !canManage ||
+                  !identityClient ||
+                  busy ||
+                  identityLoading ||
+                  !!identityError
+                }
+                onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                  setIdentityUri(event.target.value)
+                }
+              />
+            </FormField>
+            <ToggleRow
+              id="identity-enabled"
+              label="启用本客户端登记（需二次验证）"
+              checked={identityEnabled}
+              disabled={
+                !canManage ||
+                !identityClient ||
+                busy ||
+                identityLoading ||
+                !!identityError
+              }
+              onChange={setIdentityEnabled}
+            />
+            {identityError ? <p role="alert">{identityError}</p> : null}
+            <Button
+              type="submit"
+              disabled={
+                !canManage ||
+                !identityClient ||
+                !identityUri.trim() ||
+                busy ||
+                identityLoading ||
+                !!identityError
+              }
+            >
+              保存身份事件登记
+            </Button>
+          </form>
           <Separator />
 
           <form onSubmit={saveWebhookSecret} className="flex flex-col gap-md">

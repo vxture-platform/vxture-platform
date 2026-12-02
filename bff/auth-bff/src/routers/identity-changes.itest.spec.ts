@@ -7,6 +7,7 @@
  * @date 2026-11-24
  */
 import "reflect-metadata";
+import { ProductIdentityReadService } from "../oidc/product-identity-read.service";
 import { Module, type INestApplication } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { randomUUID } from "node:crypto";
@@ -146,6 +147,7 @@ describe.skipIf(!pgUrl)("customer change facts and recovery", () => {
     for (const file of [
       "00_schemas.sql",
       "10_account.sql",
+      "16_kyc.sql",
       "18_access.sql",
       "20_tenancy.sql",
       "22_appoidc.sql",
@@ -166,6 +168,10 @@ describe.skipIf(!pgUrl)("customer change facts and recovery", () => {
     for (let pass = 0; pass < 2; pass += 1)
       await pool.query(
         await sqlFile("migrations/2026-12-21-identity-presentation.sql"),
+      );
+    for (let pass = 0; pass < 2; pass++)
+      await pool.query(
+        await sqlFile("migrations/2027-01-06-product-identity-events.sql"),
       );
     await admin.query(`create role ${writerRole}`);
     await pool.query(
@@ -283,11 +289,11 @@ describe.skipIf(!pgUrl)("customer change facts and recovery", () => {
     await app?.close();
     await pool?.end();
     if (admin) {
-      await admin.query(`drop database if exists "${database}"`);
+      await admin.query(`drop database if exists "${database}" with (force)`);
       await admin.query(`drop role if exists ${writerRole}`);
       await admin.end();
     }
-  }, 30000);
+  }, 60000);
 
   // ========================================================================
   // Every fact writer shares the same transaction boundary, including raw SQL.
@@ -884,9 +890,20 @@ describe.skipIf(!pgUrl)("customer change facts and recovery", () => {
     expect((await post("changes/snapshot", { sids: [sid] })).status).toBe(403);
     await pool.query("update session.identity_change_streams set enabled=true");
     expect((await events(before.watermark)).events).toHaveLength(1);
-    // A valid non-platform registration is deliberately outside this pilot.
+    // Products require explicit enabled registration and an active catalog binding.
     await pool.query(
       "update appoidc.oidc_clients set client_kind='product',product_id=$1 where client_id='external'",
+      [product],
+    );
+    await pool.query(
+      "insert into product.products(id,product_code,product_type,product_name,status) values($1,'external-test','app','External','active') on conflict(id) do update set status='active'",
+      [product],
+    );
+    expect(
+      (await post("changes/snapshot", { sids: [] }, "external")).status,
+    ).toBe(200);
+    await pool.query(
+      "update product.products set status='inactive' where id=$1",
       [product],
     );
     expect(
@@ -993,5 +1010,159 @@ describe.skipIf(!pgUrl)("customer change facts and recovery", () => {
         )
       ).status,
     ).toBe(401);
+  });
+  it("routes seat changes only to the same product and bound workspace, with rollback safety", async () => {
+    const otherProduct = randomUUID();
+    await pool.query(
+      "insert into product.products(id,product_code,product_type,product_name,status) values($1,'bound-product','app','Bound','active'),($2,'other-product','app','Other','active') on conflict(id) do update set status='active'",
+      [product, otherProduct],
+    );
+    await pool.query(
+      "update appoidc.oidc_clients set client_kind='product',product_id=$1 where client_id='console'",
+      [product],
+    );
+    await pool.query(
+      "update appoidc.oidc_clients set client_kind='product',product_id=$1 where client_id='other'",
+      [otherProduct],
+    );
+    await sessions.bindClient(sid, user, "other");
+    await pool.query(
+      "update session.auth_sessions set active_org_id=$2,active_workspace_id=$3 where sid=$1",
+      [sid, org, workspace],
+    );
+    const first = await snapshot(),
+      foreign = await snapshot("other");
+    const tx = await pool.connect();
+    try {
+      await tx.query("begin");
+      await tx.query(
+        "update metering.product_seats set revoked_at=now() where user_id=$1",
+        [user],
+      );
+      await tx.query("rollback");
+    } finally {
+      tx.release();
+    }
+    expect((await events(first.watermark)).events).toEqual([]);
+    await pool.query(
+      "update metering.product_seats set revoked_at=now() where user_id=$1",
+      [user],
+    );
+    expect((await events(first.watermark)).events).toHaveLength(1);
+    expect((await events(foreign.watermark, 100, "other")).events).toEqual([]);
+    const next = await snapshot();
+    const wrongWorkspace = randomUUID();
+    await pool.query("select session.record_access_change($1,$2,$3,$4)", [
+      user,
+      org,
+      wrongWorkspace,
+      product,
+    ]);
+    expect((await events(next.watermark)).events).toEqual([]);
+    await pool.query("select session.record_access_change($1,$2,$3,$4)", [
+      user,
+      org,
+      workspace,
+      product,
+    ]);
+    const page = await events(next.watermark);
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toMatchObject({
+      scope: { product_id: product, workspace_id: workspace },
+    });
+  });
+  it("reports explicit disabled capabilities without claiming push delivery", async () => {
+    const result = await post("capabilities", {}, "console");
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({
+      audience: "console",
+      realm: "customer",
+      profiles: { "logout-v1": true, "changes-v1": true },
+      push_enabled: false,
+      semantics: "invalidation_only",
+    });
+    await pool.query(
+      "update session.identity_change_streams set enabled=false",
+    );
+    expect(
+      await (await post("capabilities", {}, "console")).json(),
+    ).toMatchObject({ profiles: { "changes-v1": false }, push_enabled: false });
+  });
+
+  it("reads actual membership and KYC facts without changing grants", async () => {
+    const reads = new ProductIdentityReadService(pool);
+    expect(await reads.realNameVerified(user)).toBeNull();
+    await pool.query(
+      "insert into kyc.user_kycs(user_id,status) values($1,'verified')",
+      [user],
+    );
+    expect(await reads.realNameVerified(user)).toBe(true);
+    const first = await reads.options(user, {});
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0]).toMatchObject({
+      tenant_id: org,
+      workspace: { id: workspace },
+    });
+    await pool.query(
+      "update tenancy.workspace_memberships set status='removed' where user_id=$1",
+      [user],
+    );
+    expect((await reads.options(user, {})).items).toEqual([]);
+    expect((await reads.options(otherUser, {})).items).toEqual([]);
+    const columns = await pool.query(
+      "select has_column_privilege('svc_auth_bff','kyc.user_kycs','status','SELECT') as allowed,has_column_privilege('svc_auth_bff','kyc.user_kycs','real_name','SELECT') as sensitive where exists(select 1 from pg_roles where rolname='svc_auth_bff')",
+    );
+    if (columns.rows[0]) {
+      expect(columns.rows[0].allowed).toBe(true);
+      expect(columns.rows[0].sensitive).toBe(false);
+    }
+  });
+  it("delivers product seat revocation as a signed client-scoped invalidation", async () => {
+    await pool.query(
+      "insert into product.products(id,product_code,product_type,product_name,status) values($1,'signed-product','app','Signed','active') on conflict(id) do update set status='active'",
+      [product],
+    );
+    await pool.query(
+      "update appoidc.oidc_clients set client_kind='product',product_id=$1 where client_id='console'",
+      [product],
+    );
+    await pool.query(
+      "update session.auth_sessions set active_org_id=$2,active_workspace_id=$3 where sid=$1",
+      [sid, org, workspace],
+    );
+    await registerReceiver();
+    const before = await snapshot();
+    await pool.query(
+      "update metering.product_seats set revoked_at=now() where user_id=$1",
+      [user],
+    );
+    const job = (await queue.claim())[0]!;
+    expect(job).toBeTruthy();
+    await worker.deliver(job);
+    expect(received).toHaveLength(1);
+    expect(received[0]!.header).toMatchObject({
+      typ: "vxture-identity-event+jwt",
+      alg: "RS256",
+    });
+    expect(received[0]!.payload).toMatchObject({
+      aud: "console",
+      event: {
+        type: "identity.access_changed",
+        audience: "console",
+        realm: "customer",
+        scope: { product_id: product, workspace_id: workspace },
+      },
+    });
+    expect((await events(before.watermark)).events[0]!.event_id).toBe(
+      (received[0]!.payload.event as { event_id: string }).event_id,
+    );
+    expect(
+      (
+        await pool.query(
+          "select status from session.identity_change_deliveries where id=$1",
+          [job.id],
+        )
+      ).rows[0].status,
+    ).toBe("delivered");
   });
 });

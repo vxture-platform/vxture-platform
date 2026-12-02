@@ -5,7 +5,7 @@
 
 ---
 
-> **端口**：端口取号唯一源 = [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)；**本仓文档不再保存端口数值**。
+> **端口**：端口取号唯一源 = [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)；**本仓文档不再保存端口数值**。
 
 ## 分类
 

@@ -61,6 +61,11 @@ export class ProvisioningReadGuard implements CanActivate {
         ? (act as Record<string, unknown>)["sub"]
         : undefined;
     if (
+      typeof claims["client_id"] !== "string" ||
+      !claims["client_id"] ||
+      (claims["release_channel"] !== "stable" &&
+        claims["release_channel"] !== "beta" &&
+        claims["release_channel"] !== "canary") ||
       claims["aud"] !== "vxture" ||
       claims["scope"] !== PROVISIONING_READ_SCOPE ||
       claims["mode"] !== "service" ||
@@ -89,6 +94,8 @@ export class ProvisioningReadGuard implements CanActivate {
     }
     req.s2sCaller = {
       productCode,
+      clientId: claims["client_id"] as string,
+      releaseChannel: claims["release_channel"] as "stable" | "beta" | "canary",
       mode: "service",
       orgId: null,
       workspaceId: null,

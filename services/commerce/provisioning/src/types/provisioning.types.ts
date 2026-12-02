@@ -29,6 +29,8 @@ export interface ProvisioningPayload {
   /** = webhook_deliveries.id; the app's idempotency key. */
   id: string;
   type: ProvisioningEventType;
+  /** Commercial lifecycle events are delivered only to the stable receiver. */
+  release_channel?: "stable";
   /** epoch seconds */
   occurred_at: number;
   /** = provisionings.version; monotonic per (workspace, product). */
@@ -174,13 +176,12 @@ export interface ProvisioningAckInput {
   workspaceId: string;
   /** provisionings.product_id（product.products.id）。 */
   applicationId: string;
-  /**
-   * 平台那条投递的 id（产品收到的 `payload.id`，通则里它就是产品的幂等键）。
-   *
-   * **可以为空**:产品按通则做「启动时与定期对账」补发的回执没有对应投递，
-   * 那种每次都记最新的，不做幂等。
-   */
+  /** Optional lifecycle delivery; validated against the same locked provisioning row. */
   deliveryId?: string | null;
+  /** Explicit lifecycle generation read from the webhook or reconciliation page. */
+  seq?: number;
+  /** Set only after the router verifies the signed stable-client binding. */
+  releaseChannel?: "stable";
   /** `ready` = 空间已就绪;`failed` = 产品侧建不起来（回执也要能说坏消息）。 */
   status: "ready" | "failed";
   /** 产品侧的上下文（space_id 等）。`54_provisioning.sql` 给 metadata 写的注释预留的就是它。 */
@@ -192,4 +193,22 @@ export interface ProvisioningAckResult {
   /** 首次回执的时间;重放时返回的是**原来那一次**的时间——这正是它对账有用的原因。 */
   ackedAt: string;
   replayed: boolean;
+  seq: number | null;
+  currentSeq: number;
+  binding: "bound" | "legacy";
+}
+
+/** A rejected ACK never changes lifecycle state or previously accepted evidence. */
+export class ProvisioningAckConflict extends Error {
+  constructor(
+    readonly code:
+      | "PROVISIONING_ACK_STALE"
+      | "PROVISIONING_ACK_STATE_CONFLICT"
+      | "PROVISIONING_ACK_DELIVERY_INVALID"
+      | "PROVISIONING_ACK_REPLAY_CONFLICT",
+    readonly currentSeq: number,
+  ) {
+    super(code);
+    this.name = "ProvisioningAckConflict";
+  }
 }

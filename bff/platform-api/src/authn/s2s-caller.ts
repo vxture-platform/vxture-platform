@@ -19,6 +19,8 @@ export interface S2sCallerCtx {
    * product: see `delegated`.
    */
   productCode: string;
+  clientId?: string;
+  releaseChannel?: "stable" | "beta" | "canary";
   mode: "obo" | "service";
   /** Verified OBO subject; never accepted from request parameters. */
   subject?: string;

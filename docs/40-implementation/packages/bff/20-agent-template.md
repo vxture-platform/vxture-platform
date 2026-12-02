@@ -43,7 +43,7 @@ src/
 
 1. 复制 `bff/agent-template-bff/` → `bff/{name}-bff/`
 2. 在 `package.json` 中更新包名为 `@vxture/bff-{name}`
-3. 在[端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)登记新端口——L3 智能体在 `4000–5999` 段内**另起一个 10 位子块**，不接着上一个挤。**先登记，后用号**
+3. 在[端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)登记新端口——L3 智能体在 `4000–5999` 段内**另起一个 10 位子块**，不接着上一个挤。**先登记，后用号**
 4. 创建 `docs/40-implementation/packages/bff/{name}.md`（参照本文件）
 5. 在 `docs/30-design/architecture/00-index.md` Agent 实例表中添加一行
 

@@ -51,6 +51,8 @@ export interface SharingPolicyRow {
 }
 
 export interface QuotaOverviewRows {
+  /** Snapshot time; product gauge freshness is reported independently. */
+  asOf?: Date;
   pools: QuotaPoolRow[];
   gauges: UsageGaugeRow[];
   sharing: SharingPolicyRow[];

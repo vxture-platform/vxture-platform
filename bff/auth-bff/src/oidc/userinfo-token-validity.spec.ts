@@ -87,6 +87,7 @@ function build(realm: "customer" | "workforce") {
     clients,
     operators,
     account: customers,
+    identityReads: { realNameVerified: vi.fn(async () => null) },
     durableSession,
     customerMfa: { enabled: async () => false },
   });
@@ -246,4 +247,30 @@ it("rejects a customer token after durable revocation despite a surviving Redis 
   f.durableSession.get.mockResolvedValue(null);
   await expect(f.service.userinfo("stale")).rejects.toThrow("invalid_token");
   expect(f.customers.getUserById).not.toHaveBeenCalled();
+});
+
+// ============================================================================
+// Personal verification is display evidence gated by the profile scope.
+// ============================================================================
+describe("personal real-name display claim", () => {
+  it("keeps missing KYC unknown even when a phone is verified", async () => {
+    const t = build("customer");
+    expect(await t.service.userinfo("access")).toMatchObject({
+      real_name_verified: null,
+      phone_number_verified: true,
+    });
+  });
+  it("omits the KYC display claim without profile scope", async () => {
+    const t = build("customer");
+    t.claims.scope = "openid";
+    expect(await t.service.userinfo("access")).not.toHaveProperty(
+      "real_name_verified",
+    );
+  });
+  it("does not expose customer KYC in workforce UserInfo", async () => {
+    const t = build("workforce");
+    expect(await t.service.userinfo("access")).not.toHaveProperty(
+      "real_name_verified",
+    );
+  });
 });

@@ -19,8 +19,10 @@ import {
   Header,
   Inject,
   Query,
+  Req,
   UseGuards,
 } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
 import { PlatformAuthGuard } from "../authn/platform-auth.guard";
 import { S2sCaller, type S2sCallerCtx } from "../authn/s2s-caller";
 import { scopeToS2sCaller } from "../authn/s2s-scope";
@@ -58,6 +60,7 @@ export class PlatformEntitlementsRouter {
       products?: string;
     },
     @S2sCaller() s2sCaller: S2sCallerCtx | undefined,
+    @Req() request?: { requestId?: unknown },
   ): Promise<
     | ({ workspace_id: string; product: string } & ProductEntitlementView)
     | {
@@ -107,12 +110,23 @@ export class PlatformEntitlementsRouter {
     // otherwise the launch check would read "经 S2S 令牌" as "this product
     // has moved to Bearer", which is exactly the E3a trap (设计 §4.3).
     const via = s2sCaller ? "s2s" : "internal-auth";
+    const candidateRequestId = request?.requestId;
+    const observationRequestId =
+      typeof candidateRequestId === "string" &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(candidateRequestId)
+        ? candidateRequestId
+        : request
+          ? randomUUID()
+          : undefined;
+    if (request && observationRequestId)
+      request.requestId = observationRequestId;
     for (const code of parsed.productCodes) {
       this.signals.recordEntitlementRead({
         productCode: code,
         via,
         workspaceId,
         reporter,
+        ...(observationRequestId ? { requestId: observationRequestId } : {}),
       });
     }
 

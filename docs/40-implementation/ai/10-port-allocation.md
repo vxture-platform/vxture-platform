@@ -1,8 +1,10 @@
 # 端口分配 — 已迁出本仓
 
-> **取号唯一源** = [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)（L0–L3 全部产品的端口分配）。
+> **取号唯一源** = [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)（L0／L1／L2／L3／L9 全部已登记产品与边缘服务的端口分配）。
 >
 > **本仓文档不再保存任何端口数值**——此前散落在 30 余份文档里的端口表互相矛盾且无人对账（同一个服务在不同文档里被写成三个不同的号），2026-08-13 全部撤除。运行态真值在代码的回退默认值与 compose / env 里。
+
+> **2026-12-02 原件迁移**：owner 将端口原件迁入[通用规范知识库](https://vxturestudio.feishu.cn/wiki/T2nRwHzhwijnoOkj84gctOIBnRg)，该库属于跨产品、跨仓库的顶层规范。上方飞书页面是现行唯一源；旧 Claude 页面仅作历史来源。本文件继续只保留指针。
 
 ---
 

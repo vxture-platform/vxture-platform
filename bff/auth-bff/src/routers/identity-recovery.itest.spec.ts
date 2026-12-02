@@ -14,6 +14,7 @@ import { VxConfigService } from "@vxture/core-config";
 import { PgOidcClientRepository } from "@vxture/service-iam";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Pool } from "pg";
 import {
@@ -153,13 +154,15 @@ describe.skipIf(!connectionString)(
         );
     });
     afterAll(async () => {
+      // Test-owned keep-alive sockets must not delay graceful application cleanup.
+      (app?.getHttpServer() as Server | undefined)?.closeAllConnections();
       await app?.close();
       await pool?.end();
       if (admin) {
-        await admin.query(`drop database if exists "${database}"`);
+        await admin.query(`drop database if exists "${database}" with (force)`);
         await admin.end();
       }
-    });
+    }, 60000);
 
     // ========================================================================
     // Scope, request validation and explicit failure semantics

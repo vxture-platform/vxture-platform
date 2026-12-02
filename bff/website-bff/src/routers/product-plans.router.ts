@@ -70,6 +70,8 @@ export interface ProductPlanPrice {
 }
 
 export interface ProductPlanOption {
+  /** Optional managed metric names; published numerical grants are unchanged. */
+  quotaLabels?: Record<string, string>;
   planCode: string;
   planName: string;
   /** product.plans.description 原样透传（可空；官网档位卡副标题）。 */
@@ -182,10 +184,14 @@ export class ProductPlansRouter {
       features: string[];
       quota: Record<string, unknown> | null;
       prices: ProductPlanPrice[];
+      quota_labels?: Record<string, string>;
     }>(
       /* 邀请档（is_public = false）也进阶梯——它是套餐级的属性，由每档的 access 说话；
          此前这里有一句 pl.is_public = true，把整个产品的定价页拦成空态。 */
       `select pl.plan_code, pl.plan_name, pl.description, pl.is_public, pc.tier, pc.features, pc.quota,
+              (SELECT coalesce(jsonb_object_agg(mc.metric_key, btrim(mc.display_name)), '{}'::jsonb)
+                 FROM product.metric_catalog mc
+                WHERE pc.quota ? mc.metric_key AND btrim(mc.display_name) <> '') AS quota_labels,
               coalesce(
                 jsonb_agg(jsonb_build_object(
                   'cycleUnit', pp.cycle_unit, 'cycleCount', pp.cycle_count,
@@ -223,6 +229,7 @@ export class ProductPlansRouter {
            把邀请档误标成「订阅」会把人送进 console 一个看不见的档，比反过来更糟。 */
           access: r.is_public === true ? "public" : "invite",
           features: r.features ?? [],
+          quotaLabels: r.quota_labels ?? {},
           quota: publicQuota(r.quota),
           seats: readSeats(r.quota),
           prices: r.prices,

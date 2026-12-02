@@ -32,6 +32,7 @@
  *    client_secret——改了等于换一个客户端，要换就新建一个渠道。
  *  - 不写密钥：请求体里没有密钥字段，边缘写入的 SQL 里连密钥两列都不出现。
  */
+import { edgeRegistrationError } from "./product-edge.router";
 import {
   Body,
   Controller,
@@ -432,7 +433,7 @@ export class ProductOnboardingRouter {
       const issuedSecrets = await applyCreates(client, product, plan);
       const clients = await lockProductClientsTx(client, product.id);
       return { product, edge, clients, issuedSecrets };
-    });
+    }).catch(edgeRegistrationError);
   }
 
   /**
@@ -500,7 +501,7 @@ export class ProductOnboardingRouter {
       const issuedSecrets = await applyCreates(client, product, plan);
       const clients = await lockProductClientsTx(client, id);
       return { product, edge, clients, issuedSecrets };
-    });
+    }).catch(edgeRegistrationError);
   }
 
   /**

@@ -112,8 +112,8 @@ export function newClientDraft(
   productName: string,
   realm: "customer" | "workforce" = "customer",
 ): ClientDraft {
-  const code =
-    productCode.trim() + (realm === "workforce" ? "-operations" : "");
+  const base = productCode.trim();
+  const code = realm === "workforce" && base ? `${base}-operations` : base;
   return {
     key: `new:${realm}:${channel}`,
     realm,
@@ -124,7 +124,8 @@ export function newClientDraft(
     logoUrl: "",
     redirectUris: "",
     postLogoutRedirectUris: "",
-    allowedScopes: DEFAULT_SCOPES,
+    allowedScopes:
+      realm === "workforce" ? "openid profile email" : DEFAULT_SCOPES,
     pkceRequired: true,
     backChannelLogoutUri: "",
     backChannelLogoutEnabled: false,

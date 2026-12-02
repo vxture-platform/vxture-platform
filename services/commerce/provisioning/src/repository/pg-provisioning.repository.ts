@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
+import { ProvisioningAckConflict } from "../types/provisioning.types";
 import { PROVISIONING_PG_POOL } from "../tokens";
 import type {
   ClaimedDelivery,
@@ -95,6 +96,7 @@ export class PgProvisioningRepository {
       const payload: ProvisioningPayload = {
         id: deliveryId,
         type: input.event,
+        release_channel: "stable",
         occurred_at: occurredAt,
         seq,
         workspace_id: input.workspaceId,
@@ -328,19 +330,16 @@ export class PgProvisioningRepository {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
-      /* `for update` 锁住这一行:读出「上一次回执」与随后的写必须是同一个决定，
-         否则两条并发回执会各自读到「没记过」然后互相覆盖。 */
       const found = await client.query<{
         id: string;
-        prev_at: string | null;
-        prev_delivery: string | null;
+        version: number;
+        status: string;
+        tenant_id: string;
+        metadata: Record<string, unknown> | null;
       }>(
-        `select id,
-                metadata->'ack'->>'at'         as prev_at,
-                metadata->'ack'->>'deliveryId' as prev_delivery
+        `select id, version, status, tenant_id, metadata
            from provisioning.provisionings
-          where workspace_id = $1 and product_id = $2
-          for update`,
+          where workspace_id = $1 and product_id = $2 for update`,
         [input.workspaceId, input.applicationId],
       );
       const row = found.rows[0];
@@ -348,35 +347,152 @@ export class PgProvisioningRepository {
         await client.query("rollback");
         return null;
       }
+      const seq = input.seq ?? null;
+      if (
+        seq !== null &&
+        (!Number.isSafeInteger(seq) ||
+          seq < 1 ||
+          input.releaseChannel !== "stable")
+      ) {
+        throw new ProvisioningAckConflict(
+          "PROVISIONING_ACK_DELIVERY_INVALID",
+          row.version,
+        );
+      }
+      // Validate before replay detection: an old receipt cannot validate a new generation.
+      if (seq !== null && seq !== row.version) {
+        throw new ProvisioningAckConflict(
+          "PROVISIONING_ACK_STALE",
+          row.version,
+        );
+      }
+      if (seq !== null && row.status !== "provisioned") {
+        throw new ProvisioningAckConflict(
+          "PROVISIONING_ACK_STATE_CONFLICT",
+          row.version,
+        );
+      }
       const deliveryId = input.deliveryId ?? null;
-      if (deliveryId !== null && row.prev_delivery === deliveryId) {
-        if (row.prev_at === null) {
-          /* 同一条投递记过、却没有时间戳:这一列只有本方法写，形状对不上说明它被
-             外部改过。抛出来，不要兜一个「现在」冒充首次回执时间。 */
-          throw new Error(
-            `provisionings.metadata.ack malformed (id=${row.id}): deliveryId present, at missing`,
+      if (deliveryId !== null) {
+        const delivery = await client.query<{
+          provisioning_id: string | null;
+          provisioning_version: number | null;
+          workspace_id: string;
+          tenant_id: string;
+          product_id: string;
+          event_type: string;
+          payload: { release_channel?: unknown };
+        }>(
+          `select provisioning_id, provisioning_version, workspace_id, tenant_id,
+                    product_id, event_type, payload
+               from provisioning.webhook_deliveries where id = $1`,
+          [deliveryId],
+        );
+        const d = delivery.rows[0];
+        if (
+          !d ||
+          d.provisioning_id !== row.id ||
+          d.workspace_id !== input.workspaceId ||
+          d.product_id !== input.applicationId ||
+          d.tenant_id !== row.tenant_id ||
+          d.event_type !== "tenant.provisioned" ||
+          (d.payload.release_channel !== undefined &&
+            d.payload.release_channel !== "stable")
+        ) {
+          throw new ProvisioningAckConflict(
+            "PROVISIONING_ACK_DELIVERY_INVALID",
+            row.version,
           );
         }
+        if (
+          d.provisioning_version !== row.version ||
+          (seq !== null && d.provisioning_version !== seq)
+        ) {
+          throw new ProvisioningAckConflict(
+            "PROVISIONING_ACK_STALE",
+            row.version,
+          );
+        }
+        if (row.status !== "provisioned") {
+          throw new ProvisioningAckConflict(
+            "PROVISIONING_ACK_STATE_CONFLICT",
+            row.version,
+          );
+        }
+      }
+      const binding = seq === null ? "legacy" : "bound";
+      const key = seq === null ? "ackLegacy" : "ack";
+      const historical = row.metadata?.["ack"];
+      const historicalLegacy =
+        historical &&
+        typeof historical === "object" &&
+        !Array.isArray(historical) &&
+        (historical as Record<string, unknown>)["seq"] == null &&
+        (historical as Record<string, unknown>)["binding"] !== "bound"
+          ? historical
+          : undefined;
+      // Preserve replay timestamps for receipts accepted before version binding existed.
+      const value =
+        row.metadata?.[key] ?? (seq === null ? historicalLegacy : undefined);
+      const previous =
+        value && typeof value === "object" && !Array.isArray(value)
+          ? (value as Record<string, unknown>)
+          : null;
+      const sameGeneration =
+        seq !== null &&
+        previous?.seq === seq &&
+        previous?.binding === "bound" &&
+        previous?.releaseChannel === "stable";
+      const sameDelivery =
+        deliveryId !== null && previous?.deliveryId === deliveryId;
+      if (
+        (sameGeneration && previous?.status === input.status) ||
+        sameDelivery
+      ) {
+        if (
+          previous?.status !== input.status ||
+          (seq !== null && !sameGeneration)
+        ) {
+          throw new ProvisioningAckConflict(
+            "PROVISIONING_ACK_REPLAY_CONFLICT",
+            row.version,
+          );
+        }
+        if (typeof previous?.at !== "string")
+          throw new Error("Malformed provisioning ACK timestamp");
         await client.query("rollback");
-        return { ackedAt: row.prev_at, replayed: true };
+        return {
+          ackedAt: previous.at,
+          replayed: true,
+          seq,
+          currentSeq: row.version,
+          binding,
+        };
       }
       const ackedAt = new Date().toISOString();
       const ack = {
         at: ackedAt,
         status: input.status,
         deliveryId,
+        seq,
+        binding,
+        releaseChannel: seq === null ? null : "stable",
         ...(input.detail ? { detail: input.detail } : {}),
       };
       await client.query(
         `update provisioning.provisionings
-            set metadata = jsonb_set(coalesce(metadata, '{}'::jsonb),
-                                     '{ack}', $2::jsonb, true),
-                updated_at = now()
-          where id = $1`,
-        [row.id, JSON.stringify(ack)],
+            set metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), $2::text[], $3::jsonb, true),
+                updated_at = now() where id = $1`,
+        [row.id, [key], JSON.stringify(ack)],
       );
       await client.query("commit");
-      return { ackedAt, replayed: false };
+      return {
+        ackedAt,
+        replayed: false,
+        seq,
+        currentSeq: row.version,
+        binding,
+      };
     } catch (err) {
       await client.query("rollback");
       throw err;

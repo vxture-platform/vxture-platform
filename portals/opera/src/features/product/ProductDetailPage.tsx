@@ -9,8 +9,9 @@
  * @date 2026-11-29
  */
 
+import { EdgeRouteStatus } from "./EdgeRouteStatus";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
@@ -133,6 +134,10 @@ interface ProductRecord {
    * 「待配置」还是「无需接入」由它决定——那两句相反的话此前都由同一个缺席去推。
    */
   integrationMode: ProductIntegrationMode;
+  integrationRequirements?: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
   /** 承诺等级 preview / beta / stable / sunset。只读：写在 admin。接入检查抽屉据它判环节④完成没有。 */
   releaseStage: string;
   /** 分层 L1/L2/L3；null = 未分类。形状与 opera-bff 的 `ProductRecord` 一致。 */
@@ -203,6 +208,10 @@ function defaultMaintenanceForm(): MaintenanceForm {
 }
 
 interface ProductDraft {
+  integrationRequirements: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
   /** 新建时直接填；草稿态可改（owner 2026-09-11），启用后由 BFF 锁死。 */
   productCode: string;
   categoryId: string;
@@ -225,6 +234,7 @@ interface ProductDraft {
 
 /** 新产品的起点。端默认只勾网页端——那是所有产品都成立的那一个，其余按需加。 */
 const EMPTY_DRAFT: ProductDraft = {
+  integrationRequirements: null,
   productCode: "",
   categoryId: "",
   standaloneSubscribable: true,
@@ -245,6 +255,7 @@ const EMPTY_DRAFT: ProductDraft = {
 
 function draftFromProduct(p: ProductRecord): ProductDraft {
   return {
+    integrationRequirements: p.integrationRequirements ?? null,
     productCode: p.productCode,
     categoryId: p.categoryId == null ? "" : String(p.categoryId),
     standaloneSubscribable: p.standaloneSubscribable,
@@ -543,6 +554,7 @@ export function ProductDetailPage({
         /* 空分层不送（缺席即不改），不送 null：登记处对空值按字段 400。 */
         ...layerPayload(draft.layer),
         integrationMode: draft.integrationMode,
+        integrationRequirements: draft.integrationRequirements,
         origin: draft.origin,
         originProvider: draft.originProvider.trim() || null,
         isWorkforceVisible: draft.isWorkforceVisible,
@@ -1776,12 +1788,59 @@ export function ProductDetailPage({
                         </option>
                       </NativeSelect>
                     </FormField>
+
+                    {(["atlas", "runos"] as const).map((dependency) => (
+                      <FormField
+                        key={dependency}
+                        id={`pd-requires-${dependency}`}
+                        label={`是否依赖 ${dependency === "atlas" ? "Atlas 模型" : "Runos 能力"}`}
+                        help="未声明保持待确认；只有明确不依赖才显示不适用，不会自动授予权限。"
+                      >
+                        <NativeSelect
+                          id={`pd-requires-${dependency}`}
+                          disabled={
+                            !canManage ||
+                            draft?.integrationMode === "login_only"
+                          }
+                          value={
+                            draft?.integrationRequirements?.[dependency] == null
+                              ? "unknown"
+                              : String(
+                                  draft.integrationRequirements[dependency],
+                                )
+                          }
+                          onChange={(e: ChangeEvent<HTMLSelectElement>) =>
+                            draft &&
+                            setDraft({
+                              ...draft,
+                              integrationRequirements: {
+                                ...draft.integrationRequirements,
+                                [dependency]:
+                                  e.target.value === "unknown"
+                                    ? null
+                                    : e.target.value === "true",
+                              },
+                            })
+                          }
+                        >
+                          <option value="unknown">未声明（待确认）</option>
+                          <option value="true">必需</option>
+                          <option value="false">不依赖</option>
+                        </NativeSelect>
+                      </FormField>
+                    ))}
                   </FieldGrid>
                 </SectionBody>
               </Section>
               <div id="section-edge">
                 <Section icon="plug" title="边缘路由与回调" level={2}>
                   <SectionBody>
+                    {product && (
+                      <EdgeRouteStatus
+                        productId={product.id}
+                        refreshKey={JSON.stringify(webhook)}
+                      />
+                    )}
                     <FieldGrid>
                       <FormField
                         id="pd-domain"

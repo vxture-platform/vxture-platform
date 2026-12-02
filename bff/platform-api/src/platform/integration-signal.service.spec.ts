@@ -133,11 +133,58 @@ describe("EntitlementSeenRecorder — throttle", () => {
       workspaceId: "ws-1",
     });
     recorder.record({ productCode: "arda", via: "s2s", workspaceId: "ws-2" });
-    expect(set).toHaveBeenCalledTimes(2);
+    expect(set).toHaveBeenCalledTimes(3);
     expect(set.mock.calls.map((c) => c[0])).toEqual([
       "vx:integration:c2:arda",
       "vx:integration:c2:karda",
+      "vx:integration:c2:arda",
     ]);
+  });
+
+  it("records legacy/Bearer transitions and subsequent return to legacy inside the window", async () => {
+    const { recorder, set } = makeRecorder({ now: () => 5 });
+    for (const via of ["internal-auth", "s2s", "internal-auth"] as const) {
+      recorder.record({ productCode: "arda", via, workspaceId: "ws-1" });
+      await settle();
+    }
+    expect(set.mock.calls.map((call) => JSON.parse(call[1]).via)).toEqual([
+      "internal-auth",
+      "s2s",
+      "internal-auth",
+    ]);
+  });
+
+  it("records a change between direct and delegated Bearer observations", async () => {
+    const { recorder, set } = makeRecorder({ now: () => 5 });
+    for (const reporter of [null, "atlas", "runos", null]) {
+      recorder.record({
+        productCode: "arda",
+        via: "s2s",
+        workspaceId: "ws-1",
+        reporter,
+      });
+      await settle();
+    }
+    expect(
+      set.mock.calls.map((call) => JSON.parse(call[1]).reporter ?? null),
+    ).toEqual([null, "atlas", "runos", null]);
+  });
+
+  it("keeps failure throttling when the observation context changes", async () => {
+    const { recorder, set } = makeRecorder({
+      now: () => 5,
+      set: async () => {
+        throw new Error("offline");
+      },
+    });
+    recorder.record({
+      productCode: "arda",
+      via: "internal-auth",
+      workspaceId: "ws-1",
+    });
+    await settle();
+    recorder.record({ productCode: "arda", via: "s2s", workspaceId: "ws-2" });
+    expect(set).toHaveBeenCalledTimes(1);
   });
 
   it("a failed attempt still occupies the window (a down Redis is not retried per request)", async () => {

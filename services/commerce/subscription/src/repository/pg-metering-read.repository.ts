@@ -1,11 +1,12 @@
 import { Inject, Injectable } from "@nestjs/common";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { needsQuotaReset } from "@vxture-platform/shared";
 import { COMMERCE_PG_POOL } from "../tokens";
 import type {
   UsageAnalyticsQuery,
   UsageAnalyticsResult,
   QuotaPoolRow,
+  QuotaOverviewRows,
   SharingPolicyRow,
   UsageEventRow,
   UsageGaugeRow,
@@ -200,6 +201,37 @@ export class PgMeteringReadRepository {
   }
 
   /**
+   * Read resource sources in one repeatable, read-only snapshot.
+   * @param workspaceId - Authenticated workspace.
+   * @param existing - Optional caller-owned repeatable-read transaction.
+   * @returns Physical pools, gauge slices and sharing rows at the same instant.
+   */
+  async readQuotaOverview(
+    workspaceId: string,
+    existing?: PoolClient,
+  ): Promise<QuotaOverviewRows> {
+    const client = existing ?? (await this.pool.connect());
+    try {
+      if (!existing)
+        await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const clock = await client.query<{ as_of: Date }>(
+        "SELECT transaction_timestamp() AS as_of",
+      );
+      const asOf = clock.rows[0]!.as_of;
+      const pools = await this.listActivePools(workspaceId, client, asOf);
+      const gauges = await this.listGauges(workspaceId, client);
+      const sharing = await this.listSharingPolicies(workspaceId, client);
+      if (!existing) await client.query("COMMIT");
+      return { pools, gauges, sharing, asOf };
+    } catch (error) {
+      if (!existing) await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      if (!existing) client.release();
+    }
+  }
+
+  /**
    * 活跃可用池(与 consume/C2 同门:活跃、未过期、订阅池须订阅 live——D10)。
    * effective_used = 懒重置周期感知视图(周期翻篇按 0 计,只读不落库,归零仍归 consume
    * 写路径)。
@@ -209,8 +241,12 @@ export class PgMeteringReadRepository {
    * 另两处不报错——只会让同一个池在三个接口上显示三个余量。现在查原值,由
    * `@shared` 的 `needsQuotaReset` 统一判,算式全仓只此一份。
    */
-  async listActivePools(workspaceId: string): Promise<QuotaPoolRow[]> {
-    const res = await this.pool.query<{
+  async listActivePools(
+    workspaceId: string,
+    reader: Pool | PoolClient = this.pool,
+    now: Date = new Date(),
+  ): Promise<QuotaPoolRow[]> {
+    const res = await reader.query<{
       metric_key: string;
       pool_source: string;
       product_code: string | null;
@@ -250,7 +286,6 @@ export class PgMeteringReadRepository {
         order by qp.metric_key asc, qp.priority asc, qp.effective_at asc`,
       [workspaceId],
     );
-    const now = new Date();
     return res.rows.map((r) => ({
       metricKey: r.metric_key,
       poolSource: r.pool_source,
@@ -275,8 +310,11 @@ export class PgMeteringReadRepository {
   }
 
   /** 各产品最新水位切片(usage_gauges,LWW 快照)。 */
-  async listGauges(workspaceId: string): Promise<UsageGaugeRow[]> {
-    const res = await this.pool.query<{
+  async listGauges(
+    workspaceId: string,
+    reader: Pool | PoolClient = this.pool,
+  ): Promise<UsageGaugeRow[]> {
+    const res = await reader.query<{
       metric_key: string;
       product_code: string;
       product_name: string;
@@ -301,8 +339,11 @@ export class PgMeteringReadRepository {
   }
 
   /** 共享策略参与行(空 = 全保留,product_220 §4.3 安全默认)。 */
-  async listSharingPolicies(workspaceId: string): Promise<SharingPolicyRow[]> {
-    const res = await this.pool.query<{
+  async listSharingPolicies(
+    workspaceId: string,
+    reader: Pool | PoolClient = this.pool,
+  ): Promise<SharingPolicyRow[]> {
+    const res = await reader.query<{
       metric_key: string;
       product_code: string;
       product_name: string;

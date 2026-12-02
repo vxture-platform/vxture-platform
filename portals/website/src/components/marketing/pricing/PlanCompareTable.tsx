@@ -53,6 +53,8 @@ export function PlanCompareTable({
 
   const renderCell = (key: string, cell: CompareCell) => {
     switch (cell.kind) {
+      case "contract":
+        return <span className="text-vx-text-muted">{t("byContract")}</span>;
       case "yes":
         return (
           <Icon
@@ -159,7 +161,9 @@ export function PlanCompareTable({
       groupId: group.id,
       key: row.key,
       label:
-        group.id === "quota" ? labels.quota(row.key) : labels.feature(row.key),
+        group.id === "quota"
+          ? labels.quota(row.key, row.managedLabel)
+          : labels.feature(row.key),
       cells: row.cells,
     })),
   ]);

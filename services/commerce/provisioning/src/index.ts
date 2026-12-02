@@ -18,6 +18,7 @@ export {
   type WebhookSignature,
 } from "./signer";
 export { backoffSeconds } from "./backoff";
+export { ProvisioningAckConflict } from "./types/provisioning.types";
 export type {
   ProvisioningEventType,
   DeliveryEventType,

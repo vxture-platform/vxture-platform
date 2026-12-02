@@ -293,7 +293,9 @@ export function PlanVersionReadonlyPage({
                   </StatusBadge>
                   <span className="text-body-small text-muted-foreground">
                     {t("readonly.frozen", {
-                      date: formatDate(detail.createdAt, locale),
+                      date: detail.publishedAt
+                        ? formatDate(detail.publishedAt, locale)
+                        : "—",
                     })}
                   </span>
                 </span>
@@ -361,6 +363,14 @@ export function PlanVersionReadonlyPage({
           </PanelList>
         </Section>
       ) : null}
+
+      <Section level={2} title={t("editorV2.featuresHeading")}>
+        <pre className="whitespace-pre-wrap break-words font-mono text-body-small">
+          {detail?.components
+            .find((component) => component.componentRole === "primary")
+            ?.features.join("\n") || "—"}
+        </pre>
+      </Section>
 
       {/* ── 配额：与编辑器右栏同一份数据，这边是只读表 ─────────────────── */}
       <Section

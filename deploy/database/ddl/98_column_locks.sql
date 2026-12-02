@@ -214,7 +214,7 @@ GRANT UPDATE (parent_id, code, name, sort, name_key, is_customer_visible, is_wor
 
 -- product.products  [anchor: id, created_by, created_at]
 REVOKE UPDATE ON product.products FROM platform_svc;
-GRANT UPDATE (product_code, product_type, layer, category_id, product_name, product_nick, description, capability_keys, tags, standalone_subscribable, icon_url, sort, config, release_version, build_number, released_at, status, updated_by, description_key, is_customer_visible, is_workforce_visible, origin, origin_provider, integration_mode, release_stage, marketing, launch_override_at, launch_override_by, launch_override_pending, maintenance_window_id, maintenance_until, updated_at, deleted_at) ON product.products TO platform_svc;
+GRANT UPDATE (product_code, product_type, layer, category_id, product_name, product_nick, description, capability_keys, tags, standalone_subscribable, icon_url, sort, config, release_version, build_number, released_at, status, updated_by, description_key, is_customer_visible, is_workforce_visible, origin, origin_provider, integration_mode, release_stage, marketing, launch_override_at, launch_override_by, launch_override_pending, maintenance_window_id, maintenance_until, updated_at, deleted_at, integration_requirements) ON product.products TO platform_svc;
 
 -- product.product_metrics  [anchor: id, created_at]
 REVOKE UPDATE ON product.product_metrics FROM platform_svc;
@@ -781,3 +781,18 @@ GRANT UPDATE(value,observed_at,received_at,updated_at) ON metering.usage_gauges 
 GRANT SELECT(client_id,product_id,realm,client_kind,release_channel,status,token_endpoint_auth_method) ON appoidc.oidc_clients TO svc_platform_api;
 GRANT EXECUTE ON FUNCTION admin.lock_inventory_reporter(text,uuid,text,uuid,bigint) TO svc_auth_bff,svc_platform_api;
 GRANT EXECUTE ON FUNCTION admin.inventory_admission(uuid,text) TO platform_svc,svc_auth_bff,svc_platform_api;
+
+-- Product-edge identities and control policy are infrastructure-only, not API writes.
+REVOKE INSERT,UPDATE,DELETE ON product.edge_route_control,product.edge_route_nodes FROM platform_svc,svc_opera_bff,svc_admin_bff,svc_console_bff,svc_platform_api,svc_auth_bff;
+REVOKE UPDATE ON product.edge_route_control FROM platform_svc;
+REVOKE UPDATE ON product.edge_route_nodes FROM platform_svc;
+GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,probe_ok,probe_at,updated_at) ON product.edge_route_nodes TO svc_product_edge;
+
+-- Office session trigger additionally freezes caller, resource and ACL anchors.
+REVOKE UPDATE ON product.office_profiles FROM platform_svc;
+GRANT UPDATE (enabled,download_domain) ON product.office_profiles TO platform_svc;
+REVOKE UPDATE ON product.office_sessions FROM platform_svc;
+GRANT UPDATE (product_id,context,resource_id,resource_version,document_key,expires_at,mode,acl_revision,callback_events) ON product.office_sessions TO platform_svc;
+REVOKE DELETE ON product.office_sessions FROM platform_svc,svc_platform_api;
+REVOKE UPDATE ON product.runtime_gateway_profiles FROM platform_svc;
+GRANT UPDATE (product_client_id,endpoint_code,enabled) ON product.runtime_gateway_profiles TO platform_svc;

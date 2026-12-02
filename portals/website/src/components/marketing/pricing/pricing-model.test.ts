@@ -3,7 +3,7 @@ import type {
   ProductPlanOption,
   ProductPlansResponse,
 } from "@/api/product-plans.api";
-import { buildPricingModel } from "./pricing-model";
+import { buildPricingModel, relationForRenewal } from "./pricing-model";
 
 /*
  * 邀请档进阶梯（owner 2026-09-28）。此前 BFF 阶梯只回公开档，只有邀请档的产品在这里
@@ -65,7 +65,8 @@ describe("buildPricingModel · 邀请档", () => {
     expect(model?.plans.map((item) => item.seats)).toEqual([5, null]);
     expect(model?.comparison[0]?.rows[0]).toEqual({
       key: "seat.max",
-      cells: [{ kind: "number", value: 5 }, { kind: "no" }],
+      managedLabel: undefined,
+      cells: [{ kind: "number", value: 5 }, { kind: "contract" }],
     });
     expect(model?.plans[1]?.monthly).toBeNull();
     expect(model?.plans[1]?.yearly).toBeNull();
@@ -113,5 +114,125 @@ describe("buildPricingModel · 邀请档", () => {
         null,
       ),
     ).toBeNull();
+  });
+});
+
+// ============================================================================
+// Published data, display-only metadata and renewal routing
+// ============================================================================
+describe("pricing display from published data", () => {
+  it("orders seats/storage/AI first and consumes managed labels without changing grants", () => {
+    const source = {
+      ...plan("business", "public"),
+      quota: {
+        "dataset.max": 50,
+        "seat.max": 5,
+        "storage.bytes": 1073741824,
+        "ai.credit": 150,
+        "retention.days": 90,
+        "binding.max": 20,
+        "kb.max": 200,
+      },
+      quotaLabels: { "binding.max": " 数据连接数量 " },
+    };
+    const model = buildPricingModel(response([source], "public"), null);
+    expect(model?.comparison[0]?.rows.map((row) => row.key)).toEqual([
+      "seat.max",
+      "storage.bytes",
+      "ai.credit",
+      "kb.max",
+      "binding.max",
+      "dataset.max",
+    ]);
+    expect(
+      model?.comparison[0]?.rows.find((row) => row.key === "binding.max")
+        ?.managedLabel,
+    ).toBe("数据连接数量");
+    expect(model?.plans[0]?.quota["storage.bytes"]).toBe(1073741824);
+    expect(source.quota["retention.days"]).toBe(90);
+    expect(model?.plans[0]?.monthly?.amount).toBe(9);
+  });
+  it("keeps unrelated products' configured metrics and feature presentation", () => {
+    const source = {
+      ...plan("pro", "public"),
+      quota: { "retention.days": 90 },
+      features: ["governance.custom"],
+    };
+    const data = response([source], "public");
+    const model = buildPricingModel(
+      { ...data, product: { ...PRODUCT, code: "other" } },
+      null,
+    );
+    expect(model?.plans[0]?.quota["retention.days"]).toBe(90);
+    expect(model?.plans[0]?.features).toEqual(["governance.custom"]);
+  });
+  it("does not market obsolete or undelivered Arda features", () => {
+    const model = buildPricingModel(
+      response(
+        [
+          {
+            ...plan("enterprise", "public"),
+            features: [
+              "governance.quality",
+              "governance.custom",
+              "varda.enabled",
+            ],
+          },
+        ],
+        "public",
+      ),
+      null,
+    );
+    expect(model?.plans[0]?.features).toEqual(["governance.quality"]);
+  });
+  it("unpriced invite tiers show contractual capacities instead of a default seat", () => {
+    const model = buildPricingModel(
+      response(
+        [
+          { ...plan("pro", "public"), quota: { "seat.max": 1 }, seats: 1 },
+          {
+            ...plan("enterprise", "invite"),
+            prices: [],
+            quota: { "seat.max": 1 },
+            seats: 1,
+          },
+        ],
+        "public",
+      ),
+      null,
+    );
+    expect(model?.plans[1]?.seats).toBeNull();
+    expect(model?.plans[1]?.monthly).toBeNull();
+    expect(model?.comparison[0]?.rows[0]?.cells).toEqual([
+      { kind: "number", value: 1 },
+      { kind: "contract" },
+    ]);
+  });
+  it("missing metrics remain absent rather than being inferred from another plan", () => {
+    const model = buildPricingModel(
+      response([plan("pro", "public")], "public"),
+      null,
+    );
+    expect(model?.comparison).toEqual([]);
+    expect(model?.plans[0]?.quotaLabels).toEqual({});
+  });
+});
+
+describe("current-plan renewal eligibility for the existing Console flow", () => {
+  it.each(["active", "expiring", "overdue", "expired"])(
+    "routes %s to renewal rather than new subscription",
+    (status) => {
+      expect(relationForRenewal("pro", "pro", status)).toBe(true);
+    },
+  );
+  it.each([null, "trialing", "cancelled", "suspended", "unknown"])(
+    "does not invent renewal permission for %s",
+    (status) => {
+      expect(relationForRenewal("pro", "pro", status)).toBe(false);
+    },
+  );
+  it("does not turn a different-tier choice or anonymous view into renewal", () => {
+    expect(relationForRenewal("business", "pro", "expired")).toBe(false);
+    expect(relationForRenewal("pro", null, "active")).toBe(false);
   });
 });

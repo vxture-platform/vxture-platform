@@ -488,3 +488,32 @@ describe("updateProductTx —— 组合取「送来的 ∪ 库里的」", () => 
     expect(e.field).toBe("layer");
   });
 });
+
+// ============================================================================
+// Registered upstream requirements
+// ============================================================================
+describe("integration requirement declarations", () => {
+  it.each([null, {}, { atlas: true, runos: false }, { atlas: null }])(
+    "accepts nullable explicit dependencies: %j",
+    (integrationRequirements) => {
+      expect(() =>
+        validateWrite({ integrationRequirements }, { requireCore: false }),
+      ).not.toThrow();
+    },
+  );
+  it.each([
+    [],
+    true,
+    "required",
+    { unknown: false },
+    { atlas: "false" },
+    { runos: 0 },
+  ])("rejects malformed declarations: %j", (integrationRequirements) => {
+    expect(() =>
+      validateWrite(
+        { integrationRequirements } as unknown as ProductWriteBody,
+        { requireCore: false },
+      ),
+    ).toThrow();
+  });
+});

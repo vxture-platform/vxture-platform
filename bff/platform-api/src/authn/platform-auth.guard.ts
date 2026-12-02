@@ -141,10 +141,25 @@ export class PlatformAuthGuard implements CanActivate {
     ) {
       throw new UnauthorizedException("invalid_token");
     }
+    const channel = claims["release_channel"];
+    const clientId = claims["client_id"];
+    if (
+      (channel !== undefined || clientId !== undefined) &&
+      ((channel !== "stable" && channel !== "beta" && channel !== "canary") ||
+        typeof clientId !== "string" ||
+        !clientId)
+    ) {
+      throw new UnauthorizedException("invalid_token");
+    }
     const orgId = claims["org_id"];
     const workspaceId = claims["workspace_id"];
     req.s2sCaller = {
       productCode: act.sub,
+      ...(typeof clientId === "string" &&
+      (channel === "stable" || channel === "beta" || channel === "canary")
+        ? { clientId, releaseChannel: channel }
+        : {}),
+
       ...(typeof claims["sub"] === "string" ? { subject: claims["sub"] } : {}),
       mode: claims["mode"] === "obo" ? "obo" : "service",
       orgId: typeof orgId === "string" ? orgId : null,

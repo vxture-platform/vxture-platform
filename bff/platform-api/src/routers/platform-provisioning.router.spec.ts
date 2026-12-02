@@ -17,6 +17,7 @@
  * @author AI-Generated
  * @date 2026-09-17
  */
+import { ProvisioningAckConflict } from "@vxture/service-provisioning";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import type { LegacyAuthUsageService } from "../platform/legacy-auth-usage.service";
 import type { PlatformProvisioningService } from "../platform/platform-provisioning.service";
@@ -31,7 +32,9 @@ const PRODUCT_ID = "3d9f0c1e-0000-4000-8000-0000000000aa";
 const DELIVERY = "9c1f0000-0000-4000-8000-00000000000d";
 
 /** `recordAck` 的真实返回是可空的——平台从没下过开通令时回 null。 */
-type AckResult = { ackedAt: string; replayed: boolean } | null;
+type AckResult =
+  | import("@vxture/service-provisioning").ProvisioningAckResult
+  | null;
 type RecordAckMock = Mock<(input: unknown) => Promise<AckResult>>;
 type ResolveProductMock = Mock<(code: string) => Promise<string | null>>;
 
@@ -40,6 +43,9 @@ function makeRouter(
     async (): Promise<AckResult> => ({
       ackedAt: "2026-09-17T00:00:00.000Z",
       replayed: false,
+      seq: null,
+      currentSeq: 1,
+      binding: "legacy",
     }),
   ),
   resolveProductId: ResolveProductMock = vi.fn(
@@ -129,6 +135,9 @@ describe("POST /provisioning/ack", () => {
         async (): Promise<AckResult> => ({
           ackedAt: "2026-09-16T08:00:00.000Z",
           replayed: true,
+          seq: null,
+          currentSeq: 1,
+          binding: "legacy",
         }),
       ),
     );
@@ -296,5 +305,102 @@ describe("parseAckBody —— 读不出来就抛，不给默认值", () => {
         detail: "not-an-object",
       }).detail,
     ).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// Version and channel binding
+// ============================================================================
+describe("ACK generation protocol", () => {
+  it("passes explicit seq with signed stable binding and returns authoritative generation", async () => {
+    const { router, recordAck } = makeRouter(
+      vi.fn(
+        async (): Promise<AckResult> => ({
+          ackedAt: "at",
+          replayed: false,
+          seq: 2,
+          currentSeq: 2,
+          binding: "bound",
+        }),
+      ),
+    );
+    expect(
+      await router.ack(
+        { workspace_id: WS_TOKEN, product: "karda", status: "ready", seq: 2 },
+        { ...s2s("karda"), clientId: "registered", releaseChannel: "stable" },
+      ),
+    ).toMatchObject({
+      seq: 2,
+      current_seq: 2,
+      binding: "bound",
+      release_channel: "stable",
+    });
+    expect(recordAck).toHaveBeenCalledWith(
+      expect.objectContaining({ seq: 2, releaseChannel: "stable" }),
+    );
+  });
+  it.each([undefined, "beta", "canary"] as const)(
+    "cannot submit a versioned ACK from %s",
+    async (releaseChannel) => {
+      const { router, recordAck } = makeRouter();
+      const caller = {
+        ...s2s("karda"),
+        ...(releaseChannel ? { clientId: "client", releaseChannel } : {}),
+      };
+      const err = await rejection(
+        router.ack(
+          { workspace_id: WS_TOKEN, product: "karda", status: "ready", seq: 2 },
+          caller,
+        ),
+      );
+      expect((err as { getStatus: () => number }).getStatus()).toBe(403);
+      expect(recordAck).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    "PROVISIONING_ACK_STALE",
+    "PROVISIONING_ACK_STATE_CONFLICT",
+    "PROVISIONING_ACK_DELIVERY_INVALID",
+    "PROVISIONING_ACK_REPLAY_CONFLICT",
+  ] as const)("returns distinct 409 %s", async (code) => {
+    const { router } = makeRouter(
+      vi.fn(async () => {
+        throw new ProvisioningAckConflict(code, 3);
+      }),
+    );
+    const err = await rejection(
+      router.ack(
+        { workspace_id: WS_TOKEN, product: "karda", status: "ready", seq: 2 },
+        { ...s2s("karda"), clientId: "karda", releaseChannel: "stable" },
+      ),
+    );
+    expect(err).toMatchObject({ status: 409 });
+    expect((err as { getStatus: () => number }).getStatus()).toBe(409);
+    expect((err as { getResponse: () => unknown }).getResponse()).toMatchObject(
+      { code, current_seq: 3, retryable: false },
+    );
+  });
+  it.each([0, -1, 1.2, "2", null, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects malformed seq %j",
+    (seq) => {
+      expect(() =>
+        parseAckBody({
+          workspace_id: WS_TOKEN,
+          product: "karda",
+          status: "ready",
+          seq,
+        }),
+      ).toThrow("seq_must_be_positive_safe_integer");
+    },
+  );
+  it("does not infer generation from detail.seq", () => {
+    expect(
+      parseAckBody({
+        workspace_id: WS_TOKEN,
+        product: "karda",
+        status: "ready",
+        detail: { seq: 999 },
+      }),
+    ).not.toHaveProperty("seq");
   });
 });

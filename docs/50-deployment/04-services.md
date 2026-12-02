@@ -186,7 +186,7 @@ docker compose up -d
 
 ## 端口
 
-端口取号唯一源 = [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)；**本仓文档不再保存端口数值**。
+端口取号唯一源 = [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)；**本仓文档不再保存端口数值**。
 
 此前这里有一张「端口分配总表」，值早已过时，且与它自己在文末链接的权威文档直接矛盾——2026-08-13 撤除。
 
@@ -205,4 +205,4 @@ NestJS BFF / Server 服务需实现健康检查端点（返回 200）。
 
 - `docs/50-deployment/02-infrastructure.md` — 数据目录与底层配置
 - `docs/50-deployment/01-environments.md` — env 文件职责、变量归属和重复项禁止清单
-- 端口取号唯一源 = [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)；**本仓文档不再保存端口数值**。
+- 端口取号唯一源 = [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)；**本仓文档不再保存端口数值**。

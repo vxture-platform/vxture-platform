@@ -207,7 +207,9 @@ export function LoginClientsSection({
                   }}
                 >
                   <option value="client_secret_basic">机密客户端</option>
-                  <option value="none">公共客户端</option>
+                  <option value="none" disabled={d.realm === "workforce"}>
+                    公共客户端
+                  </option>
                 </NativeSelect>
               </FormField>
 
@@ -358,8 +360,10 @@ export function LoginClientsSection({
                 <ToggleRow
                   id={`${clientFieldId(i, "pkceRequired")}-switch`}
                   label="强制 PKCE"
-                  checked={isPublic || d.pkceRequired}
-                  disabled={!canManage || isPublic}
+                  checked={
+                    isPublic || d.realm === "workforce" || d.pkceRequired
+                  }
+                  disabled={!canManage || isPublic || d.realm === "workforce"}
                   onChange={(v) => update(i, { pkceRequired: v })}
                 />
               </FormField>

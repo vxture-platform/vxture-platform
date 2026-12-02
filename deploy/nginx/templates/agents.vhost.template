@@ -29,7 +29,14 @@ server {
     listen 80;
     listen [::]:80;
     server_name *.vxture.com;
-    return 301 https://$host$request_uri;
+    if ($vx_product_edge_dynamic = 0) { return 308 https://$host$request_uri; }
+    resolver 127.0.0.11 valid=30s ipv6=off;
+    location / {
+        proxy_pass http://$vx_product_upstream$request_uri;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
 }
 
 server {
@@ -64,7 +71,7 @@ server {
     # 没登记边缘上游的子域：与 00-default.conf 同样的 444，不给任何回应。
     # 放在 server 层而不是 location 层：证书握手已经发生（通配证书对任何子域都成立），
     # 这一步是**路由**判定，不是 TLS 判定。
-    if ($vx_agent_upstream = "") {
+    if ($vx_product_upstream = "") {
         return 444;
     }
 
@@ -81,12 +88,12 @@ server {
     }
 
     location / {
-        proxy_pass http://$vx_agent_upstream$request_uri;
+        proxy_pass http://$vx_product_upstream$request_uri;
         proxy_http_version 1.1;
 
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host  $host;
 

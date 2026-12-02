@@ -67,8 +67,13 @@ BEGIN
     JOIN session.oidc_session_clients b ON b.client_id=r.client_id
       AND b.release_channel=r.release_channel AND b.logout_uri=r.logout_uri
     JOIN session.auth_sessions s ON s.sid=b.sid
+    JOIN appoidc.oidc_clients c ON c.client_id=r.client_id AND c.realm=r.realm
     WHERE s.user_id=NEW.user_id AND s.realm=NEW.realm AND r.realm=NEW.realm AND s.status='active'
       AND s.expires_at>clock_timestamp() AND (NEW.sid IS NULL OR s.sid=NEW.sid)
+      AND (c.client_kind='platform' OR (c.client_kind='product'
+        AND (NEW.product_id IS NULL OR NEW.product_id=c.product_id)
+        AND (NEW.org_id IS NULL OR NEW.org_id=s.active_org_id)
+        AND (NEW.workspace_id IS NULL OR NEW.workspace_id=s.active_workspace_id)))
     ORDER BY r.stream_id
   LOOP
     UPDATE session.identity_change_streams SET last_sequence=last_sequence+1
@@ -203,3 +208,14 @@ $$;
 CREATE OR REPLACE TRIGGER trg_portal_identity AFTER INSERT OR UPDATE OR DELETE ON tenancy.customer_portals
 FOR EACH ROW EXECUTE FUNCTION session.capture_portal_identity();
 REVOKE ALL ON FUNCTION session.capture_portal_identity() FROM PUBLIC;
+
+-- Existing operator registration roles may manage explicit scopes, never event facts.
+DO $$ DECLARE role_name text; BEGIN
+  FOREACH role_name IN ARRAY ARRAY['platform_svc','svc_opera_bff'] LOOP
+    IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN
+      EXECUTE format('GRANT USAGE ON SCHEMA session TO %I',role_name);
+      EXECUTE format('GRANT SELECT,INSERT ON session.identity_recovery_streams,session.identity_change_streams,session.identity_change_receivers TO %I',role_name);
+      EXECUTE format('GRANT UPDATE(enabled) ON session.identity_recovery_streams,session.identity_change_streams,session.identity_change_receivers TO %I',role_name);
+    END IF;
+  END LOOP;
+END; $$;

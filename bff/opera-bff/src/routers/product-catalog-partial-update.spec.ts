@@ -231,3 +231,26 @@ describe("updateProductTx · 缺席即不改", () => {
     expect(t.seen().some((s) => /UPDATE product\./.test(s))).toBe(false);
   });
 });
+
+describe("dependency declaration partial updates", () => {
+  it("preserves declarations when the field is omitted", async () => {
+    const t = makeRouter();
+    await t.update(DETAIL_PAGE_BODY);
+    expect(t.writes("integration_requirements")).toBe(false);
+  });
+  it("writes an explicit dependency set, and allows resetting it to unknown", async () => {
+    for (const integrationRequirements of [
+      { atlas: true, runos: false },
+      null,
+    ]) {
+      const t = makeRouter();
+      await t.update({ ...DETAIL_PAGE_BODY, integrationRequirements });
+      expect(t.writes("integration_requirements")).toBe(true);
+      expect(t.params().at(-1)).toEqual(
+        integrationRequirements == null
+          ? null
+          : JSON.stringify(integrationRequirements),
+      );
+    }
+  });
+});

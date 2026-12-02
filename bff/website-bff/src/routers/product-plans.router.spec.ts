@@ -345,3 +345,33 @@ describe("ProductPlansRouter", () => {
     expect(query.mock.calls[0]?.[1]).toEqual(["arda"]);
   });
 });
+
+describe("public metric display names", () => {
+  it("projects managed names only for the published plan quotas in the ladder query", async () => {
+    const { pool, query } = makePool(
+      [ARDA],
+      [
+        {
+          ...PRO_ROW,
+          quota: { "kb.max": 200 },
+          quota_labels: { "kb.max": "知识库数量" },
+        },
+      ],
+    );
+    const result = await new ProductPlansRouter(pool).getProductPlans("arda");
+    expect(result.plans[0]?.quotaLabels).toEqual({ "kb.max": "知识库数量" });
+    expect(result.plans[0]?.quota).toEqual({ "kb.max": 200 });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1]?.[0]).toContain(
+      "FROM product.metric_catalog mc",
+    );
+    expect(query.mock.calls[1]?.[0]).toContain("pc.quota ? mc.metric_key");
+  });
+  it("leaves missing names empty, without manufacturing a second metric registry", async () => {
+    const { pool } = makePool([ARDA], [PRO_ROW]);
+    expect(
+      (await new ProductPlansRouter(pool).getProductPlans("arda")).plans[0]
+        ?.quotaLabels,
+    ).toEqual({});
+  });
+});

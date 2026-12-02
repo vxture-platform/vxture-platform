@@ -164,17 +164,20 @@
     },
     "quotaLabels": {
       "dataset_max": "数据集",
-      "datasource_max": "数据源",
-      "service_endpoint_max": "服务端点",
+      "datasource_max": "数据连接数量",
+      "service_endpoint_max": "服务发布数量",
       "storage_bytes": "存储空间",
-      "ai_credit": "AI Credits",
-      "service_api_call": "API 调用额度",
-      "quality_check_run": "质量检查额度",
+      "ai_credit": "AI credits/月",
+      "service_api_call": "服务调用次数/月",
+      "quality_check_run": "质量检查次数/月",
       "retention_days": "数据保留（天）",
       "sync_frequency": "同步频率",
       "varda_enabled": "varda 助手",
       "varda_readonly": "varda 助手只读",
-      "seat_max": "席位"
+      "seat_max": "席位",
+      "member_max": "席位",
+      "kb_max": "知识库数量",
+      "binding_max": "数据连接数量"
     },
     "featureLabels": {
       "governance_quality": "数据质量治理",
@@ -220,7 +223,11 @@
     "inviteRequest": "申请邀请",
     "inviteRequestSubject": "{product} {plan} 邀请订阅申请",
     "inviteHolder": "我已有邀请",
-    "inviteClose": "关闭"
+    "inviteClose": "关闭",
+    "byContract": "按合同约定",
+    "renew": "续订当前套餐",
+    "subscriptionReadError": "当前订阅读取失败，请重试后继续。",
+    "subscriptionChecking": "正在核对当前订阅"
   },
   "comingSoon": {
     "eyebrow": "Coming Soon",

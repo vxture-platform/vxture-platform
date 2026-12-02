@@ -191,3 +191,9 @@ export type {
   InventoryScope,
   InventorySnapshot,
 } from "./repository/inventory.repository";
+
+export { buildWorkspaceResourceOverview } from "./service/workspace-resource-overview";
+export type {
+  WorkspaceResourceTotal,
+  WorkspaceResourceOverview,
+} from "./service/workspace-resource-overview";

@@ -74,6 +74,7 @@ import {
   type ProductState,
 } from "./lifecycle";
 import type { ClientRecord, WebhookRecord } from "./onboarding-model";
+import { summarizeLaunchChecks } from "./launch-summary";
 
 /** `GET /api/products/:id/checklist` 的一行（opera-bff `ChecklistItemRecord`）。 */
 export interface ChecklistEntry {
@@ -99,10 +100,15 @@ export interface LaunchDrawerProduct {
   productCode: string;
   productName: string;
   state: ProductState;
-  /** 承诺等级；`stable` = 环节④已完成。 */
+  /** Release classification; it does not establish checklist completion. */
   releaseStage: string;
   origin: string;
   originProvider: string | null;
+  integrationMode?: "platform_managed" | "login_only";
+  integrationRequirements?: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
 }
 
 export interface LaunchDrawerProps {
@@ -121,7 +127,13 @@ export interface LaunchDrawerProps {
   readonly onLaunched: () => Promise<void>;
 }
 
-type RowStatus = "pass" | "fail" | "pending" | "unchecked" | "probing";
+type RowStatus =
+  | "pass"
+  | "fail"
+  | "pending"
+  | "unchecked"
+  | "probing"
+  | "skipped";
 
 const STATUS_META: Record<RowStatus, { label: string; tone: StatusBadgeTone }> =
   {
@@ -129,6 +141,7 @@ const STATUS_META: Record<RowStatus, { label: string; tone: StatusBadgeTone }> =
     fail: { label: "未通过", tone: "danger" },
     /* 只给人工项用：等运营按对方回报勾。它不是猜——这一项在这一屏就能确认。 */
     pending: { label: "待确认", tone: "warning" },
+    skipped: { label: "不适用", tone: "neutral" },
     unchecked: { label: "未检查", tone: "neutral" },
     /* 「自动」不写进标签:旁边的「平台实测」徽标已经说了，而现有四个标签都是三字，
        六字会把徽标撑成两倍宽。 */
@@ -293,7 +306,9 @@ function buildRows(
     const auto = isAutoDeterminedChecklistItem(item.itemCode);
     const live = liveByItem.get(item.itemCode);
     let status: RowStatus;
-    if (!auto) {
+    if (live?.status === "skipped" || live?.status === "pending") {
+      status = live.status;
+    } else if (!auto) {
       status = item.isSatisfied ? "pass" : "pending";
     } else if (live) {
       status = live.status === "pass" ? "pass" : "fail";
@@ -311,7 +326,12 @@ function buildRows(
       required: item.isRequired,
       status,
       what: meta?.what ?? "",
-      detail: auto ? (live?.detail ?? remarkDetail(item.remark)) : null,
+      detail:
+        live?.status === "skipped" || live?.status === "pending"
+          ? live.detail
+          : auto
+            ? (live?.detail ?? remarkDetail(item.remark))
+            : null,
       remedy: live && live.status !== "pass" ? live.remedy : null,
       ...(live?.href ? { href: live.href } : {}),
       confirmedAt: !auto && item.isSatisfied ? item.checkedAt : null,
@@ -332,11 +352,13 @@ function buildRows(
       required: !meta.advisory,
       /* advisory 项没通过时画「待确认」不画红:它报的是事实，不是准入条件。 */
       status: live
-        ? live.status === "pass"
-          ? "pass"
-          : meta.advisory
-            ? "pending"
-            : "fail"
+        ? live.status === "skipped" || live.status === "pending"
+          ? live.status
+          : live.status === "pass"
+            ? "pass"
+            : meta.advisory
+              ? "pending"
+              : "fail"
         : "unchecked",
       what: "",
       detail: live ? live.detail : running ? "探测中…" : null,
@@ -364,29 +386,23 @@ interface StageView {
   state: StageState;
 }
 
-/**
- * 四个环节的完成判据。**完成不只看这一屏的项**：环节②的完成是「已上线」这一事实——
- * 一个早就上线的产品即便②里有人工项没勾，也不该把它退回上线前；同理环节④看的是
- * 承诺等级已是正式版。当前环节 = 第一个没完成的；再往后的锁着。
- */
-function buildStages(rows: Row[], product: LaunchDrawerProduct): StageView[] {
-  const launched = !canLaunchFrom(product.state);
+/** Release state never substitutes for passing required evidence. */
+function buildStages(rows: Row[]): StageView[] {
   const byKey = (k: ChecklistStage) => rows.filter((r) => r.stage === k);
   const openOf = (list: Row[]) =>
-    list.filter((r) => r.required && r.status !== "pass");
-  const doneByFact: Record<ChecklistStage, boolean> = {
-    configure: launched || openOf(byKey("configure")).length === 0,
-    prelaunch: launched,
-    publish: byKey("publish").some(
-      (r) => r.key === "plan_published" && r.status === "pass",
-    ),
-    verify: product.releaseStage === "stable",
-  };
+    list.filter(
+      (r) => r.required && r.status !== "pass" && r.status !== "skipped",
+    );
+  const summary = summarizeLaunchChecks(rows);
   let currentTaken = false;
   return CHECKLIST_STAGES.map((s) => {
     const list = byKey(s.key);
     let state: StageState;
-    if (doneByFact[s.key] && !currentTaken) state = "done";
+    if (
+      summary.stages.find((stage) => stage.key === s.key)?.complete &&
+      !currentTaken
+    )
+      state = "done";
     else if (!currentTaken) {
       state = "current";
       currentTaken = true;
@@ -449,7 +465,10 @@ export function LaunchDrawer({
       if (persist) {
         await Promise.all(
           results
-            .filter((r) => r.itemCode)
+            .filter(
+              (r) =>
+                r.itemCode && r.status !== "skipped" && r.status !== "pending",
+            )
             .map((r) =>
               api
                 .patch(`/api/products/${product.id}/checklist/${r.itemCode}`, {
@@ -523,7 +542,9 @@ export function LaunchDrawer({
         stageGatesLaunch(stageOfResult(r)),
       );
       if (!allPassed(launchResults)) {
-        const failed = launchResults.filter((r) => r.status !== "pass").length;
+        const failed = launchResults.filter(
+          (r) => r.status !== "pass" && r.status !== "skipped",
+        ).length;
         toast({
           tone: "danger",
           title: `${failed} 项实测未通过，未上线`,
@@ -544,7 +565,12 @@ export function LaunchDrawer({
       const { ours, theirs } = pendingBySide(
         items.map((i) => ({
           itemCode: i.itemCode,
-          isRequired: i.isRequired,
+          isRequired:
+            i.isRequired &&
+            !results.some(
+              (result) =>
+                result.itemCode === i.itemCode && result.status === "skipped",
+            ),
           /* gate 必须带上：缺席时 gatesLaunch 按 launch 兜底，stable 门的项会被算进来。 */
           ...(i.gate ? { gate: i.gate } : {}),
           isSatisfied: i.isSatisfied,
@@ -640,7 +666,8 @@ export function LaunchDrawer({
   const launchChecks =
     checks?.filter((c) => (c.scope ?? "launch") === "launch") ?? null;
   const rows = buildRows(checklist, launchChecks, running);
-  const stages = buildStages(rows, product);
+  const stages = buildStages(rows);
+  const summary = summarizeLaunchChecks(rows);
   const current = stages.find((s) => s.state === "current") ?? null;
 
   function toggleStage(key: ChecklistStage) {
@@ -688,7 +715,10 @@ export function LaunchDrawer({
                 去处理
               </Button>
             ) : null}
-            {row.source === "manual" && row.item && canManage ? (
+            {row.source === "manual" &&
+            row.status !== "skipped" &&
+            row.item &&
+            canManage ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -889,11 +919,16 @@ export function LaunchDrawer({
                 : current
                   ? `当前环节 ${current.no} / ${CHECKLIST_STAGES.length} · ${current.title}${
                       current.open.length === 0
-                        ? " —— 全部通过"
+                        ? " —— 等待必需检查证据"
                         : ` —— 还差 ${current.open.length} 项`
                     }`
-                  : "四个环节全部完成 —— 已是正式版"}
+                  : "四个环节的必需检查全部通过"}
             </p>
+            {summary.failed > 0 || summary.pending > 0 ? (
+              <p className="text-body-small text-muted-foreground">
+                {summary.failed} 项未通过，{summary.pending} 项待确认或待检查。
+              </p>
+            ) : null}
             <p className="text-body-small text-muted-foreground">
               {checkedAt
                 ? `实测于 ${checkedAt}。实测只读平台自己的存储，不向对方端点发任何请求。`

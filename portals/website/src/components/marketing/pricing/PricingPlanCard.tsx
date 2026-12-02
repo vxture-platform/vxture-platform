@@ -57,6 +57,7 @@ import { usePlanLabels } from "./plan-labels";
 import { InviteSubscribeDialog } from "./InviteSubscribeDialog";
 import {
   displayedPrice,
+  relationForRenewal,
   formatPrice,
   monthlyEquivalent,
   yearlySavings,
@@ -105,6 +106,8 @@ export function PricingPlanCard({
   selected,
   onSelect,
   currentTier = null,
+  subscriptionStatus = null,
+  subscriptionPending = false,
   pendingOrder = null,
   fractionDigits = 2,
   sunset = false,
@@ -128,6 +131,8 @@ export function PricingPlanCard({
    * 再下单，而不是被系统替客户挑一档直接结账。
    */
   currentTier?: string | null;
+  subscriptionStatus?: string | null;
+  subscriptionPending?: boolean;
   /**
    * 同产品进行中的订单（owner 2026-09-27）。有值时：订单那一档 CTA 变「查看订单状态」
    * 直达 console 的订单状态页，其余档禁用「已有订单进行中」——一产品同时只能有一张
@@ -162,6 +167,11 @@ export function PricingPlanCard({
 
   const shown = displayedPrice(plan, cycle);
   const isContact = shown === null;
+  const canRenew = relationForRenewal(
+    plan.tier,
+    currentTier,
+    subscriptionStatus,
+  );
   const isFree = shown !== null && shown.price.amount === 0;
   const isPaid = shown !== null && shown.price.amount > 0;
   // 与当前档的相对位置（五档阶梯 @shared TIERS）；当前档未知或不在阶梯里 → 一律按未订阅。
@@ -201,7 +211,7 @@ export function PricingPlanCard({
      深链同一口径）；已有当前档的按 upgrade 进去，console 那边按意图落位。 */
   const isInvite = plan.access === "invite";
   const [inviteOpen, setInviteOpen] = useState(false);
-  /* 没挂价的邀请档（如只谈价的企业档）也要能开弹窗：深链不带周期，console 端 cycle 可选。 */
+  // Unpriced tiers always contact sales; only priced invitation tiers open the dialog.
   const inviteConsoleHref = buildConsoleSubscribeUrl(
     locale,
     productCode,
@@ -225,8 +235,9 @@ export function PricingPlanCard({
       fractionDigits,
     );
 
-  const seatsLabel =
-    plan.seats === null
+  const seatsLabel = isContact
+    ? t("byContract")
+    : plan.seats === null
       ? null
       : plan.seats === UNLIMITED
         ? t("seats.unlimited")
@@ -362,7 +373,7 @@ export function PricingPlanCard({
 
           {/* CTA + 脚注 */}
           <div className="mt-4">
-            {isContact && !isInvite ? (
+            {isContact ? (
               (notice ?? (
                 <Button asChild variant="outline" className="w-full">
                   <a
@@ -397,6 +408,33 @@ export function PricingPlanCard({
                   {t("pendingOrder.blocked")}
                 </Button>
               )
+            ) : subscriptionPending ? (
+              <Button variant="outline" className="w-full" disabled>
+                {t("subscriptionChecking")}
+              </Button>
+            ) : canRenew ? (
+              (notice ??
+              (frozenLabel ? (
+                <Button variant="outline" className="w-full" disabled>
+                  {frozenLabel}
+                </Button>
+              ) : (
+                <Button asChild variant="outline" className="w-full">
+                  <a
+                    href={buildConsoleSubscribeUrl(
+                      locale,
+                      productCode,
+                      "renew",
+                      plan.tier,
+                      shown?.unit,
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {t("renew")}
+                  </a>
+                </Button>
+              )))
             ) : relation === "current" || relation === "lower" ? (
               <Button variant="outline" className="w-full" disabled>
                 {relation === "current" ? t("currentPlan") : t("lowerPlan")}
@@ -481,7 +519,7 @@ export function PricingPlanCard({
       </Card>
       {/* 邀请弹窗挂在卡片旁边而不是卡片里：Card 自己有 onClick / onKeyDown（选中态），
         portal 里的事件会沿 React 树冒回去。Dialog 根本身不占 DOM，栅格不多一格。 */}
-      {isInvite ? (
+      {isInvite && !isContact ? (
         <InviteSubscribeDialog
           open={inviteOpen}
           onOpenChange={setInviteOpen}

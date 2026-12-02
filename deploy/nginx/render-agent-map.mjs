@@ -28,7 +28,7 @@
  * ── 失败时怎么办：保留上一版，不写空表 ──
  * 读不到库就写出一个空表，后果是**所有已接入的智能体一起 444**——把一次读库失败
  * 放大成一次全线故障。所以：
- *   · 目标文件已存在 → 保留它，告警，退出码 0（同步流程继续，nginx 用旧表照常服务）；
+ *   · 目标文件已存在 → 保留它，告警，退出码 1（同步流程继续，nginx 用旧表照常服务）；
  *   · 目标文件不存在（首次） → 写一个空表，让 `nginx -t` 能过（include 的文件必须存在），
  *     并告警。此时本来也没有任何智能体在服务。
  * 两种情况都**不中断部署**：边缘同步脚本还要渲其余十几份 vhost，为了一张可选的
@@ -38,7 +38,7 @@
  * 环境：DATABASE_URL（与 seed 同一份 .env）
  */
 
-import { writeFileSync, existsSync } from "node:fs";
+import { writeFileSync, existsSync, renameSync } from "node:fs";
 import process from "node:process";
 
 const OUT = process.argv[2];
@@ -57,7 +57,7 @@ function degrade(why) {
     console.warn(`  ⚠ 智能体路由表渲染失败（${why}）——写出空表占位：${OUT}`);
     console.warn("    include 的文件必须存在，否则 nginx -t 直接失败。");
   }
-  process.exit(0);
+  process.exit(1);
 }
 
 const url = process.env.DATABASE_URL;
@@ -68,7 +68,7 @@ if (!url) degrade("DATABASE_URL 未设置");
  *
  * 这不是风格选择:部署时 pg 装在 `/tmp/vxture-db/node_modules` 并靠 `NODE_PATH`
  * 指过去(与 seed 同一手法),而 **NODE_PATH 是 CJS 的机制,ESM 的 import() 不认它**。
- * 用 import() 的话,渲染器在生产上会**每次都走降级分支**——而降级是退出码 0 + 一句
+ * 用 import() 的话,渲染器在生产上会**每次都走降级分支**——而降级是退出码 1 + 一句
  * 告警,部署照常绿,边缘永远没有任何一个智能体被渲进去。
  * 本地按容器的形态跑过才发现:直接 `node` 跑一次,报的就是「pg 模块不可用」。
  */
@@ -113,9 +113,11 @@ try {
    一个带空格或分号的值会让 nginx -t 失败，而那时人已经离开登记现场了。
    这里拒绝掉并点名是哪一行，比让 nginx 报一句语法错有用得多。 */
 const SHAPE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}$/;
-const DOMAIN_SHAPE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const DOMAIN_SHAPE =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 const lines = [];
 const rejected = [];
+const domains = new Set();
 for (const { product_code: code, domain, edge_upstream: up } of rows) {
   if (!SHAPE.test(up)) {
     rejected.push(`${code} 的上游 → ${JSON.stringify(up)}`);
@@ -128,12 +130,18 @@ for (const { product_code: code, domain, edge_upstream: up } of rows) {
     rejected.push(`${code} 的域名 → ${JSON.stringify(domain)}`);
     continue;
   }
+  if (domains.has(domain)) {
+    rejected.push(`${code}: duplicate edge domain`);
+    continue;
+  }
+  domains.add(domain);
   lines.push(`${domain} ${up};`);
 }
 
 if (rejected.length) {
   console.warn(`  ⚠ ${rejected.length} 条边缘上游形状不合法，已跳过：`);
   for (const r of rejected) console.warn(`      ${r}`);
+  degrade("Invalid or conflicting registry; refusing partial routing table");
 }
 
 const body = [
@@ -144,6 +152,7 @@ const body = [
   "",
 ].join("\n");
 
-writeFileSync(OUT, body, "utf8");
+writeFileSync(`${OUT}.tmp`, body, { encoding: "utf8", mode: 0o600 });
+renameSync(`${OUT}.tmp`, OUT);
 console.log(`  渲染智能体路由表 → ${OUT}（${lines.length} 条）`);
-for (const l of lines) console.log(`      ${l}`);
+// Upstream addresses are infrastructure data; do not dump the routing table.

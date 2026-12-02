@@ -164,17 +164,20 @@
     },
     "quotaLabels": {
       "dataset_max": "Datasets",
-      "datasource_max": "Data sources",
-      "service_endpoint_max": "Service endpoints",
+      "datasource_max": "Data connections",
+      "service_endpoint_max": "Published services",
       "storage_bytes": "Storage",
-      "ai_credit": "AI Credits",
-      "service_api_call": "API call allowance",
-      "quality_check_run": "Quality check allowance",
+      "ai_credit": "AI credits/month",
+      "service_api_call": "Service calls/month",
+      "quality_check_run": "Quality checks/month",
       "retention_days": "Data retention (days)",
       "sync_frequency": "Sync frequency",
       "varda_enabled": "varda assistant",
       "varda_readonly": "varda assistant read-only",
-      "seat_max": "Seats"
+      "seat_max": "Seats",
+      "member_max": "Seats",
+      "kb_max": "Knowledge libraries",
+      "binding_max": "Data connections"
     },
     "featureLabels": {
       "governance_quality": "Data quality governance",
@@ -220,7 +223,11 @@
     "inviteRequest": "Request an invitation",
     "inviteRequestSubject": "{product} {plan} invitation request",
     "inviteHolder": "I have an invitation",
-    "inviteClose": "Close"
+    "inviteClose": "Close",
+    "byContract": "By contract",
+    "renew": "Renew current plan",
+    "subscriptionReadError": "Your subscription could not be loaded. Retry to continue.",
+    "subscriptionChecking": "Checking your subscription"
   },
   "comingSoon": {
     "eyebrow": "Coming Soon",
