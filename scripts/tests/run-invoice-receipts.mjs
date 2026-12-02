@@ -45,6 +45,13 @@ try {
   created = true;
   url.pathname = `/${database}`;
   fixture = new Pool({ connectionString: url.href });
+  // Historical service-role DDL can reference Opera before declaring its role.
+  // This isolated fixture never provisions login credentials or service access.
+  await fixture.query(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='svc_opera_bff') THEN
+      CREATE ROLE svc_opera_bff NOLOGIN;
+    END IF;
+  END $$;`);
   for (const path of files) {
     await fixture.query(
       execFileSync("git", ["show", `${base}:${path}`], {
