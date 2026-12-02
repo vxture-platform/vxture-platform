@@ -39,6 +39,9 @@ run_check() {
       echo "FAIL: $label: $result" >&2; exit 1;
     }
   fi
+  [[ "$result" != *'invalid regular expression'* ]] || {
+    echo "FAIL: $label used an unsupported Bash regular expression" >&2; exit 1;
+  }
   echo "PASS: $label"
 }
 check() {
@@ -62,6 +65,9 @@ check accept 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work,studio.ruyin.work\n' 'multiple 
 check accept 'CUSTOMER_PORTAL_HOSTS=old.invalid\nCUSTOMER_PORTAL_HOSTS=a.ruyin.work\n' 'last assignment wins'
 check accept 'CUSTOMER_PORTAL_HOSTS=""\n' 'empty host list on a fresh host'
 check reject 'CUSTOMER_PORTAL_HOSTS=admin.ruyin.work\n' 'reserved host remains rejected'
+check reject 'CUSTOMER_PORTAL_HOSTS=api123.ruyin.work\n' 'reserved numeric family remains rejected'
+check reject 'CUSTOMER_PORTAL_HOSTS=auth123.ruyin.work\n' 'authentication numeric family remains rejected'
+check accept 'CUSTOMER_PORTAL_HOSTS=studio12.ruyin.work\n' 'non-reserved numeric suffix remains supported'
 check reject 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work,a.ruyin.work\n' 'duplicate host remains rejected'
 check reject 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work;echo injected\n' 'shell content remains rejected'
 check reject 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work.evil.example\n' 'foreign suffix remains rejected'

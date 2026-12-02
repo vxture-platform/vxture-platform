@@ -23,6 +23,32 @@ trap cleanup EXIT
 chmod 755 "$fixture"
 cp "$DEPLOY_DIR/nginx/conf.d/00-hardening.conf" "$fixture/candidate.conf"
 
+# Exercise the production rendering function without running host synchronization.
+eval "$(sed -n '/^render_nginx() {$/,/^}$/p' "$DEPLOY_DIR/scripts/20-sync-nginx-config.sh")"
+envsubst() { cat; }
+printf 'old\n' > "$fixture/atomic.conf"
+chmod 444 "$fixture/atomic.conf"
+old_inode="$(stat -c %i "$fixture/atomic.conf")"
+render_nginx "$fixture/candidate.conf" "$fixture/atomic.conf"
+cmp "$fixture/candidate.conf" "$fixture/atomic.conf"
+[ "$(stat -c %a "$fixture/atomic.conf")" = 444 ]
+[ "$(stat -c %i "$fixture/atomic.conf")" != "$old_inode" ]
+envsubst() { printf 'partial output'; return 1; }
+if render_nginx "$fixture/candidate.conf" "$fixture/atomic.conf"; then
+  echo 'FAIL: partial rendering unexpectedly passed' >&2; exit 1
+fi
+cmp "$fixture/candidate.conf" "$fixture/atomic.conf"
+[ "$(stat -c %a "$fixture/atomic.conf")" = 444 ]
+if compgen -G "$fixture/atomic.conf.tmp.*" >/dev/null; then
+  echo 'FAIL: rendering left temporary files' >&2; exit 1
+fi
+ln -s "$fixture/atomic.conf" "$fixture/linked.conf"
+if render_nginx "$fixture/candidate.conf" "$fixture/linked.conf"; then
+  echo 'FAIL: linked destination unexpectedly passed' >&2; exit 1
+fi
+unset -f envsubst render_nginx
+echo 'PASS: atomic rendering replaces read-only files and preserves failures and modes'
+
 # The former 50-request cap is a failing control, with the original zone keys.
 cat > "$fixture/legacy.conf" <<'CONF'
 map $server_port $vx_limit_key {
