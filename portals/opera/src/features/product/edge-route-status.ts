@@ -23,20 +23,27 @@ export interface EdgeRouteStatusView {
   asOf: string;
   publicVerification: "not_performed";
 }
+export type EdgeRouteLabelKey =
+  | EdgeRouteStatusView["state"]
+  | "unavailable"
+  | "unknown";
+
 /**
  * @param view - Explicit status read; null means observation unavailable.
- * @returns A conservative display label that cannot imply production acceptance.
+ * @returns A conservative translation key that cannot imply production acceptance.
  */
-export function edgeRouteLabel(view: EdgeRouteStatusView | null): string {
-  if (!view) return "路由状态读取失败";
-  return (
-    {
-      disabled: "已保存，动态同步未启用",
-      external: "独立域名，需单独接线验收",
-      pending: "已保存，等待节点应用",
-      stale: "节点状态陈旧，生效情况待核对",
-      failed: "节点应用失败",
-      applied: "节点已应用，公网仍待验收",
-    }[view.state] ?? "未知状态，待核对"
-  );
+export function edgeRouteLabel(
+  view: EdgeRouteStatusView | null,
+): EdgeRouteLabelKey {
+  if (!view) return "unavailable";
+  return [
+    "disabled",
+    "external",
+    "pending",
+    "stale",
+    "failed",
+    "applied",
+  ].includes(view.state)
+    ? view.state
+    : "unknown";
 }

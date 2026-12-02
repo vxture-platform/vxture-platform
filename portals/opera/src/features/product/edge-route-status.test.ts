@@ -7,6 +7,8 @@
  * @date 2026-12-01
  */
 import { describe, it, expect } from "vitest";
+import zh from "../../../messages/zh-CN.json";
+import en from "../../../messages/en-US.json";
 import { edgeRouteLabel, type EdgeRouteStatusView } from "./edge-route-status";
 describe("product edge status labels", () => {
   it.each([
@@ -20,14 +22,17 @@ describe("product edge status labels", () => {
     "does not claim public verification for %s",
     (state: EdgeRouteStatusView["state"]) => {
       const label = edgeRouteLabel({ state } as EdgeRouteStatusView);
-      expect(label).toBeTruthy();
-      expect(label).not.toContain("公网已通过");
+      expect(label).toBe(state);
+      expect(zh.productEdgeStatus[label]).toBeTruthy();
+      expect(en.productEdgeStatus[label]).toBeTruthy();
     },
   );
   it("retains explicit read failure instead of showing applied", () =>
-    expect(edgeRouteLabel(null)).toBe("路由状态读取失败"));
+    expect(edgeRouteLabel(null)).toBe("unavailable"));
   it("keeps provider application separate from public acceptance", () =>
     expect(
-      edgeRouteLabel({ state: "applied" } as EdgeRouteStatusView),
+      zh.productEdgeStatus[
+        edgeRouteLabel({ state: "applied" } as EdgeRouteStatusView)
+      ],
     ).toContain("公网仍待验收"));
 });

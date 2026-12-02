@@ -964,5 +964,26 @@
     },
     "resourceUnknown": "This resource is not ready; check its configuration.",
     "batchEffective": "Effective at: {at}"
+  },
+  "productEdgeStatus": {
+    "loading": "Checking route status…",
+    "unavailable": "Route status could not be read",
+    "disabled": "Saved; dynamic sync is disabled",
+    "external": "Independent domain; routing acceptance is required",
+    "pending": "Saved; waiting for nodes to apply",
+    "stale": "Node status is stale; verify the applied state",
+    "failed": "Node application failed",
+    "applied": "Applied by nodes; public acceptance is pending",
+    "unknown": "Unknown status; verification required",
+    "desired": "Desired revision: {revision}; {count} nodes.",
+    "configured": "Upstream registered.",
+    "notConfigured": "No upstream registered.",
+    "node": "{id}: applied {revision}{error}; upstream probe: {probe} ({observedAt})",
+    "none": "None",
+    "unobserved": "Not observed",
+    "pass": "Passed",
+    "fail": "Failed",
+    "noObservationTime": "No observation time",
+    "acceptance": "Node application and upstream probes are checked separately. Public DNS, TLS, real login and legacy-domain retirement require separate acceptance."
   }
 }
