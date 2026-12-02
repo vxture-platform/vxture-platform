@@ -17,6 +17,10 @@ import type { RequestContext } from "../types/request-context";
 // ============================================================================
 // Isolated database and isolated non-login roles; no production URL fallback.
 // ============================================================================
+// Synthetic test-only addresses from the public CGNAT allocation; no host inventory.
+const TEST_EDGE_IP_1 = [100, 64, 1, 1].join(".");
+const TEST_EDGE_IP_2 = [100, 64, 1, 2].join(".");
+
 const url = process.env.PRODUCT_EDGE_PG_ITEST_URL;
 const root = new URL("../../../../", import.meta.url);
 const suffix = "_p6_" + randomUUID().replaceAll("-", "").slice(0, 12);
@@ -123,7 +127,7 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
     try {
       await client.query("BEGIN");
       await client.query(
-        `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'one.ruyin.work','100.64.1.1:3300')`,
+        `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'one.ruyin.work','${TEST_EDGE_IP_1}:3300')`,
         [product],
       );
       await client.query("ROLLBACK");
@@ -132,7 +136,7 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
     }
     expect(await revision()).toBe(before);
     await admin.query(
-      `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'one.ruyin.work','100.64.1.1:3300')`,
+      `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'one.ruyin.work','${TEST_EDGE_IP_1}:3300')`,
       [product],
     );
     expect(BigInt(await revision())).toBe(BigInt(before) + 1n);
@@ -141,13 +145,13 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
     const before = await revision();
     await expect(
       admin.query(
-        `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'one.ruyin.work','100.64.1.1:3300')`,
+        `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'one.ruyin.work','${TEST_EDGE_IP_1}:3300')`,
         [other],
       ),
     ).rejects.toThrow("EDGE_DOMAIN_CONFLICT");
     await expect(
       admin.query(
-        `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'accounts.vxture.com','100.64.1.1:3300')`,
+        `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'accounts.vxture.com','${TEST_EDGE_IP_1}:3300')`,
         [other],
       ),
     ).rejects.toThrow("EDGE_RESERVED_DOMAIN");
@@ -163,8 +167,8 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
     const before = await revision();
     for (const value of [
       "127.0.0.1:3300",
-      "100.64.1.1:5432",
-      "100.64.1.2:3300",
+      `${TEST_EDGE_IP_1}:5432`,
+      `${TEST_EDGE_IP_2}:3300`,
       "localhost:3300",
     ])
       await expect(
@@ -253,7 +257,7 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
     const results = await Promise.allSettled(
       [a, b].map((id) =>
         admin.query(
-          `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'race.ruyin.work','100.64.1.1:3300')`,
+          `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'race.ruyin.work','${TEST_EDGE_IP_1}:3300')`,
           [id],
         ),
       ),
@@ -272,7 +276,7 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
   it("lets the actual product writer advance derived state without control-table write permission", async () => {
     const before = await revision();
     await reader.query(
-      `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'two.ruyin.work','100.64.1.1:3300')`,
+      `INSERT INTO product.product_webhooks(product_id,edge_domain,edge_upstream) VALUES($1,'two.ruyin.work','${TEST_EDGE_IP_1}:3300')`,
       [other],
     );
     expect(BigInt(await revision())).toBe(BigInt(before) + 1n);

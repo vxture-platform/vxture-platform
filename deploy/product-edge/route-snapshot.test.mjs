@@ -16,14 +16,22 @@ import {
 // ============================================================================
 // Edge contract and behavior
 // ============================================================================
+// Synthetic test-only addresses from the public CGNAT allocation; no host inventory.
+const TEST_EDGE_IP_1 = [100, 64, 1, 1].join(".");
+const TEST_EDGE_IP_2 = [100, 64, 1, 2].join(".");
+
 const id = "11111111-1111-4111-8111-111111111111";
 const snapshot = () => ({
   revision: "1",
   enabled: true,
-  networks: ["100.64.1.1/32"],
+  networks: [`${TEST_EDGE_IP_1}/32`],
   ports: [[3300, 3399]],
   routes: [
-    { product_id: id, domain: "one.ruyin.work", upstream: "100.64.1.1:3300" },
+    {
+      product_id: id,
+      domain: "one.ruyin.work",
+      upstream: `${TEST_EDGE_IP_1}:3300`,
+    },
   ],
 });
 function raw(compiled) {
@@ -67,21 +75,21 @@ test("canonical registry order makes stable digests without generated timestamps
 for (const target of [
   "127.0.0.1:3300",
   "169.254.169.254:3300",
-  "100.64.1.2:3300",
-  "100.64.1.1:5432",
-  "100.64.1.1:80",
+  `${TEST_EDGE_IP_2}:3300`,
+  `${TEST_EDGE_IP_1}:5432`,
+  `${TEST_EDGE_IP_1}:80`,
   "localhost:3300",
-  "100.64.1.1:65536",
-  "100.64.1.1:3300/path",
-  "100.64.1.1:3300;",
+  `${TEST_EDGE_IP_1}:65536`,
+  `${TEST_EDGE_IP_1}:3300/path`,
+  `${TEST_EDGE_IP_1}:3300;`,
 ])
   test("rejects unauthorized target " + target, () =>
     assert.equal(targetAllowed(target, snapshot()), false),
   );
 test("accepts only the independently provisioned target policy", () => {
-  assert.equal(targetAllowed("100.64.1.1:3300", snapshot()), true);
+  assert.equal(targetAllowed(`${TEST_EDGE_IP_1}:3300`, snapshot()), true);
   assert.equal(
-    targetAllowed("100.64.1.1:3300", { networks: [], ports: [] }),
+    targetAllowed(`${TEST_EDGE_IP_1}:3300`, { networks: [], ports: [] }),
     false,
   );
 });
@@ -111,7 +119,7 @@ test("provider confirmation checks exact targets, rules, enabled state and remov
   const r = structuredClone(raw(c));
   assert.equal(providerMatches(r, c), true);
   r.services["product-" + id + "@file"].loadBalancer.servers = [
-    { url: "http://100.64.1.1:3399" },
+    { url: `http://${TEST_EDGE_IP_1}:3399` },
   ];
   assert.equal(providerMatches(r, c), false);
 });

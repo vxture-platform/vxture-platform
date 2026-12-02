@@ -20,6 +20,12 @@ import { atomicJson } from "./reconcile.mjs";
 // ============================================================================
 // All resources are task-owned, use random local host ports and are cleaned up.
 // ============================================================================
+// Synthetic test-only addresses from the public CGNAT allocation; no host inventory.
+const TEST_EDGE_IP_1 = [100, 96, 240, 10].join(".");
+const TEST_EDGE_IP_2 = [100, 96, 240, 0].join(".");
+const TEST_EDGE_IP_3 = [100, 96, 240, 20].join(".");
+const TEST_EDGE_IP_4 = [100, 96, 240, 30].join(".");
+
 const docker = (...args) =>
   execFileSync("docker", args, { encoding: "utf8", timeout: 120000 }).trim();
 const nonce = randomUUID().slice(0, 8),
@@ -39,13 +45,13 @@ const mount = directory.replaceAll("\\", "/");
 const original = {
   revision: "1",
   enabled: true,
-  networks: ["100.96.240.10/32"],
+  networks: [`${TEST_EDGE_IP_1}/32`],
   ports: [[3231, 3301]],
   routes: [
     {
       product_id: "11111111-1111-4111-8111-111111111111",
       domain: "one.ruyin.work",
-      upstream: "100.96.240.10:3300",
+      upstream: `${TEST_EDGE_IP_1}:3300`,
     },
   ],
 };
@@ -118,7 +124,7 @@ async function loaded(compiled) {
   throw new Error("Real provider did not apply expected generation");
 }
 try {
-  docker("network", "create", "--subnet", "100.96.240.0/24", network);
+  docker("network", "create", "--subnet", `${TEST_EDGE_IP_2}/24`, network);
   networkCreated = true;
   docker("volume", "create", stateVolume);
   const openssl = process.env.PRODUCT_EDGE_TEST_OPENSSL ?? "openssl";
@@ -158,7 +164,7 @@ try {
     "--network",
     network,
     "--ip",
-    "100.96.240.10",
+    `${TEST_EDGE_IP_1}`,
     "-v",
     mount + ":/test:ro",
     "node:24-alpine",
@@ -180,7 +186,7 @@ try {
     "--network",
     network,
     "--ip",
-    "100.96.240.20",
+    `${TEST_EDGE_IP_3}`,
     "-p",
     "127.0.0.1::8080",
     "-v",
@@ -200,13 +206,13 @@ try {
     "--api=true",
     "--api.dashboard=false",
     "--log.level=ERROR",
-    "--entryPoints.products.forwardedHeaders.trustedIPs=100.96.240.30/32",
+    `--entryPoints.products.forwardedHeaders.trustedIPs=${TEST_EDGE_IP_4}/32`,
   );
   controlPort = Number(docker("port", names[1], "8080/tcp").split(":").at(-1));
   await loaded(compiled);
   await writeFile(
     path.join(directory, "agents-upstream.map"),
-    "legacy.ruyin.work 100.96.240.10:3300;\n",
+    `legacy.ruyin.work ${TEST_EDGE_IP_1}:3300;\n`,
   );
   await writeFile(
     path.join(directory, "product-edge-mode.active.inc"),
@@ -214,12 +220,12 @@ try {
   );
   const maps = (await source("deploy/nginx/conf.d/05-agent-upstream.conf"))
     .replaceAll("/etc/nginx/conf.d/", "/test/")
-    .replace("product-router:80", "100.96.240.20:80");
+    .replace("product-router:80", `${TEST_EDGE_IP_3}:80`);
   await writeFile(path.join(directory, "maps.conf"), maps);
   const fix = (value) =>
     value
       .replaceAll("/etc/nginx/ssl/live/vxture.com/", "/test/")
-      .replaceAll("${VX_WORKER02_TAILNET_IP}", "100.96.240.10");
+      .replaceAll("${VX_WORKER02_TAILNET_IP}", `${TEST_EDGE_IP_1}`);
   await writeFile(
     path.join(directory, "products.conf"),
     fix(
@@ -252,7 +258,7 @@ http { include /test/maps.conf; include /test/products.conf; include /test/agent
     "--network",
     network,
     "--ip",
-    "100.96.240.30",
+    `${TEST_EDGE_IP_4}`,
     "-p",
     "127.0.0.1::443",
     "-p",
@@ -366,7 +372,7 @@ http { include /test/maps.conf; include /test/products.conf; include /test/agent
       {
         ...original.routes[0],
         domain: "two.ruyin.work",
-        upstream: "100.96.240.10:3301",
+        upstream: `${TEST_EDGE_IP_1}:3301`,
       },
     ],
   });

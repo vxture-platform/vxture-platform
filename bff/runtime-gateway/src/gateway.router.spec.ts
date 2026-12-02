@@ -57,17 +57,15 @@ it("HTTP keeps session credentials server-side and enforces the rpsid guard", as
           requestId,
         }),
       ),
-    get = vi
-      .fn()
-      .mockImplementation(async (key: string) =>
-        key.includes(":sess:")
-          ? JSON.stringify({
-              sid: "central",
-              accessToken: desktopToken,
-              desktopScope: { tenantId: "org", workspaceId: "workspace" },
-            })
-          : null,
-      );
+    get = vi.fn().mockImplementation(async (key: string) =>
+      key.includes(":sess:")
+        ? JSON.stringify({
+            sid: "central",
+            accessToken: desktopToken,
+            desktopScope: { tenantId: "org", workspaceId: "workspace" },
+          })
+        : null,
+    );
   @Module({
     controllers: [GatewayRouter],
     providers: [

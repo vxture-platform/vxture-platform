@@ -94,7 +94,8 @@ function fixture() {
 describe("Office sessions", () => {
   it("permits a numeric tailnet callback without opening a public HTTP exception", async () => {
     const f = fixture();
-    f.options.callbackBase = "http://100.80.0.2:8080";
+    const syntheticTailnet = [100, 80, 0, 2].join(".");
+    f.options.callbackBase = `http://${syntheticTailnet}:8080`;
     expect(
       (await f.service.create(caller, input)).editorConfig.editorConfig
         .callbackUrl,

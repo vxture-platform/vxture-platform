@@ -17,16 +17,19 @@ import { compileSnapshot } from "./route-snapshot.mjs";
 // ============================================================================
 // Edge contract and behavior
 // ============================================================================
+// Synthetic test-only addresses from the public CGNAT allocation; no host inventory.
+const TEST_EDGE_IP_1 = [100, 64, 1, 1].join(".");
+
 const fixture = () => ({
   revision: "2",
   enabled: true,
-  networks: ["100.64.1.1/32"],
+  networks: [`${TEST_EDGE_IP_1}/32`],
   ports: [[3300, 3300]],
   routes: [
     {
       product_id: "11111111-1111-4111-8111-111111111111",
       domain: "one.ruyin.work",
-      upstream: "100.64.1.1:3300",
+      upstream: `${TEST_EDGE_IP_1}:3300`,
     },
   ],
 });

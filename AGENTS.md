@@ -17,7 +17,7 @@
 | **注释规范**     | 文件头模板、JSDoc 格式、分区注释、英文注释要求                                                        | `docs/40-implementation/ai/03-coding-comments.md`                                                                   |
 | **编码规则**     | 包边界约束、层职责、AI 行为规范                                                                       | `docs/40-implementation/ai/01-coding-rules.md`                                                                      |
 | **代码风格**     | TypeScript 约定、命名规则、导出风格                                                                   | `docs/40-implementation/ai/02-coding-style.md`                                                                      |
-| **端口分配**     | 分层分块、取号规则、新 Agent 登记流程                                                                 | [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)（**唯一源**，仓内不存副本）      |
+| **端口分配**     | 分层分块、取号规则、新 Agent 登记流程                                                                 | [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)（**唯一源**，仓内不存副本）           |
 | **产品接入通则** | 跨仓接口规范：C1 入站身份 / C1 出站换票 / C2 权益 / C3 用量与 Webhook、API 形状 MUST 全集、三产品通道 | [产品接入通则（飞书）](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)（**唯一源**，仓内不存副本） |
 | **产品接入范本** | 应用侧接入实现与检查，与通则成对维护                                                                  | [产品接入范本（飞书）](https://vxturestudio.feishu.cn/wiki/VRi0wAooni0Kjnkj4PrcnHqNnlc)（**唯一源**，仓内不存副本） |
 | **BFF 数据访问** | Pool 注入、req.user、auth 委托签发、Schema 速查                                                       | `docs/40-implementation/ai/05-bff-data-access-guide.md`                                                             |

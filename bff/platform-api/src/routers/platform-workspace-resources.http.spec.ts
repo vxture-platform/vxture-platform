@@ -378,7 +378,9 @@ describe.skipIf(!url)("workspace resources signed HTTP + PostgreSQL", () => {
         const result = await client.query(sql, params);
         if (sql.includes("from metering.quota_pools qp") && !changed) {
           changed = true;
-          await admin.query("UPDATE metering.usage_gauges SET value=999,observed_at=observed_at+interval '1 second'");
+          await admin.query(
+            "UPDATE metering.usage_gauges SET value=999,observed_at=observed_at+interval '1 second'",
+          );
         }
         return result;
       },
@@ -390,7 +392,9 @@ describe.skipIf(!url)("workspace resources signed HTTP + PostgreSQL", () => {
     } finally {
       await client.query("ROLLBACK");
       client.release();
-      await admin.query("UPDATE metering.usage_gauges SET value=355,observed_at=observed_at+interval '1 second'");
+      await admin.query(
+        "UPDATE metering.usage_gauges SET value=355,observed_at=observed_at+interval '1 second'",
+      );
     }
   });
   it("does not overwrite equal-time gauge conflicts under concurrency", async () => {
