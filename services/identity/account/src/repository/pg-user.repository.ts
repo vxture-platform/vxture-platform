@@ -453,7 +453,8 @@ export class PgUserRepository implements UserReadRepository {
           const subjects = identities.rows
             .filter((item) => item.provider === target)
             .map((item) => item.provider_subject)
-            .sort();
+            // Match the proof issuer's UTF-16 order independently of locale.
+            .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
           if (
             JSON.stringify(subjects) !==
             JSON.stringify(expected.identitySubjects ?? [])
