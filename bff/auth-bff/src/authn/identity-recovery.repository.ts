@@ -175,6 +175,64 @@ export class IdentityRecoveryRepository {
     );
   }
 
+  /**
+   * @param clientId - Authenticated confidential RP client.
+   * @param issuer - Configured issuer, not a request value.
+   * @returns Explicit capability state without granting access or listing subjects.
+   */
+  async capabilities(clientId: string, issuer: string) {
+    const result = await this.pool.query<{
+      realm: string;
+      release_channel: string;
+      environment: string | null;
+      recovery: boolean;
+      changes: boolean;
+      receiver: boolean;
+    }>(
+      `select c.realm,c.release_channel,s.environment,
+        coalesce(s.enabled and s.issuer=$2 and s.realm=c.realm and s.release_channel=c.release_channel
+          and c.slo_participation='back_channel' and s.logout_uri=c.back_channel_logout_uri,false) as recovery,
+        coalesce(ch.enabled,false) as changes,coalesce(r.enabled,false) as receiver
+       from appoidc.oidc_clients c left join session.identity_recovery_streams s on s.client_id=c.client_id
+       left join session.identity_change_streams ch on ch.stream_id=s.stream_id
+       left join session.identity_change_receivers r on r.stream_id=s.stream_id
+       where c.client_id=$1 and c.status='active' and c.token_endpoint_auth_method='client_secret_basic'
+       and (c.client_kind='platform' or exists(select 1 from product.products p where p.id=c.product_id and p.status='active' and p.deleted_at is null))`,
+      [clientId, issuer],
+    );
+    const row = result.rows[0];
+    if (!row) throw recoveryError("INVALID_CLIENT", 401);
+    const realmEnabled =
+      row.realm === "customer" ||
+      process.env.WORKFORCE_IDENTITY_SYNC_ENABLED === "true";
+    return {
+      issuer,
+      audience: clientId,
+      realm: row.realm,
+      release_channel: row.release_channel,
+      environment: row.environment,
+      profiles: {
+        "logout-v1": realmEnabled && row.recovery,
+        "changes-v1": realmEnabled && row.recovery && row.changes,
+      },
+      push_enabled:
+        realmEnabled &&
+        row.recovery &&
+        row.changes &&
+        row.receiver &&
+        process.env.IDENTITY_CHANGE_DELIVERY_ENABLED === "true",
+      semantics: "invalidation_only",
+      cursor_retention_seconds: WINDOW,
+      delivery: {
+        content_type: "application/jwt",
+        jwt_type: "vxture-identity-event+jwt",
+        ack_status: 204,
+        retry_window_seconds: 86400,
+      },
+      polling: "recovery_on_start_or_gap_only",
+    };
+  }
+
   private async read<T>(
     clientId: string,
     issuer: string,
@@ -192,7 +250,7 @@ export class IdentityRecoveryRepository {
           and c.status='active' and c.token_endpoint_auth_method='client_secret_basic'
           and c.release_channel=s.release_channel and c.slo_participation='back_channel'
           and c.back_channel_logout_uri=s.logout_uri
-          ${profile === "changes-v1" ? "and c.client_kind='platform'" : ""}`,
+          ${profile === "changes-v1" ? "and (c.client_kind='platform' or (c.client_kind='product' and exists (select 1 from product.products p where p.id=c.product_id and p.deleted_at is null and p.status='active')))" : ""}`,
         [clientId, issuer],
       );
       const stream = result.rows[0];

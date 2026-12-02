@@ -71,7 +71,7 @@ export class IdentityDeliveryRepository {
       join session.identity_recovery_streams s on s.stream_id=r.stream_id and s.enabled
       join appoidc.oidc_clients c on c.client_id=s.client_id
       where r.stream_id=$1 and r.receiver_uri=$2 and r.enabled and c.realm=s.realm and s.realm IN ('customer','workforce')
-        and (s.realm='customer' or $3::boolean) and c.client_kind='platform' and c.status='active' and c.token_endpoint_auth_method='client_secret_basic'
+        and (s.realm='customer' or $3::boolean) and (c.client_kind='platform' or (c.client_kind='product' and exists(select 1 from product.products p where p.id=c.product_id and p.status='active' and p.deleted_at is null))) and c.status='active' and c.token_endpoint_auth_method='client_secret_basic'
         and c.slo_participation='back_channel' and c.release_channel=s.release_channel and c.back_channel_logout_uri=s.logout_uri`,
       [
         job.stream_id,

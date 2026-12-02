@@ -34,7 +34,7 @@
 | [`14-site-takeover.md`](./14-site-takeover.md)                           | **站点接管**         | 平台维护 / 临时门户两档的机制、切换命令、四处对账守卫；边缘层换对外形态，不发版                                                                                        |
 | [`15-idp-internal-token-cutover.md`](./15-idp-internal-token-cutover.md) | **内部口令分家切换** | IdP 内部面改认 `IDP_INTERNAL_TOKEN`（四容器）、产品面留 `AUTH_INTERNAL_TOKEN`：铸钥匙 → 派发 → 重建窗口 → 41-verify → worker-02 半径探针 → 功能验证 → 收尾，每步带证明 |
 
-**端口分配** → [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)（**唯一源**，部署文档只引用，不重复定义）
+**端口分配** → [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)（**唯一源**，部署文档只引用，不重复定义）
 
 ---
 

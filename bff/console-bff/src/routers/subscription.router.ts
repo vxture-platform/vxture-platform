@@ -44,6 +44,7 @@ import {
   type DiscountEffect,
 } from "@vxture/service-promotion";
 import {
+  buildWorkspaceResourceOverview, // ⚠️ 跨层引用: shared workspace resource projection.
   MeteringReadService, // ⚠️ 跨层引用: reuse the period-aware domain resource read service.
   OrderService,
   SubscriptionService,
@@ -891,34 +892,9 @@ export class SubscriptionRouter {
     if (!req.tenant) throw new UnauthorizedException("租户上下文缺失");
     const workspaceId = await this.resolveRequestWorkspace(req.tenant);
 
-    // Product C2 views can repeat shared pools. Read workspace sources once,
-    // preserving domain period resets and storage's gauge semantics.
-    const { pools, gauges } =
-      await this.metering.getQuotaOverviewRows(workspaceId);
-    const metric = (key: string, gauge: boolean): QuotaMetricView => {
-      const rows = pools.filter((pool) => pool.metricKey === key);
-      const result = {
-        limit: rows.reduce((sum, pool) => sum + pool.quotaLimit, 0),
-        used: gauge
-          ? gauges
-              .filter((row) => row.metricKey === key)
-              .reduce((sum, row) => sum + row.value, 0)
-          : rows.reduce((sum, pool) => sum + pool.effectiveUsed, 0),
-      };
-      if (
-        Object.values(result).some(
-          (value) => !Number.isSafeInteger(value) || value < 0,
-        )
-      )
-        throw new ServiceUnavailableException(
-          "Resource overview is unavailable",
-        );
-      return result;
-    };
-    return {
-      storage: metric("storage.bytes", true),
-      aiCredit: metric("ai.credit", false),
-    };
+    return buildWorkspaceResourceOverview(
+      await this.metering.getQuotaOverviewRows(workspaceId),
+    );
   }
 
   // --------------------------------------------------------------------------

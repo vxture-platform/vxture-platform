@@ -30,6 +30,8 @@ export interface ProductPlanPrice {
 }
 
 export interface ProductPlanOption {
+  /** Optional managed metric names; published numerical grants are unchanged. */
+  quotaLabels?: Record<string, string>;
   planCode: string;
   planName: string;
   description: string | null;

@@ -1,0 +1,76 @@
+# @package @vxture/product-edge
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-01
+# Opt-in infrastructure stack. No public host ports, certificates or Docker socket.
+name: vx-product-edge
+services:
+  edge-state-init:
+    image: node:24-alpine
+    user: "0:0"
+    command:
+      [
+        sh,
+        -ec,
+        "mkdir -p /state/dynamic && chown 1000:1000 /state /state/dynamic && chmod 0700 /state /state/dynamic",
+      ]
+    volumes: [product-edge-state:/state]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    restart: "no"
+  product-router:
+    user: "1000:1000"
+    depends_on:
+      edge-state-init:
+        condition: service_completed_successfully
+    container_name: vx-product-router
+    image: ${PRODUCT_EDGE_TRAEFIK_IMAGE:?set reviewed Traefik version and digest}
+    restart: unless-stopped
+    command:
+      - --entryPoints.products.address=:80
+      - --entryPoints.control.address=:8080
+      - --providers.file.directory=/state/dynamic
+      - --providers.file.watch=true
+      - --providers.providersThrottleDuration=200ms
+      - --api=true
+      - --api.dashboard=false
+      - --log.level=ERROR
+      - --entryPoints.products.forwardedHeaders.trustedIPs=${PRODUCT_EDGE_TRUSTED_PROXIES:?set verified nginx peer IPs or CIDRs}
+    volumes:
+      - product-edge-state:/state:ro
+    networks: [vxture-prod, edge-control]
+    mem_limit: 128m
+    cpus: 0.5
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+  product-edge-controller:
+    depends_on:
+      edge-state-init:
+        condition: service_completed_successfully
+    container_name: vx-product-edge-controller
+    build: ./product-edge
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      DATABASE_URL: ${PRODUCT_EDGE_DATABASE_URL:?set dedicated enrolled node database credential}
+      EDGE_NODE_ID: ${PRODUCT_EDGE_NODE_ID:?set enrolled node id}
+    volumes:
+      - product-edge-state:/state
+    networks: [vxture-prod, edge-control]
+    mem_limit: 96m
+    cpus: 0.25
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  product-edge-state:
+networks:
+  vxture-prod:
+    external: true
+  edge-control:
+    internal: true

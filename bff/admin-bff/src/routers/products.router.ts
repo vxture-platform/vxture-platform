@@ -908,24 +908,58 @@ export class ProductsRouter {
           "Only an unpublished draft version can be edited",
         );
       }
-      /* 定价第二道门（owner 2026-10-04，与三个新码同批）：改价格与改配额是两类动作，
-         目录里各有自己的码。价格没有独立端点——它只经这一个 PATCH 落到
-         product.plan_prices——所以在同一请求里补判，判在任何写之前。
-
-         判据是「这次请求**改了**哪个周期的价格」，不是「请求里有没有 prices 字段」：
-         两个草稿编辑器（PlanDraftEditorPage / PlanVersionsPage）每次保存都把从详情
-         灌进表单的价格原样送回来（发布前也要重发一遍，否则未保存的改价会被静默丢掉），
-         按字段存在与否判门，只授 plan.manage 的角色连改配额都 403——门拆成了墙。
-         与库里已存的行逐周期比（金额按分比，列是 numeric(12,2)，详情下发的是
-         "99.00" 字符串）；比在 FOR UPDATE 之后，两个人同时改同一版时后到的那个看到
-         的是前一个已提交的价，不会拿着过期的表单值把别人刚改的价写回去。 */
-      if (Array.isArray(body.prices) && body.prices.length > 0) {
+      // Validate the complete feature set before any price or quota mutation.
+      const features =
+        body.features === undefined
+          ? undefined
+          : readStringArray(body.features, "features", 64);
+      if (
+        features?.some(
+          (key) => key.length > 128 || !/^[a-z][a-z0-9_.-]*$/.test(key),
+        )
+      ) {
+        throw new BadRequestException(
+          "features must contain valid capability keys (at most 128 characters)",
+        );
+      }
+      // Both editors submit their complete monthly/yearly CNY price set.
+      // Omission preserves prices; an empty set stops selling both cycles.
+      // Compare under the version lock so removing a cycle needs the same
+      // pricing permission as changing it, before any price or quota writes.
+      if (body.prices !== undefined) {
+        if (!Array.isArray(body.prices)) {
+          throw new BadRequestException("prices must be an array");
+        }
+        const prices = new Map<"month" | "year", number>();
+        for (const p of body.prices) {
+          const cycle = p?.cycleUnit;
+          if (cycle !== "month" && cycle !== "year") {
+            throw new BadRequestException(
+              `Invalid cycleUnit: ${String(cycle)}`,
+            );
+          }
+          if (prices.has(cycle)) {
+            throw new BadRequestException(`Duplicate cycleUnit: ${cycle}`);
+          }
+          const price = Number(p.price);
+          if (!Number.isFinite(price) || price < 0) {
+            throw new BadRequestException(`Invalid price for ${cycle}`);
+          }
+          // Reject silent database rounding of monetary input.
+          if (Math.round(price * 100) !== price * 100) {
+            throw new BadRequestException(
+              `价格最多两位小数（${cycle}：${String(p.price)}）`,
+            );
+          }
+          prices.set(cycle, price);
+        }
         const stored = await client.query<{
           cycle_unit: string;
           price: string;
         }>(
           `SELECT cycle_unit, price FROM product.plan_prices
-            WHERE plan_version_id = $1 AND cycle_count = 1 AND currency = 'CNY'`,
+            WHERE plan_version_id = $1 AND cycle_count = 1 AND currency = 'CNY'
+              AND cycle_unit IN ('month', 'year')`,
           [versionId],
         );
         const storedCents = new Map(
@@ -934,35 +968,24 @@ export class ProductsRouter {
             Math.round(Number(r.price) * 100),
           ]),
         );
-        const changesPrice = body.prices.some((p) => {
-          const have = storedCents.get(String(p.cycleUnit));
-          return (
-            have === undefined || have !== Math.round(Number(p.price) * 100)
+        const changesPrice =
+          storedCents.size !== prices.size ||
+          [...prices].some(
+            ([cycle, price]) =>
+              storedCents.get(cycle) !== Math.round(price * 100),
           );
-        });
         if (changesPrice) {
           assertCanManagePrices(req);
         }
-      }
-      if (Array.isArray(body.prices)) {
-        for (const p of body.prices) {
-          const cycle = p.cycleUnit;
-          if (cycle !== "month" && cycle !== "year") {
-            throw new BadRequestException(
-              `Invalid cycleUnit: ${String(cycle)}`,
-            );
-          }
-          const price = Number(p.price);
-          if (!Number.isFinite(price) || price < 0) {
-            throw new BadRequestException(`Invalid price for ${cycle}`);
-          }
-          // 资金类有且只有两位小数（owner 2026-09-03）：列已是 numeric(12,2)，
-          // 但多出来的小数由 PG 静默四舍五入等于改了运营录入的数——写侧直接拒绝。
-          if (Math.round(price * 100) !== price * 100) {
-            throw new BadRequestException(
-              `价格最多两位小数（${cycle}：${String(p.price)}）`,
-            );
-          }
+        const cycles = [...prices.keys()];
+        await client.query(
+          `DELETE FROM product.plan_prices
+            WHERE plan_version_id = $1 AND cycle_count = 1 AND currency = 'CNY'
+              AND cycle_unit IN ('month', 'year')
+              AND NOT (cycle_unit = ANY($2::text[]))`,
+          [versionId, cycles],
+        );
+        for (const [cycle, price] of prices) {
           await client.query(
             `INSERT INTO product.plan_prices
                (id, plan_version_id, cycle_unit, cycle_count, price, currency, created_at)
@@ -979,6 +1002,13 @@ export class ProductsRouter {
           `UPDATE product.plan_components SET quota = $2::jsonb
             WHERE plan_version_id = $1 AND component_role = 'primary'`,
           [versionId, JSON.stringify(body.quota)],
+        );
+      }
+      if (features !== undefined) {
+        await client.query(
+          `UPDATE product.plan_components SET features = $2::text[]
+            WHERE plan_version_id = $1 AND component_role = 'primary'`,
+          [versionId, features],
         );
       }
       await client.query("COMMIT");
@@ -2176,6 +2206,8 @@ export interface PlanVersionDetail extends PlanVersionSummary {
 }
 
 interface UpdateDraftVersionInput {
+  /** Replace only the unpublished primary component's feature keys. */
+  features?: unknown;
   prices?: { cycleUnit?: unknown; price?: unknown }[];
   /** 主组件 quota jsonb 整体替换；`_pricing.consumable_share`（α，product_330 §4.1）随其中。 */
   quota?: Record<string, unknown>;

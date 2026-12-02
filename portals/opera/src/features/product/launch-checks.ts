@@ -58,7 +58,7 @@ import { isEnabled } from "@/features/atlas/state";
 import { api, OperaApiError } from "@/lib/api";
 import { formatDateTime } from "@vxture-platform/shared";
 
-export type CheckStatus = "pass" | "fail" | "skipped";
+export type CheckStatus = "pass" | "fail" | "skipped" | "pending";
 
 /** 谁能让这一项通过。「对方」的项本页测不了，只会出现在检查单上。 */
 export type CheckSide = "ours" | "theirs";
@@ -127,6 +127,11 @@ interface ProductLike {
   productCode: string;
   origin: string;
   originProvider: string | null;
+  integrationMode?: "platform_managed" | "login_only";
+  integrationRequirements?: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
 }
 
 interface OidcClientLite {
@@ -190,6 +195,7 @@ interface IntegrationSignalsLite {
   login: { lastLoginAt: string; clientId: string } | null;
   clientLogins?: import("./connection-checks").ClientLoginEvidence[];
   entitlement: {
+    requestId?: string;
     lastSeenAt: string;
     via: string;
     workspaceId: string | null;
@@ -212,6 +218,10 @@ interface IntegrationSignalsLite {
     ackedAt: string;
     status: string;
     workspaceId: string;
+    version?: string | null;
+    currentVersion?: string | null;
+    binding?: string | null;
+    releaseChannel?: string | null;
   } | null;
   /** 回调投递：`status='delivered'` 的最近一行（判据是 status，不是空着没人写的 delivered_at）。 */
   delivery: {
@@ -315,7 +325,7 @@ function formatAt(iso: string, locale: string | undefined): string {
 
 /** 凭据的人话。`via` 来自 platform-api，词表就两个；其它值原样带出以免藏错。 */
 function describeVia(via: string): string {
-  if (via === "s2s") return "S2S 令牌";
+  if (via === "s2s") return "Bearer / S2S 令牌";
   if (via === "internal-auth") return "内部共享令牌";
   return via;
 }
@@ -689,27 +699,43 @@ export async function runLaunchChecks(
      *
      * **登录段不进同工作区判定**：`session.refresh_tokens` 没有 `workspace_id` 列（登录
      * 发生在选定工作区之前）。硬凑一个进去只会把一条本来成立的链判成失败。 */
+    const ackCurrent =
+      provisionAck?.binding === "bound" &&
+      provisionAck.releaseChannel === "stable" &&
+      typeof provisionAck.version === "string" &&
+      /^[1-9]\d*$/.test(provisionAck.version) &&
+      provisionAck.version === provisionAck.currentVersion;
     const chainWorkspaces = [
       provision?.workspaceId,
       delivery?.workspaceId,
+      provisionAck?.workspaceId,
       entitlement?.workspaceId ?? undefined,
     ].filter((w): w is string => typeof w === "string" && w !== "");
     const sameWorkspace =
       chainWorkspaces.length >= 2 &&
       chainWorkspaces.every((w) => w === chainWorkspaces[0]);
     const chainDone = Boolean(
-      login && provision && delivery && entitlement && consume,
+      login &&
+      provision &&
+      delivery &&
+      entitlement &&
+      consume &&
+      ackCurrent &&
+      provisionAck?.status === "ready",
     );
     results.push({
       id: "acceptance-chain",
       label: "端到端链路痕迹",
-      what: "登录 → 开通 → 权益 → 用量 → 回调投递，五段在平台侧各自留下的痕迹。仍然只给判断依据、不替人勾「端到端验收」：五段各自发生过，不等于同一个客户把一条链走完了。",
+      what: "登录 → 平台命令与产品 ACK → 权益 → 用量 → 回调投递，五段在平台侧各自留下的痕迹。仍然只给判断依据、不替人勾「端到端验收」：五段各自发生过，不等于同一个客户把一条链走完了。",
       side: "theirs",
       status: chainDone && sameWorkspace ? "pass" : "fail",
       detail: !chainDone
         ? `五段缺 ${[
             login ? null : "登录",
-            provision ? null : "开通",
+            provision ? null : "平台开通命令",
+            ackCurrent && provisionAck?.status === "ready"
+              ? null
+              : "当前版本产品 ready 回执",
             entitlement ? null : "权益拉取",
             consume ? null : "用量上报",
             delivery ? null : "回调投递",
@@ -747,19 +773,26 @@ export async function runLaunchChecks(
       id: "provision-ack",
       scope: "health",
       label: "开通回执",
-      what: "对方收到开通事件后，经 POST /provisioning/ack 报回「这个工作区的空间我建好了」。这一项只报事实，不挡上线——回执目前是次要约定，在产产品还没实现它。",
+      what: "平台命令、产品 ACK 与业务用量分别观察。ACK 仅在 stable 渠道且绑定当前生命周期版本时作为当前就绪证据；历史及未绑定回执保持待确认。",
       side: "theirs",
-      status: provisionAck && provisionAck.status === "ready" ? "pass" : "fail",
+      status:
+        !provisionAck || !ackCurrent
+          ? "pending"
+          : provisionAck.status === "ready"
+            ? "pass"
+            : "fail",
       advisory: true,
       detail: !provisionAck
-        ? "最近一次开通没有收到回执。这不是失败——平台此前从没要求过回执，对方也无从实现。"
-        : provisionAck.status === "ready"
-          ? `对方于 ${formatAt(provisionAck.ackedAt, opts.locale)} 回执:空间已就绪`
-          : `对方于 ${formatAt(provisionAck.ackedAt, opts.locale)} 回执:${provisionAck.status}——它说自己没建起来，去问对方为什么`,
+        ? "平台已下发开通命令，但尚无产品 ACK，产品就绪待确认；业务 C3 用量单独观察。"
+        : !ackCurrent
+          ? `历史或未绑定回执，当前版本待确认（回执 ${provisionAck.version ?? "未绑定"} / 当前 ${provisionAck.currentVersion ?? "未知"}）。`
+          : provisionAck.status === "ready"
+            ? `对方于 ${formatAt(provisionAck.ackedAt, opts.locale)} 回执:空间已就绪`
+            : `对方于 ${formatAt(provisionAck.ackedAt, opts.locale)} 回执:${provisionAck.status}——产品报告失败。`,
       remedy:
-        provisionAck && provisionAck.status === "ready"
+        provisionAck && ackCurrent && provisionAck.status === "ready"
           ? null
-          : "把《产品接入通则》的开通回执一节发给对方;它收到 tenant.provisioned 并建好空间后，用同一张 S2S 票调一次 POST /provisioning/ack。不接也能上线。",
+          : "把《产品接入通则》的开通回执一节发给对方;它收到 tenant.provisioned 并建好空间后，用 stable 客户端换取带渠道的 S2S 票，携带读取到的 seq 调 POST /provisioning/ack。不接也能上线。",
       href: entitlementsHref,
     });
     results.push({
@@ -769,7 +802,7 @@ export async function runLaunchChecks(
       side: "theirs",
       status: entitlement ? "pass" : "fail",
       detail: entitlement
-        ? `最近一次 ${formatAt(entitlement.lastSeenAt, opts.locale)}，经 ${describeVia(entitlement.via)}`
+        ? `最近一次 ${formatAt(entitlement.lastSeenAt, opts.locale)}，经 ${describeVia(entitlement.via)}；产品 ${product.productCode}；代报方 ${entitlement.reporter ?? "无"}；请求 ${entitlement.requestId ?? "未记录"}；环境 / 客户端未记录。观察窗口 30 天，最多一分钟采样；历史 legacy 累计单独显示。`
         : "最近 30 天内没有以这个产品码拉过权益。",
       remedy: entitlement
         ? null
@@ -789,7 +822,7 @@ export async function runLaunchChecks(
       side: "theirs",
       status: consume ? "pass" : "fail",
       detail: consume
-        ? `最近一次 ${formatAt(consume.lastEventAt, opts.locale)}，指标 ${consume.metricKey}`
+        ? `最近一次 ${formatAt(consume.lastEventAt, opts.locale)}，指标 ${consume.metricKey}；产品 ${product.productCode}；环境 / 客户端 / 认证方式未记录。观察窗口 90 天。`
         : "最近 90 天内没有这个产品的用量事件。",
       remedy: consume
         ? null
@@ -846,7 +879,7 @@ export async function runLaunchChecks(
     });
   }
 
-  return results;
+  return applyIntegrationApplicability(results, product);
 }
 
 /**
@@ -859,7 +892,10 @@ export function allPassed(results: readonly CheckResult[]): boolean {
   const counted = results.filter(
     (r) => !r.advisory && (r.scope ?? "launch") === "launch",
   );
-  return counted.length > 0 && counted.every((r) => r.status === "pass");
+  return (
+    counted.length > 0 &&
+    counted.every((r) => r.status === "pass" || r.status === "skipped")
+  );
 }
 
 /** 运行健康三态。**没有「未通过」这一档**——那是上线门的说法。 */
@@ -878,10 +914,98 @@ export type HealthVerdict = "healthy" | "degraded" | "unknown";
  * 把所有产品判成劣化。
  */
 export function healthVerdict(results: readonly CheckResult[]): HealthVerdict {
-  const counted = results.filter((r) => r.scope === "health" && !r.advisory);
+  const counted = results.filter(
+    (r) => r.scope === "health" && !r.advisory && r.status !== "skipped",
+  );
   if (counted.length === 0) return "unknown";
   if (counted.every((r) => r.status === "pass")) return "healthy";
   /* 一条都没有痕迹 = 没人用过（unknown）；有一些有、有一些没有 = 链断在中间（degraded）。
      两者的下一步完全不同：前者是「等客户来」，后者是「去查哪一段断了」。 */
   return counted.every((r) => r.status !== "pass") ? "unknown" : "degraded";
+}
+
+// ============================================================================
+// Explicit applicability; lack of a grant is not a dependency declaration.
+// ============================================================================
+export function applyIntegrationApplicability(
+  results: CheckResult[],
+  product: ProductLike,
+): CheckResult[] {
+  const loginOnly = product.integrationMode === "login_only";
+  const loginOnlyItems = new Set([
+    "webhook",
+    "c1_s2s",
+    "c2_entitlement",
+    "c3_metering",
+    "plan_published",
+    "tenant_subscribed",
+    "c1_s2s_declared",
+    "c2_entitlement_declared",
+    "c3_metering_declared",
+    "webhook_receiver_declared",
+  ]);
+  const expanded = [...results];
+  if (loginOnly)
+    for (const itemCode of [
+      "c1_s2s_declared",
+      "c2_entitlement_declared",
+      "c3_metering_declared",
+      "webhook_receiver_declared",
+    ]) {
+      expanded.push({
+        id: itemCode,
+        itemCode,
+        label: itemCode,
+        what: "",
+        side: "theirs",
+        status: "skipped",
+        detail: "不适用：产品已登记为仅统一登录。",
+        remedy: null,
+      });
+    }
+  return expanded.map((result) => {
+    const dependency =
+      result.id === "atlas-grants"
+        ? "atlas"
+        : result.id === "runos-grants"
+          ? "runos"
+          : null;
+    const required = dependency
+      ? product.integrationRequirements?.[dependency]
+      : undefined;
+    if (
+      (loginOnly &&
+        (dependency ||
+          loginOnlyItems.has(result.itemCode ?? result.id) ||
+          result.id === "provision-ack" ||
+          result.id === "acceptance-chain")) ||
+      required === false
+    )
+      return {
+        ...result,
+        status: "skipped",
+        detail: loginOnly
+          ? "不适用：产品已登记为仅统一登录。"
+          : `不适用：产品已明确登记不依赖 ${dependency}。`,
+        remedy: null,
+      };
+    if (dependency && required == null)
+      return {
+        ...result,
+        status: "pending",
+        detail: `依赖适用性未声明：请在产品登记中确认是否需要 ${dependency}。未授权不代表不需要。`,
+        remedy:
+          "由产品负责人确认真实依赖后，在产品登记中保存声明；不要为消除提示授予无用权限。",
+      };
+    if (result.id === "c1-s2s")
+      return {
+        ...result,
+        detail:
+          result.detail +
+          "；产品 " +
+          product.productCode +
+          "；观察窗口 90 天；环境 / 客户端未记录。",
+      };
+    return result;
+  });
 }

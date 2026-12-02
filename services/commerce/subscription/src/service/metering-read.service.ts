@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { Inject, Injectable } from "@nestjs/common";
 import { isIanaTimeZone } from "@vxture-platform/shared";
 import { PgMeteringReadRepository } from "../repository/pg-metering-read.repository";
@@ -114,14 +115,12 @@ export class MeteringReadService {
     };
   }
 
-  /** 配额总览三路一次往返(池 / 水位切片 / 共享策略)。 */
-  async getQuotaOverviewRows(workspaceId: string): Promise<QuotaOverviewRows> {
-    const [pools, gauges, sharing] = await Promise.all([
-      this.repo.listActivePools(workspaceId),
-      this.repo.listGauges(workspaceId),
-      this.repo.listSharingPolicies(workspaceId),
-    ]);
-    return { pools, gauges, sharing };
+  /** Read workspace sources from one consistent database snapshot. */
+  async getQuotaOverviewRows(
+    workspaceId: string,
+    client?: PoolClient,
+  ): Promise<QuotaOverviewRows> {
+    return this.repo.readQuotaOverview(workspaceId, client);
   }
 
   /**

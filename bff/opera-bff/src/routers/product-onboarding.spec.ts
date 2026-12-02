@@ -574,3 +574,42 @@ describe("路由上的 step-up 标注", () => {
     ).toBeUndefined();
   });
 });
+
+// ============================================================================
+// A product can register independent customer and workforce channels.
+// ============================================================================
+describe("client realm and channel uniqueness", () => {
+  it("allows workforce stable beside customer stable", () => {
+    const plan = planClients(
+      [
+        {
+          clientId: "acme-operations",
+          realm: "workforce",
+          redirectUris: [CALLBACK],
+        },
+      ],
+      [record()],
+    );
+    expect(plan.creates).toHaveLength(1);
+    expect(plan.touchesSecurity).toBe(true);
+  });
+  it("rejects a second workforce stable client", () => {
+    expect(() =>
+      planClients(
+        [
+          {
+            clientId: "other-operations",
+            realm: "workforce",
+            redirectUris: [CALLBACK],
+          },
+        ],
+        [record({ clientId: "acme-operations", realm: "workforce" })],
+      ),
+    ).toThrow();
+  });
+  it("cannot mutate an existing customer's realm", () => {
+    expect(() =>
+      planClients([{ clientId: "acme", realm: "workforce" }], [record()]),
+    ).toThrow();
+  });
+});

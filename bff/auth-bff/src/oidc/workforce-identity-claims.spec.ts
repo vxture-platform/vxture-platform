@@ -31,6 +31,7 @@ function build(email: string | null, emailVerified: boolean | undefined) {
   };
   const client = {
     clientId: "operator-app",
+    productCode: null as string | null,
     realm: "workforce",
     tokenEndpointAuthMethod: "none",
     accessTokenTtl: 300,
@@ -96,7 +97,7 @@ function build(email: string | null, emailVerified: boolean | undefined) {
       })),
     },
   });
-  return { service, issueAccessToken, sign, customers };
+  return { service, issueAccessToken, sign, customers, client };
 }
 
 // ============================================================================
@@ -163,5 +164,48 @@ describe("workforce email verification claims", () => {
       expect(claims).not.toHaveProperty("email");
       expect(claims).not.toHaveProperty("email_verified");
     }
+  });
+});
+
+// ============================================================================
+// Product workforce authentication carries no platform management delegation.
+// ============================================================================
+describe("product operations identity isolation", () => {
+  it("omits platform role and tenant context from operations RP tokens", async () => {
+    const t = build("operator@example.test", true);
+    t.client.productCode = "karda";
+    await t.service.tokenWithAuthCode(
+      { clientId: "operator-app" },
+      { code: "code", redirectUri: REDIRECT, codeVerifier: VERIFIER },
+    );
+    const token = t.issueAccessToken.mock.calls[0]?.[0];
+    expect(token).toMatchObject({ extra: { account_status: "active" } });
+    expect(token?.extra).not.toHaveProperty("operator_role");
+    expect(token).not.toHaveProperty("activeOrg");
+    expect(token).not.toHaveProperty("activeWorkspace");
+  });
+  it("refuses customer or platform S2S delegation from an operations RP", async () => {
+    const t = build(null, false);
+    const exchange = vi.fn();
+    Object.assign(t.service, {
+      authClient: async () => ({
+        realm: "workforce",
+        productCode: "karda",
+        tokenEndpointAuthMethod: "client_secret_basic",
+      }),
+      tokenExchangeSvc: { exchange },
+    });
+    await expect(
+      t.service.tokenExchange(
+        { clientId: "karda-operations", clientSecret: "secret" },
+        {
+          audience: "atlas",
+          subjectToken: undefined,
+          workspaceId: "workspace",
+          orgId: undefined,
+        },
+      ),
+    ).rejects.toThrow("invalid_scope");
+    expect(exchange).not.toHaveBeenCalled();
   });
 });

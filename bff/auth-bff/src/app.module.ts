@@ -41,6 +41,8 @@ import { HumanCaptchaService } from "./authn/human-captcha.service";
 import { CaptchaRouter } from "./routers/captcha.router";
 import { GovernanceController } from "./governance/governance.controller";
 import { TokenModule } from "./token/token.module";
+import { ProductIdentityReadService } from "./oidc/product-identity-read.service";
+import { ProductIdentityReadRouter } from "./routers/product-identity-read.router";
 import { OidcService } from "./oidc/oidc.service";
 import { AppScopeResolver } from "./oidc/app-scope.resolver";
 import { TokenExchangeService } from "./oidc/token-exchange.service";
@@ -115,6 +117,7 @@ import { customerNotificationsProvider } from "./notifications/customer-notifica
     AuthnController,
     GovernanceController,
     OidcRouter,
+    ProductIdentityReadRouter,
     AccountsLoginRouter,
     OperatorWebauthnRouter,
     OperatorSelfRouter,
@@ -137,6 +140,7 @@ import { customerNotificationsProvider } from "./notifications/customer-notifica
     AccountReauthenticationService,
     HumanCaptchaService,
     OidcService,
+    ProductIdentityReadService,
     AppScopeResolver,
     TokenExchangeService,
     operationsPoolProvider,

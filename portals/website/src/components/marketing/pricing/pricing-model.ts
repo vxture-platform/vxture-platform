@@ -47,6 +47,7 @@ export interface PlanPrice {
 }
 
 export interface PricingPlan {
+  quotaLabels?: Record<string, string>;
   tier: string;
   planCode: string;
   /** product.plans.plan_name */
@@ -79,11 +80,13 @@ export type CompareCell =
   | { kind: "unlimited" }
   | { kind: "number"; value: number }
   | { kind: "bytes"; value: number }
-  | { kind: "text"; value: string };
+  | { kind: "text"; value: string }
+  | { kind: "contract" };
 
 export interface ComparisonRow {
   /** 配额键或功能键（展示文案由 i18n 字典映射，缺词条回落键名） */
   key: string;
+  managedLabel?: string | undefined;
   /** 每档一列，顺序与 plans 一致 */
   cells: CompareCell[];
 }
@@ -129,18 +132,17 @@ const TIER_AUDIENCE: Record<string, PlanAudience> = {
   enterprise: "private",
 };
 
-/**
- * 对比表里已知配额键的展示顺序：先席位与容量类硬上限，再月度池，再档位级
- * 开关。**不是白名单**——阶梯里出现的每个键都会渲染，这里没列的排在后面按
- * 字母序。
- */
+/** Customer highlights lead with seats, storage and AI; unknown keys sort last. */
 const QUOTA_KEY_ORDER = [
   "seat.max",
+  "member.max",
+  "storage.bytes",
+  "ai.credit",
+  "kb.max",
+  "binding.max",
   "dataset.max",
   "datasource.max",
   "service_endpoint.max",
-  "storage.bytes",
-  "ai.credit",
   "service.api.call",
   "quality.check.run",
   "retention.days",
@@ -174,7 +176,9 @@ export function buildPricingModel(
    * 由卡片把 CTA 换成「停售中」，不在这里截。
    */
   if (data.product.releaseStage === "preview") return null;
-  const plans = data.plans.map(toPricingPlan);
+  const plans = data.plans.map((option) =>
+    toPricingPlan(option, data.product!.code),
+  );
   // 标题按 locale 取名，与 /products 的 catalogDisplayName 同判：中文页用产品主名
   // product_name（「专注训练智能体」），英文页用副名 nick（品牌/英文名）。此前无条件
   // nick 优先——vxtpl 的 nick 就是 "Vxtpl"，中文页标题成了机器码
@@ -195,7 +199,18 @@ export function buildPricingModel(
   };
 }
 
-function toPricingPlan(option: ProductPlanOption): PricingPlan {
+function toPricingPlan(
+  option: ProductPlanOption,
+  productCode: string,
+): PricingPlan {
+  // These products sell capacity tiers; omit their obsolete internal controls.
+  const restrictedDisplay = productCode === "arda" || productCode === "karda";
+  const hidden = new Set([
+    "retention.days",
+    "sync.frequency",
+    "varda.enabled",
+    "varda.readonly",
+  ]);
   return {
     tier: option.tier,
     planCode: option.planCode,
@@ -203,9 +218,18 @@ function toPricingPlan(option: ProductPlanOption): PricingPlan {
     description: option.description ?? null,
     monthly: pickPrice(option.prices, "month"),
     yearly: pickPrice(option.prices, "year"),
-    seats: option.seats,
-    features: [...option.features],
-    quota: option.quota ?? {},
+    seats: option.prices.length === 0 ? null : option.seats,
+    quotaLabels: option.quotaLabels ?? {},
+    features: option.features.filter(
+      (key) =>
+        !restrictedDisplay ||
+        (key !== "governance.custom" && !key.startsWith("varda.")),
+    ),
+    quota: Object.fromEntries(
+      Object.entries(option.quota ?? {}).filter(
+        ([key]) => !restrictedDisplay || !hidden.has(key),
+      ),
+    ),
     audience: TIER_AUDIENCE[option.tier] ?? "person",
     access: option.access,
   };
@@ -241,7 +265,14 @@ function buildComparison(plans: PricingPlan[]): ComparisonGroup[] {
       id: "quota",
       rows: quotaKeys.map((key) => ({
         key,
-        cells: plans.map((plan) => toCompareCell(key, plan.quota[key])),
+        managedLabel: plans
+          .map((plan) => plan.quotaLabels?.[key]?.trim())
+          .find(Boolean),
+        cells: plans.map((plan) =>
+          !plan.monthly && !plan.yearly
+            ? { kind: "contract" }
+            : toCompareCell(key, plan.quota[key]),
+        ),
       })),
     },
     {
@@ -431,4 +462,17 @@ export function formatBytes(value: number): string {
   }
   const digits = v >= 100 || i === 0 ? 0 : 1;
   return `${neg}${v.toFixed(digits)} ${units[i]}`;
+}
+
+/** Route an existing renewable tier through Console's authoritative renewal checks. */
+export function relationForRenewal(
+  tier: string,
+  currentTier: string | null,
+  status: string | null,
+): boolean {
+  return (
+    tier === currentTier &&
+    status !== null &&
+    ["active", "expiring", "overdue", "expired"].includes(status)
+  );
 }

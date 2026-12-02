@@ -99,6 +99,7 @@ export function OidcLoginForm({
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const passwordAttempt = useRef(false);
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
   // Whether a code has actually been sent this session — gates the code-login
@@ -131,8 +132,9 @@ export function OidcLoginForm({
     promise: ReturnType<typeof resumeOidcLogin>;
   } | null>(null);
   useEffect(() => {
-    loadingRef.current = loading || sending || mfaChallenge !== null;
-  }, [loading, sending, mfaChallenge]);
+    loadingRef.current =
+      loading || sending || captcha.verifying || mfaChallenge !== null;
+  }, [loading, sending, captcha.verifying, mfaChallenge]);
 
   useEffect(() => {
     if (mfaChallenge) return;
@@ -245,6 +247,8 @@ export function OidcLoginForm({
 
   const handlePasswordSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    // A synchronous lock also covers Enter/repeated submit before React paints.
+    if (passwordAttempt.current || loading || mfaChallenge) return;
     const next: Record<string, string> = {};
     if (!identifier.trim()) next.identifier = formText("enter_your_account");
     if (!password) next.password = formText("enter_your_password");
@@ -253,16 +257,23 @@ export function OidcLoginForm({
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
-    const proof = await captcha.verify();
-    if (proof === null) return;
+    passwordAttempt.current = true;
+    loadingRef.current = true;
     setLoading(true);
+    let handedOff = false;
     try {
+      const proof = await captcha.verify();
+      if (proof === null) {
+        setLoading(false);
+        return;
+      }
       const result = await completeOidcLogin({
         loginChallenge,
         identifier: identifier.trim(),
         password,
         ...(proof ? { captchaToken: proof } : {}),
       });
+      handedOff = true;
       if ("status" in result) {
         // Operator owes a second factor → hand off to the MFA continuation.
         setMfaChallenge(result);
@@ -282,6 +293,9 @@ export function OidcLoginForm({
       });
       captcha.reset();
       setLoading(false);
+    } finally {
+      passwordAttempt.current = false;
+      if (!handedOff) loadingRef.current = false;
     }
   };
 

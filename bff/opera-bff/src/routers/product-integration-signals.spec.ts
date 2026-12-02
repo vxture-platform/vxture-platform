@@ -78,6 +78,10 @@ interface Fixture {
     /* 回执:同一行 metadata 里取出的两个 jsonb 值;没回执过时两列都是 NULL。 */
     ack_at?: string | null;
     ack_status?: string | null;
+    ack_version?: string | null;
+    current_version?: string;
+    ack_binding?: string | null;
+    ack_channel?: string | null;
   };
   /** 环节③：已发布、组件含本产品的套餐版本（最近一个）。 */
   planRow?: { plan_code: string; version_no: number; published_at: Date };
@@ -269,6 +273,10 @@ describe("GET /api/products/:id/integration-signals", () => {
     });
     const out = await router.get(makeReq(), PRODUCT_ID);
     expect(out.provisionAck).toEqual({
+      version: null,
+      currentVersion: undefined,
+      binding: null,
+      releaseChannel: null,
       /* 原样带出，不过 toIso——这一列存的是平台自己写进 metadata 的 ISO 串，
          不是列上的 timestamptz。 */
       ackedAt: "2026-08-29T10:00:31.000Z",
@@ -667,4 +675,62 @@ describe("E6 · legacyAuthMonth / parseLegacyAuthSignal", () => {
       ).toThrow(HttpException);
     }
   });
+});
+
+describe("C2 request correlation evidence", () => {
+  it("retains a safe request ID alongside the actual credential", () => {
+    expect(
+      parseEntitlementSignal(
+        JSON.stringify({
+          lastSeenAt: "2026-12-01T00:00:00Z",
+          via: "s2s",
+          requestId: "req_p2-123",
+        }),
+        "test",
+      ),
+    ).toMatchObject({ via: "s2s", requestId: "req_p2-123" });
+  });
+  it("does not expose token-shaped correlation input", () => {
+    expect(
+      parseEntitlementSignal(
+        JSON.stringify({
+          lastSeenAt: "2026-12-01T00:00:00Z",
+          via: "s2s",
+          requestId: "Bearer unsafe.value",
+        }),
+        "test",
+      ),
+    ).not.toHaveProperty("requestId");
+  });
+});
+
+// ============================================================================
+// Lifecycle generation evidence
+// ============================================================================
+describe("ACK generation signal projection", () => {
+  it.each(["2", "3"])(
+    "exposes current and accepted versions separately: %s",
+    async (current_version) => {
+      const { router } = makeRouter({
+        productCode: "arda",
+        provisionRow: {
+          workspace_id: "ws-1",
+          provisioned_at: new Date("2026-12-01T00:00:00Z"),
+          ack_at: "2026-12-01T00:00:01Z",
+          ack_status: "ready",
+          ack_version: "2",
+          current_version,
+          ack_binding: "bound",
+          ack_channel: "stable",
+        },
+      });
+      const out = await router.get(makeReq(), PRODUCT_ID);
+      expect(out.provisionAck).toMatchObject({
+        version: "2",
+        currentVersion: current_version,
+        binding: "bound",
+        releaseChannel: "stable",
+      });
+    },
+  );
 });

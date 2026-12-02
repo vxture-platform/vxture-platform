@@ -190,3 +190,32 @@ describe("PlatformEntitlementsRouter — C2 last-seen signal", () => {
     expect(recordEntitlementRead).not.toHaveBeenCalled();
   });
 });
+
+describe("C2 observation request correlation", () => {
+  it("records the server request identity without credentials", async () => {
+    const { router, recordEntitlementRead } = makeRouter();
+    await router.resolve(
+      { workspace_id: WS_DECLARED, product: "arda" },
+      undefined,
+      { requestId: "req_P2-123" },
+    );
+    expect(recordEntitlementRead).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestId: "req_P2-123",
+        via: "internal-auth",
+        productCode: "arda",
+      }),
+    );
+  });
+  it("does not record malformed request identities", async () => {
+    const { router, recordEntitlementRead } = makeRouter();
+    await router.resolve(
+      { workspace_id: WS_DECLARED, product: "arda" },
+      undefined,
+      { requestId: "Bearer unsafe.value" },
+    );
+    expect(recordEntitlementRead.mock.calls[0]?.[0]).toMatchObject({
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+  });
+});

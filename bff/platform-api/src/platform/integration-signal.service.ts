@@ -26,7 +26,7 @@
  *
  *   Operational contract: this is a side channel of a hot read path, so it
  *   must never change the HTTP response. Writes are throttled in memory
- *   (at most one per product per minute), fired without awaiting, and a
+ *   (unchanged observations once per product per minute), fired without awaiting, and a
  *   Redis failure is logged once per failure streak and otherwise ignored.
  *   The Redis client is the same shared platform Redis the RP session stores
  *   use (`REDIS_URL` from secrets/platform.env); it is optional to the
@@ -53,6 +53,8 @@ import Redis from "ioredis";
 export type EntitlementSeenVia = "s2s" | "internal-auth";
 
 export interface EntitlementSeenInput {
+  /** Server-assigned request identity, never a bearer or shared secret. */
+  requestId?: string;
   productCode: string;
   via: EntitlementSeenVia;
   workspaceId: string | null;
@@ -65,6 +67,7 @@ export interface EntitlementSeenInput {
  * (`product-integration-signals.router.ts`) — change both or neither.
  */
 export interface EntitlementSeenSignal {
+  requestId?: string;
   lastSeenAt: string;
   via: EntitlementSeenVia;
   workspaceId: string | null;
@@ -103,7 +106,7 @@ export const C2_SIGNAL_KEY_INFIX = "integration:c2:";
 /** 30 days: long enough to survive a quiet product, short enough to expire a retired one. */
 export const C2_SIGNAL_TTL_SEC = 30 * 24 * 60 * 60;
 
-/** At most one Redis write per product per minute. */
+/** Unchanged observations are written at most once per product per minute. */
 export const C2_SIGNAL_THROTTLE_MS = 60_000;
 
 /**
@@ -134,6 +137,8 @@ export class EntitlementSeenRecorder {
   private readonly ttlSec: number;
   /** Last attempt (not last success) per product — a failing Redis must not be hammered either. */
   private readonly lastAttemptAt = new Map<string, number>();
+  /** Preserve credential and workspace transitions inside the normal sampling window. */
+  private readonly lastContext = new Map<string, string>();
   /** True while inside a failure streak: the first failure logs, the rest stay quiet. */
   private failing = false;
 
@@ -155,11 +160,23 @@ export class EntitlementSeenRecorder {
   record(input: EntitlementSeenInput): void {
     const now = this.now();
     const last = this.lastAttemptAt.get(input.productCode);
-    if (last !== undefined && now - last < this.throttleMs) return;
+    const context = JSON.stringify([
+      input.via,
+      input.workspaceId,
+      input.reporter || null,
+    ]);
+    if (
+      last !== undefined &&
+      now - last < this.throttleMs &&
+      (this.failing || this.lastContext.get(input.productCode) === context)
+    )
+      return;
     this.lastAttemptAt.set(input.productCode, now);
+    this.lastContext.set(input.productCode, context);
 
     const value: EntitlementSeenSignal = {
       lastSeenAt: new Date(now).toISOString(),
+      ...(input.requestId ? { requestId: input.requestId } : {}),
       via: input.via,
       workspaceId: input.workspaceId,
       ...(input.reporter ? { reporter: input.reporter } : {}),

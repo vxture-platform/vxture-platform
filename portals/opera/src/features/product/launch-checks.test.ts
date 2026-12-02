@@ -17,11 +17,73 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import {
   allPassed,
+  applyIntegrationApplicability,
   legacyAuthThisMonth,
   runLaunchChecks,
   signalFacts,
   type CheckResult,
 } from "./launch-checks";
+
+describe("registered dependency applicability", () => {
+  const product = {
+    id: "p",
+    productCode: "example",
+    origin: "self",
+    originProvider: null,
+  };
+  it("keeps a required ungranted dependency failing", () => {
+    const result = applyIntegrationApplicability(
+      [check({ id: "runos-grants", status: "fail" })],
+      {
+        ...product,
+        integrationRequirements: { runos: true },
+      },
+    );
+    expect(result[0]?.status).toBe("fail");
+    expect(allPassed(result)).toBe(false);
+  });
+  it("shows an explicit non-dependency as inapplicable, not granted", () => {
+    const result = applyIntegrationApplicability(
+      [check({ id: "runos-grants", status: "fail" })],
+      {
+        ...product,
+        integrationRequirements: { runos: false },
+      },
+    );
+    expect(result[0]).toMatchObject({ status: "skipped", remedy: null });
+    expect(result[0]?.detail).toContain("不适用");
+  });
+  it("keeps missing declarations pending even when grants exist", () => {
+    const result = applyIntegrationApplicability(
+      [check({ id: "atlas-grants" })],
+      product,
+    );
+    expect(result[0]?.status).toBe("pending");
+    expect(allPassed(result)).toBe(false);
+  });
+  it("login-only products retain login checks and skip commercial obligations", () => {
+    const result = applyIntegrationApplicability(
+      [
+        check({ id: "client", status: "fail" }),
+        check({ id: "webhook", status: "fail" }),
+        check({ id: "atlas-grants", status: "fail" }),
+        check({
+          id: "c2-entitlement",
+          itemCode: "c2_entitlement",
+          status: "fail",
+        }),
+      ],
+      { ...product, integrationMode: "login_only" },
+    );
+    expect(result.find((row) => row.id === "client")?.status).toBe("fail");
+    expect(
+      result
+        .filter((row) => row.id !== "client")
+        .every((row) => row.status === "skipped"),
+    ).toBe(true);
+    expect(allPassed(result)).toBe(false);
+  });
+});
 
 /* `runLaunchChecks` 从模块级的 `api` 发五个读；这里把它换成按 URL 分流的桩，别的读都给
    「没有」，只有 integration-signals 这一路由测试各自塞。`OperaApiError` 要是个 class：
@@ -250,4 +312,159 @@ describe("runLaunchChecks —— C2 那条上的 reporter 从 BFF 信号到实�
     expect(c2?.status).toBe("fail");
     expect(signalFacts(c2)).toEqual({});
   });
+});
+
+describe("command, acknowledgement and business usage evidence", () => {
+  it.each([null, "failed", "ready"])(
+    "does not substitute a command or C3 for product ACK: %s",
+    async (ackStatus: string | null) => {
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url.includes("integration-signals"))
+          return {
+            login: { lastLoginAt: "2026-12-01T00:00:00Z", clientId: "example" },
+            entitlement: {
+              lastSeenAt: "2026-12-01T00:00:00Z",
+              via: "s2s",
+              workspaceId: "ws",
+              requestId: "req_p2",
+            },
+            consume: {
+              lastEventAt: "2026-12-01T00:00:00Z",
+              metricKey: "example.run",
+            },
+            provision: {
+              lastProvisionedAt: "2026-12-01T00:00:00Z",
+              workspaceId: "ws",
+            },
+            provisionAck: ackStatus
+              ? {
+                  ackedAt: "2026-12-01T00:00:01Z",
+                  status: ackStatus,
+                  version: "2",
+                  currentVersion: "2",
+                  binding: "bound",
+                  releaseChannel: "stable",
+                  workspaceId: "ws",
+                }
+              : null,
+            delivery: {
+              eventType: "tenant.provisioned",
+              workspaceId: "ws",
+              responseCode: 200,
+              lastAttemptAt: "2026-12-01T00:00:00Z",
+            },
+            s2s: null,
+            plan: null,
+            subscription: null,
+          };
+        if (url.includes("webhook")) return null;
+        return [];
+      });
+      const result = await runLaunchChecks({
+        id: "p",
+        productCode: "example",
+        origin: "self",
+        originProvider: null,
+      });
+      expect(result.find((row) => row.id === "provision-ack")?.status).toBe(
+        ackStatus === "ready"
+          ? "pass"
+          : ackStatus === "failed"
+            ? "fail"
+            : "pending",
+      );
+      expect(result.find((row) => row.id === "acceptance-chain")?.status).toBe(
+        ackStatus === "ready" ? "pass" : "fail",
+      );
+      expect(
+        result.find((row) => row.id === "c2-entitlement")?.detail,
+      ).toContain("req_p2");
+      expect(result.find((row) => row.id === "c3-metering")?.detail).toContain(
+        "90 天",
+      );
+    },
+  );
+});
+
+// ============================================================================
+// Current-generation acceptance evidence
+// ============================================================================
+describe("unbound and superseded ACK evidence", () => {
+  it.each([
+    {
+      version: null,
+      currentVersion: "2",
+      binding: "legacy",
+      releaseChannel: null,
+    },
+    {
+      version: "1",
+      currentVersion: "2",
+      binding: "bound",
+      releaseChannel: "stable",
+    },
+    {
+      version: "2",
+      currentVersion: "2",
+      binding: "bound",
+      releaseChannel: "beta",
+    },
+  ])(
+    "keeps ready pending for %j",
+    async (evidence: {
+      version: string | null;
+      currentVersion: string;
+      binding: string;
+      releaseChannel: string | null;
+    }) => {
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url.includes("integration-signals"))
+          return {
+            login: { lastLoginAt: "2026-12-01T00:00:00Z", clientId: "example" },
+            entitlement: {
+              lastSeenAt: "2026-12-01T00:00:00Z",
+              via: "s2s",
+              workspaceId: "ws",
+            },
+            consume: {
+              lastEventAt: "2026-12-01T00:00:00Z",
+              metricKey: "example.run",
+            },
+            s2s: null,
+            provision: {
+              lastProvisionedAt: "2026-12-01T00:00:00Z",
+              workspaceId: "ws",
+            },
+            delivery: {
+              eventType: "tenant.provisioned",
+              workspaceId: "ws",
+              responseCode: 200,
+              lastAttemptAt: "2026-12-01T00:00:00Z",
+            },
+            plan: null,
+            subscription: null,
+            provisionAck: {
+              ackedAt: "2026-12-01T00:00:00Z",
+              status: "ready",
+              workspaceId: "ws",
+              ...evidence,
+            },
+          };
+        if (url.includes("webhook")) return null;
+        return [];
+      });
+      const results = await runLaunchChecks({
+        id: "p",
+        productCode: "example",
+        origin: "self",
+        originProvider: null,
+      });
+      expect(results.find((r) => r.id === "provision-ack")?.status).toBe(
+        "pending",
+      );
+      expect(results.find((r) => r.id === "acceptance-chain")?.status).toBe(
+        "fail",
+      );
+    },
+  );
 });

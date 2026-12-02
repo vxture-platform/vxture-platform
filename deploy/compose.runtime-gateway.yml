@@ -1,0 +1,29 @@
+# Optional gateway; no host ports or public ingress are published.
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-02
+name: vx-runtime-gateway
+services:
+  runtime-gateway:
+    profiles: [runtime-gateway]
+    image: ${RUNTIME_GATEWAY_IMAGE:?set reviewed candidate image digest}
+    container_name: vx-runtime-gateway
+    restart: unless-stopped
+    env_file: ${RUNTIME_GATEWAY_ENV_FILE:?set dedicated gateway environment path}
+    environment:
+      PORT: ${RUNTIME_GATEWAY_PORT:?register the gateway port before use}
+      RUNTIME_GATEWAY_BIND_HOST: 0.0.0.0
+      RUNTIME_GATEWAY_ENABLED: ${RUNTIME_GATEWAY_ENABLED:-false}
+    networks: [vxture-prod]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 64
+networks:
+  vxture-prod:
+    external: true

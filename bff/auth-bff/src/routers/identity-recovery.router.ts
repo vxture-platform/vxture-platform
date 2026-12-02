@@ -87,6 +87,28 @@ export class IdentityRecoveryRouter {
     }
   }
 
+  /** @returns Explicit capabilities for this exact authenticated RP registration. */
+  @Post("capabilities")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  capabilities(
+    @Headers("authorization") authorization: string | undefined,
+    @Body() body: unknown,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.run(
+      authorization,
+      req,
+      res,
+      async (client, fields) => {
+        if (Object.keys(fields).length) throw recoveryError("INVALID_REQUEST");
+        return this.recovery.capabilities(client, this.config.auth.OIDC_ISSUER);
+      },
+      body,
+    );
+  }
+
   /** @returns A single consistent snapshot; no token, cookie or permission grant. */
   @Post("snapshot")
   @HttpCode(200)

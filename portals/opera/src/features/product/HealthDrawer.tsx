@@ -56,6 +56,11 @@ export interface HealthDrawerProduct {
   productCode: string;
   origin: string;
   originProvider: string | null;
+  integrationMode?: "platform_managed" | "login_only";
+  integrationRequirements?: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
 }
 
 export interface HealthDrawerProps {
@@ -197,7 +202,13 @@ export function HealthDrawer({
                     <StatusBadge
                       tone={c.status === "pass" ? "success" : "neutral"}
                     >
-                      {c.status === "pass" ? "有痕迹" : "无痕迹"}
+                      {c.status === "skipped"
+                        ? "不适用"
+                        : c.status === "pending"
+                          ? "待确认"
+                          : c.status === "pass"
+                            ? "有痕迹"
+                            : "无痕迹"}
                     </StatusBadge>
                     <span className="text-label text-foreground">
                       {c.label}

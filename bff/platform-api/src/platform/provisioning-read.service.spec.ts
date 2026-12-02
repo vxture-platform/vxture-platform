@@ -59,6 +59,8 @@ describe("ProvisioningReadService", () => {
     });
     const result = await service.list("arda", {});
     expect(result).toEqual({
+      release_channel: "stable",
+      applicable: true,
       items: [
         {
           workspace_id: id(101),
@@ -110,6 +112,8 @@ describe("ProvisioningReadService", () => {
   it("clamps a valid high limit and returns an empty final page", async () => {
     const { pool, service } = build();
     expect(await service.list("arda", { limit: "999" })).toEqual({
+      release_channel: "stable",
+      applicable: true,
       items: [],
       nextCursor: null,
     });

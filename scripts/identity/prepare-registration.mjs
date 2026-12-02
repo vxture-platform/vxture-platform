@@ -33,7 +33,8 @@ BEGIN
   FOR target IN SELECT value FROM jsonb_array_elements(convert_from(decode('${payload}','hex'),'UTF8')::jsonb) LOOP
     SELECT * INTO client FROM appoidc.oidc_clients WHERE client_id=target->>'clientId' FOR SHARE;
     IF NOT FOUND OR client.realm IS DISTINCT FROM target->>'realm'
-      OR client.client_kind IS DISTINCT FROM 'platform' OR client.status IS DISTINCT FROM 'active'
+      OR client.client_kind NOT IN ('platform','product') OR client.status IS DISTINCT FROM 'active'
+      OR (client.client_kind='product' AND NOT EXISTS(SELECT 1 FROM product.products p WHERE p.id=client.product_id AND p.status='active' AND p.deleted_at IS NULL))
       OR client.token_endpoint_auth_method IS DISTINCT FROM 'client_secret_basic'
       OR client.slo_participation IS DISTINCT FROM 'back_channel'
       OR client.release_channel IS DISTINCT FROM target->>'releaseChannel'

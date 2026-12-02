@@ -359,3 +359,42 @@ GRANT SELECT,INSERT,UPDATE ON session.rp_identity_versions TO svc_rp_identity;
 
 -- Operations cost privileges are narrowed after broad schema grants in 98.
 GRANT SELECT,INSERT ON metering.cost_accounts,metering.cost_subjects,metering.cost_subject_account_bindings,metering.operations_quota_settings,metering.operations_quota_versions,metering.operations_cost_events,metering.operations_cost_commands TO platform_svc;
+
+-- Product UserInfo exposes only a personal verification tri-state.
+GRANT USAGE ON SCHEMA kyc TO svc_auth_bff;
+GRANT SELECT(user_id,status) ON kyc.user_kycs TO svc_auth_bff;
+
+-- Workspace resource OBO reads: no secret, identity writes or operator authority.
+GRANT USAGE ON SCHEMA access, appoidc TO svc_platform_api;
+GRANT SELECT(id,status) ON access.roles TO svc_platform_api;
+GRANT SELECT(role_id,permission_id) ON access.role_permissions TO svc_platform_api;
+GRANT SELECT(id,perm_code,is_active) ON access.permissions TO svc_platform_api;
+GRANT SELECT(client_id,product_id,status,realm,client_kind,release_channel,token_endpoint_auth_method)
+  ON appoidc.oidc_clients TO svc_platform_api;
+
+-- Product-edge agent is an infrastructure role, never a product credential.
+DO $edge$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_product_edge') THEN CREATE ROLE svc_product_edge NOLOGIN; END IF; END $edge$;
+GRANT USAGE ON SCHEMA product TO svc_product_edge;
+GRANT SELECT ON product.edge_route_control TO svc_product_edge;
+GRANT EXECUTE ON FUNCTION product.read_edge_snapshot() TO svc_product_edge,svc_opera_bff,platform_svc,reporting_ro;
+GRANT SELECT ON product.edge_route_nodes TO svc_product_edge,svc_opera_bff,platform_svc,reporting_ro;
+GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,probe_ok,probe_at,updated_at)
+ ON product.edge_route_nodes TO svc_product_edge;
+-- Opera cannot enroll nodes, enable reconciliation or widen target policy.
+REVOKE INSERT,UPDATE,DELETE ON product.edge_route_control,product.edge_route_nodes FROM platform_svc,svc_opera_bff;
+GRANT SELECT ON product.edge_route_control TO svc_opera_bff,platform_svc,reporting_ro;
+
+-- Office enrollment is infrastructure-managed, never a product write surface.
+GRANT USAGE ON SCHEMA product TO svc_platform_api;
+REVOKE ALL ON product.office_profiles,product.office_sessions FROM PUBLIC;
+REVOKE INSERT,UPDATE,DELETE ON product.office_profiles,product.office_sessions FROM svc_auth_bff,svc_admin_bff,svc_opera_bff,svc_console_bff,svc_platform_api;
+GRANT SELECT ON product.office_profiles,product.office_sessions TO svc_platform_api;
+GRANT INSERT ON product.office_sessions TO svc_platform_api;
+GRANT UPDATE(callback_events) ON product.office_sessions TO svc_platform_api;
+
+-- The transitional gateway reads enrollment; credentials never authorize writes.
+DO $runtime$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway') THEN CREATE ROLE svc_runtime_gateway NOLOGIN; END IF; END $runtime$;
+GRANT USAGE ON SCHEMA product TO svc_runtime_gateway;
+GRANT SELECT ON product.runtime_gateway_profiles TO svc_runtime_gateway,svc_auth_bff;
+GRANT SELECT(id,product_code,status,deleted_at) ON product.products TO svc_runtime_gateway;
+REVOKE INSERT,UPDATE,DELETE ON product.runtime_gateway_profiles FROM svc_runtime_gateway,svc_auth_bff,svc_console_bff,svc_platform_api;

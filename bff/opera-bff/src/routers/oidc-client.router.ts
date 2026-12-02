@@ -57,6 +57,7 @@ import {
   notFound,
   unauthenticated,
 } from "../errors/api-error";
+import { RP_RUNTIME, type RpRuntime } from "../oidc/oidc-rp.tokens";
 import { OPERA_BFF_RW_POOL } from "../tokens";
 import type { RequestContext } from "../types/request-context";
 
@@ -228,7 +229,10 @@ export function normalizeUriList(value: unknown): string[] {
 
 @Controller("api/oidc-clients")
 export class OidcClientRouter {
-  constructor(@Inject(OPERA_BFF_RW_POOL) private readonly pool: Pool) {}
+  constructor(
+    @Inject(OPERA_BFF_RW_POOL) private readonly pool: Pool,
+    @Inject(RP_RUNTIME) private readonly rt: RpRuntime,
+  ) {}
 
   /**
    * 只读回这一对，给上面那条 PUT 的「补齐没送的那一半再判」用。
@@ -292,6 +296,211 @@ export class OidcClientRouter {
       body,
     );
     return { ...record, clientSecret };
+  }
+
+  /**
+   * Read only this product client's explicit identity capability registration.
+   * @returns Registration without credentials, cursor keys or customer identities.
+   */
+  @Get(":clientId/identity-sync")
+  async identitySync(
+    @Req() req: Request & RequestContext,
+    @Param("clientId") clientId: string,
+  ) {
+    assertCanManage(req);
+    const result = await this.pool.query<{
+      client_id: string;
+      realm: "customer" | "workforce";
+      release_channel: ReleaseChannel;
+      environment: string | null;
+      receiver_uri: string | null;
+      enabled: boolean;
+    }>(
+      `select c.client_id,c.realm,c.release_channel,s.environment,r.receiver_uri,
+      coalesce(s.enabled and ch.enabled and r.enabled,false) as enabled
+      from appoidc.oidc_clients c left join session.identity_recovery_streams s on s.client_id=c.client_id
+      left join session.identity_change_streams ch on ch.stream_id=s.stream_id
+      left join session.identity_change_receivers r on r.stream_id=s.stream_id
+      where c.client_id=$1 and c.client_kind='product'`,
+      [clientId],
+    );
+    if (!result.rows[0])
+      throw notFound("OIDC_CLIENT_NOT_FOUND", "Client not found");
+    return result.rows[0];
+  }
+
+  /**
+   * Register an immutable product receiver through the same step-up boundary as OIDC callbacks.
+   * @returns The exact non-secret registration; enabling never creates product grants.
+   * @throws {ApiError} For invalid, mismatched or unsupported registrations.
+   */
+  @Post(":clientId/identity-sync")
+  @RequireStepUp()
+  async registerIdentitySync(
+    @Req() req: Request & RequestContext,
+    @Param("clientId") clientId: string,
+    @Body() body: unknown,
+  ) {
+    assertCanManage(req);
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      Object.keys(body).some((k) => k !== "receiverUri" && k !== "enabled") ||
+      !("receiverUri" in body) ||
+      !("enabled" in body) ||
+      typeof body.receiverUri !== "string" ||
+      body.receiverUri.length > 512 ||
+      typeof body.enabled !== "boolean"
+    )
+      throw invalidRequest(
+        "VALIDATION_INVALID_VALUE",
+        "receiverUri and enabled are required",
+        "identitySync",
+      );
+    const tx = await this.pool.connect();
+    try {
+      await tx.query("begin");
+      const found = await tx.query<{
+        realm: string;
+        release_channel: string;
+        back_channel_logout_uri: string;
+        redirect_uris: string[];
+        status: string;
+        slo_participation: string;
+        token_endpoint_auth_method: string;
+        pkce_required: boolean;
+        product_status: string;
+      }>(
+        `select c.*,p.status as product_status from appoidc.oidc_clients c join product.products p on p.id=c.product_id
+        where c.client_id=$1 and c.client_kind='product' and p.deleted_at is null for share of c,p`,
+        [clientId],
+      );
+      const client = found.rows[0];
+      if (!client) throw notFound("OIDC_CLIENT_NOT_FOUND", "Client not found");
+      if (
+        client.status !== "active" ||
+        client.token_endpoint_auth_method !== "client_secret_basic" ||
+        client.slo_participation !== "back_channel" ||
+        !client.back_channel_logout_uri ||
+        !client.pkce_required ||
+        (body.enabled && client.product_status !== "active")
+      )
+        throw conflict(
+          "IDENTITY_CLIENT_NOT_READY",
+          "Active confidential PKCE and back-channel client registration is required",
+        );
+      const environment =
+        client.release_channel === "stable"
+          ? "prod"
+          : client.release_channel === "beta"
+            ? "beta"
+            : "dev";
+      let receiver: URL, logout: URL;
+      try {
+        receiver = new URL(body.receiverUri);
+        logout = new URL(client.back_channel_logout_uri);
+        if (
+          receiver.protocol !== "https:" ||
+          logout.protocol !== "https:" ||
+          receiver.origin !== logout.origin ||
+          receiver.href === logout.href ||
+          receiver.username ||
+          receiver.password ||
+          receiver.hash ||
+          receiver.search ||
+          logout.username ||
+          logout.password ||
+          logout.search ||
+          logout.hash
+        )
+          throw new Error();
+      } catch {
+        throw invalidRequest(
+          "VALIDATION_INVALID_URL",
+          "Identity receiver must be a separate HTTPS endpoint on the registered logout origin",
+          "receiverUri",
+        );
+      }
+      await tx.query(
+        `insert into session.identity_recovery_streams(client_id,issuer,realm,environment,release_channel,logout_uri,enabled)
+        values($1,$2,$3,$4,$5,$6,false) on conflict(client_id) do nothing`,
+        [
+          clientId,
+          this.rt.config.issuer,
+          client.realm,
+          environment,
+          client.release_channel,
+          client.back_channel_logout_uri,
+        ],
+      );
+      const stream = await tx.query<{
+        stream_id: string;
+        issuer: string;
+        realm: string;
+        environment: string;
+        release_channel: string;
+        logout_uri: string;
+      }>(
+        "select * from session.identity_recovery_streams where client_id=$1 for update",
+        [clientId],
+      );
+      const row = stream.rows[0]!;
+      if (
+        row.issuer !== this.rt.config.issuer ||
+        row.realm !== client.realm ||
+        row.environment !== environment ||
+        row.release_channel !== client.release_channel ||
+        row.logout_uri !== client.back_channel_logout_uri
+      )
+        throw conflict(
+          "IDENTITY_SCOPE_IMMUTABLE",
+          "Register a separate client for a different scope",
+        );
+      await tx.query(
+        "insert into session.identity_change_streams(stream_id,enabled) values($1,false) on conflict(stream_id) do nothing",
+        [row.stream_id],
+      );
+      await tx.query(
+        "insert into session.identity_change_receivers(stream_id,receiver_uri,enabled) values($1,$2,false) on conflict(stream_id) do nothing",
+        [row.stream_id, receiver.href],
+      );
+      const registered = await tx.query<{ receiver_uri: string }>(
+        "select receiver_uri from session.identity_change_receivers where stream_id=$1 for update",
+        [row.stream_id],
+      );
+      if (registered.rows[0]?.receiver_uri !== receiver.href)
+        throw conflict(
+          "IDENTITY_RECEIVER_IMMUTABLE",
+          "Register a separate client for a different receiver",
+        );
+      await tx.query(
+        "update session.identity_recovery_streams set enabled=$2 where stream_id=$1",
+        [row.stream_id, body.enabled],
+      );
+      await tx.query(
+        "update session.identity_change_streams set enabled=$2 where stream_id=$1",
+        [row.stream_id, body.enabled],
+      );
+      await tx.query(
+        "update session.identity_change_receivers set enabled=$2 where stream_id=$1",
+        [row.stream_id, body.enabled],
+      );
+      await tx.query("commit");
+      return {
+        client_id: clientId,
+        realm: client.realm,
+        release_channel: client.release_channel,
+        environment,
+        receiver_uri: receiver.href,
+        enabled: body.enabled,
+      };
+    } catch (error) {
+      await tx.query("rollback");
+      throw error;
+    } finally {
+      tx.release();
+    }
   }
 
   /**
@@ -636,10 +845,17 @@ export function validateClientInput(
       "Invalid realm",
       f("realm"),
     );
-  if (input.realm === "workforce" && input.tokenEndpointAuthMethod === "none")
+  if (
+    input.realm === "workforce" &&
+    (input.tokenEndpointAuthMethod === "none" ||
+      input.pkceRequired === false ||
+      input.allowedScopes?.some(
+        (scope) => !["openid", "profile", "email"].includes(scope),
+      ))
+  )
     throw invalidRequest(
       "VALIDATION_INVALID_VALUE",
-      "Operations clients must be confidential",
+      "Workforce product RPs require confidential authentication, PKCE and identity-only scopes",
       f("tokenEndpointAuthMethod"),
     );
   const clientId = input.clientId?.trim() ?? "";
@@ -822,7 +1038,9 @@ export async function insertProductClientTx(
         normalizeUriList(input.postLogoutRedirectUris),
         input.allowedScopes
           ? normalizeUriList(input.allowedScopes)
-          : DEFAULT_SCOPES,
+          : input.realm === "workforce"
+            ? ["openid", "profile", "email"]
+            : DEFAULT_SCOPES,
         /* 公共客户端**强制** PKCE（RFC 8252）。机密客户端默认也开（OAuth 2.1
            对所有客户端的建议），调用方可以关。 */
         isPublic ? true : (input.pkceRequired ?? true),

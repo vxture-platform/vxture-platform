@@ -183,7 +183,7 @@ export async function inspectSync(pool, supplied) {
       }
       const binding = await tx.query(
         `select
-        c.realm=$7 and c.client_kind='platform' and c.status='active'
+        c.realm=$7 and (c.client_kind='platform' or (c.client_kind='product' and exists(select 1 from product.products p where p.id=c.product_id and p.status='active' and p.deleted_at is null))) and c.status='active'
           and c.token_endpoint_auth_method='client_secret_basic' and c.slo_participation='back_channel'
           and c.release_channel=$4 and c.back_channel_logout_uri=$5 as client_matches,
         s.issuer=$2 and s.environment=$3 and s.realm=$7 and s.release_channel=$4

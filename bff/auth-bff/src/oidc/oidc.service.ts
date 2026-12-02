@@ -19,6 +19,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
+import { ProductIdentityReadService } from "./product-identity-read.service";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { SUPPORTED_LOCALES, type Locale } from "@vxture-platform/shared";
 import { VxConfigService } from "@vxture/core-config";
@@ -323,6 +324,8 @@ export class OidcService {
     @Inject(CustomerMfaService)
     private readonly customerMfa: CustomerMfaService,
     @Inject(PhoneCodeService) private readonly workforcePhone: PhoneCodeService,
+    @Inject(ProductIdentityReadService)
+    private readonly identityReads: ProductIdentityReadService,
   ) {}
 
   /** OIDC discovery document (/.well-known/openid-configuration). */
@@ -333,6 +336,9 @@ export class OidcService {
       authorization_endpoint: `${issuer}/oidc/authorize`,
       token_endpoint: `${issuer}/oidc/token`,
       userinfo_endpoint: `${issuer}/oidc/userinfo`,
+      tenant_context_options_endpoint: `${issuer}/oidc/tenant-context/options`,
+      workforce_subject_endpoint: `${issuer}/oidc/workforce/subject`,
+      identity_capabilities_endpoint: `${issuer}/oidc/identity/capabilities`,
       jwks_uri: `${issuer}/oidc/jwks`,
       end_session_endpoint: `${issuer}/oidc/end_session`,
       revocation_endpoint: `${issuer}/oidc/revoke`,
@@ -376,6 +382,7 @@ export class OidcService {
         "phone_verified",
         "email",
         "email_verified",
+        "real_name_verified",
         "account_status",
         "active_org",
         "active_org_type",
@@ -409,7 +416,10 @@ export class OidcService {
   // ─── /userinfo, /revoke, /end_session ─────────────────────────────────────
 
   /** UserInfo — verify the IdP access_token and return profile claims. */
-  async userinfo(accessToken: string): Promise<Record<string, unknown>> {
+  async userinfo(
+    accessToken: string,
+    includeVerification = true,
+  ): Promise<Record<string, unknown>> {
     let claims: Record<string, unknown>;
     try {
       claims = this.keys.verify(accessToken);
@@ -485,6 +495,9 @@ export class OidcService {
       sub,
       name: user.name ?? user.account,
       language: user.language ?? null,
+      ...(includeVerification && claims.scope.split(/\s+/).includes("profile")
+        ? { real_name_verified: await this.identityReads.realNameVerified(id) }
+        : {}),
       ...(user.avatarHash
         ? {
             picture: `${this.config.auth.OIDC_ISSUER}/avatar/usr_${user.id}?v=${user.avatarHash}`,
@@ -3664,7 +3677,7 @@ export class OidcService {
         ttlSeconds: client.accessTokenTtl,
         extra: {
           account_status: operator.status,
-          operator_role: operator.roleCode,
+          ...(client.productCode ? {} : { operator_role: operator.roleCode }),
           /**
            * 人类可读身份也进 access_token，与 `operator_role` 同一处。
            *

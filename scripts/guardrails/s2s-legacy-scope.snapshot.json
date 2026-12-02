@@ -4,7 +4,7 @@
   "delegatedAttributing": 2,
   "sites": [
     {
-      "at": "bff/platform-api/src/routers/platform-entitlements.router.ts:80",
+      "at": "bff/platform-api/src/routers/platform-entitlements.router.ts:83",
       "policy": "trust-declared",
       "delegated": "attribute-declared"
     },
@@ -14,7 +14,7 @@
       "delegated": "deny"
     },
     {
-      "at": "bff/platform-api/src/routers/platform-provisioning.router.ts:143",
+      "at": "bff/platform-api/src/routers/platform-provisioning.router.ts:172",
       "policy": "trust-declared",
       "delegated": "deny"
     },

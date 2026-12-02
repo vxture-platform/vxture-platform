@@ -90,8 +90,10 @@ function loadSdk(): Promise<void> {
  */
 export function useHumanCaptcha(realm: Realm, onDemand = false) {
   const locale = useLocale();
-  const previousLocale = useRef(locale);
+  const scope = `${realm}:${locale}`;
+  const previousScope = useRef(scope);
   const [token, setToken] = useState("");
+  const proofRef = useRef("");
   const [status, setStatus] = useState<Status>("loading");
   const [generation, setGeneration] = useState(0);
   const [verifying, setVerifying] = useState(false);
@@ -111,6 +113,7 @@ export function useHumanCaptcha(realm: Realm, onDemand = false) {
   }, []);
   const reset = useCallback(() => {
     settle(null);
+    proofRef.current = "";
     setToken("");
     setStatus("loading");
     generationRef.current += 1;
@@ -118,18 +121,25 @@ export function useHumanCaptcha(realm: Realm, onDemand = false) {
     setGeneration(generationRef.current);
   }, [settle]);
   useEffect(() => {
-    if (previousLocale.current !== locale) {
-      previousLocale.current = locale;
+    if (previousScope.current !== scope) {
+      previousScope.current = scope;
       reset();
     }
-  }, [locale, reset]);
+  }, [scope, reset]);
   const update = useCallback(
     (next: Status, proof = "") => {
       // Ignore callbacks from a cancelled or timed-out challenge immediately.
       if (generation !== generationRef.current) return;
       setStatus(next);
       setToken(proof);
-      if (next === "verified") settle(proof);
+      proofRef.current = proof;
+      if (next === "verified" && pending.current) {
+        // A proof belongs to one waiting action, never to a later second POST.
+        proofRef.current = "";
+        setToken("");
+        setStatus("loading");
+        settle(proof);
+      }
       if (next === "disabled") settle("");
       if (next === "error") settle(null);
     },
@@ -155,7 +165,13 @@ export function useHumanCaptcha(realm: Realm, onDemand = false) {
   const verify = (): Promise<string | null> => {
     if (pending.current) return Promise.resolve(null);
     if (status === "disabled") return Promise.resolve("");
-    if (status === "verified") return Promise.resolve(token);
+    if (status === "verified") {
+      const proof = proofRef.current;
+      proofRef.current = "";
+      setToken("");
+      setStatus("loading");
+      return Promise.resolve(proof || null);
+    }
     if (status !== "challenge" || !trigger.current)
       return Promise.resolve(null);
     setVerifying(true);

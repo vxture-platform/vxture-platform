@@ -195,7 +195,7 @@ VXTURE_DEPLOY_HOST（平台控制面 prod）
 
 ## 七、端口速查
 
-> 端口权威定义见[端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)，本文件不再维护端口表。
+> 端口权威定义见[端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)，本文件不再维护端口表。
 
 ---
 

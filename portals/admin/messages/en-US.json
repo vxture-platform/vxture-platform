@@ -2064,7 +2064,10 @@
       "title": "{plan} · v{n}",
       "trial": "Trial (days)",
       "unit": "Unit",
-      "unitScale": "Unit"
+      "unitScale": "Unit",
+      "featuresHeading": "Primary product feature keys",
+      "featuresHint": "One shipped feature key per line. Only this unpublished draft changes; empty means no listed features. Review and publish a new version separately. Existing subscriptions retain their original version.",
+      "featuresInvalid": "Use at most 64 feature keys, each up to 128 characters, starting with a lowercase letter and containing only lowercase letters, digits, dots, underscores or hyphens."
     },
     "readonly": {
       "back": "Back to {name}",

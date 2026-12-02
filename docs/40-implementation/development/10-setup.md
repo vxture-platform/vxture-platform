@@ -54,7 +54,7 @@ pnpm db:local:all                 # 3. 起库 + 建表 + seed + 校验（见下�
 
 **本地端口 = 代码内默认值 = 生产容器内口**，一套数。
 
-端口取号唯一源 = [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)；**本仓文档不再保存端口数值**，下面的启动命令也不再标注端口——要查号去登记表，或直接读代码里的回退默认值（`process.env.X_PORT ?? NNNN`）。
+端口取号唯一源 = [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)；**本仓文档不再保存端口数值**，下面的启动命令也不再标注端口——要查号去登记表，或直接读代码里的回退默认值（`process.env.X_PORT ?? NNNN`）。
 
 同机还跑着兄弟产品的 dev 栈（atlas / runos / arda），端口互不重叠——这正是 2026-08-10 重排要解决的问题（此前本地 varda 和 runos 撞车）。
 

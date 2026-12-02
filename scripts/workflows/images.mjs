@@ -4,7 +4,7 @@
  * @layer    Infrastructure
  * @category workflow
  * @description
- *   16 个镜像的 matrix 构建配置（name / image / dockerfile / build-args）。
+ *   平台镜像的 matrix 构建配置（name / image / dockerfile / build-args）。
  *   被 classify-changes.mjs 的 `--matrix` 模式消费，产出 docker-build 的动态 matrix：
  *   只为「本次需重建」的镜像生成 matrix 项，docs/scripts-only 时为空集 → build job
  *   整体跳过。镜像名 + 路径规则的对应在 classify-changes.mjs 的 IMAGE_RULES 维护，
@@ -154,6 +154,14 @@ export const IMAGES = [
     "build-args":
       "SERVICE_PATH=bff/workbench-bff\nPACKAGE_FILTER=@vxture/bff-workbench",
   },
+  {
+    name: "platform_bff-runtime-gateway",
+    image: ghcrImage("platform_bff-runtime-gateway"),
+    dockerfile: "deploy/docker/Dockerfile.nestjs",
+    "build-args":
+      "SERVICE_PATH=bff/runtime-gateway\nPACKAGE_FILTER=@vxture/bff-runtime-gateway",
+  },
+
   // varda 两镜像已随 vxture-varda 独立仓迁出(2026-08-18):构建与部署归其自持。
   // model-platform 服务已退役（2026-07-28）：实现整体迁至外部 vxture-atlas 仓。
 ];

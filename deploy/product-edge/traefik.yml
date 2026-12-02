@@ -1,0 +1,22 @@
+# @package @vxture/product-edge
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-01
+entryPoints:
+  products:
+    address: ":80"
+    forwardedHeaders:
+      trustedIPs: []
+  control:
+    address: ":8080"
+providers:
+  file:
+    directory: /state/dynamic
+    watch: true
+  providersThrottleDuration: 200ms
+api:
+  dashboard: false
+log:
+  level: ERROR
+accessLog: null

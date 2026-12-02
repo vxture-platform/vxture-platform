@@ -20,10 +20,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ForbiddenException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException } from "@nestjs/common";
 import type { Pool } from "pg";
 import { ProductsRouter } from "./products.router";
-import { makeReq, makeTxClient, noDbPool } from "../testing/pool-mocks";
+import {
+  makeReq,
+  makeTxClient,
+  noDbPool,
+  readerOf,
+} from "../testing/pool-mocks";
 
 const SEED = fileURLToPath(
   new URL("../../../../deploy/database/seed/seed-catalog.mjs", import.meta.url),
@@ -86,13 +91,16 @@ const STORED_PRICES: { cycle_unit: string; price: string }[] = [
  * （判据是「改没改」），所以写入口的 403 不再能用「没碰写池」证明——改证「403 之前没有
  * 任何一条写语句」（见 writesIn）。
  */
-function draftTx(stored = STORED_PRICES) {
+function draftTx(
+  stored = STORED_PRICES,
+  state = { status: "draft", is_locked: false },
+) {
   return makeTxClient((sql) => {
     if (
       sql.includes("from product.plan_versions") &&
       sql.includes("for update")
     )
-      return [{ status: "draft", is_locked: false }];
+      return [state];
     if (sql.includes("from product.plan_prices")) return stored;
     return undefined;
   });
@@ -245,14 +253,29 @@ describe("定价第二道门：套餐草稿 PATCH 改了已存价格才另判 pr
     expect(rw.outcome()).toMatchObject({ committed: true });
   });
 
-  it("只有 plan.manage：prices 是空数组 → 不算改价格，过门", async () => {
-    const rw = draftTx();
-    const router = new ProductsRouter(emptyRoPool(), rw.pool);
-    await expect(
-      router.updateDraftVersion(PLAN_ONLY, VERSION_ID, { prices: [] }),
-    ).rejects.not.toBeInstanceOf(ForbiddenException);
-    expect(rw.outcome()).toMatchObject({ committed: true });
-  });
+  it.each([
+    { prices: [] },
+    { prices: [{ cycleUnit: "month", price: 99 }] },
+    { prices: [{ cycleUnit: "year", price: 999 }] },
+  ])(
+    "rejects removing stored cycles without pricing permission: $prices",
+    async ({ prices }) => {
+      const rw = draftTx();
+      const router = new ProductsRouter(emptyRoPool(), rw.pool);
+      await expect(
+        router.updateDraftVersion(PLAN_ONLY, VERSION_ID, {
+          prices,
+          quota: { "doc.words": 1000 },
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(writesIn(rw.calls)).toEqual([]);
+      expect(rw.outcome()).toMatchObject({
+        committed: false,
+        rolledBack: true,
+        released: true,
+      });
+    },
+  );
 
   it("plan.manage + price.manage：改价 → 过门，价格写入并提交", async () => {
     const rw = draftTx();
@@ -281,5 +304,305 @@ describe("定价第二道门：套餐草稿 PATCH 改了已存价格才另判 pr
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(rw.connect).not.toHaveBeenCalled();
+  });
+});
+
+// ============================================================================
+// Draft price replacement and transaction boundaries
+// ============================================================================
+
+describe("draft monthly/yearly price replacement", () => {
+  const MANAGE_PRICES = makeReq([
+    "product:plan.manage",
+    "product:price.manage",
+  ]);
+
+  function detailPool() {
+    return readerOf([
+      {
+        id: VERSION_ID,
+        plan_id: PLAN_ID,
+        version_no: 2,
+        status: "draft",
+        is_locked: false,
+        is_current: false,
+        created_at: "2026-12-01T00:00:00Z",
+        plan_code: "arda-starter",
+        plan_name: "Arda Starter",
+        prices: [],
+        components: [],
+      },
+    ]);
+  }
+
+  it.each([
+    { prices: [], cycles: [] },
+    { prices: [{ cycleUnit: "month", price: 99 }], cycles: ["month"] },
+    { prices: [{ cycleUnit: "year", price: 999 }], cycles: ["year"] },
+  ])(
+    "removes only omitted draft sale cycles: $cycles",
+    async ({ prices, cycles }) => {
+      const rw = draftTx();
+      const router = new ProductsRouter(detailPool(), rw.pool);
+      await expect(
+        router.updateDraftVersion(MANAGE_PRICES, VERSION_ID, { prices }),
+      ).resolves.toMatchObject({ id: VERSION_ID });
+      const deletion = rw.calls.findIndex((sql) =>
+        /delete from product\.plan_prices/i.test(sql),
+      );
+      expect(deletion).toBeGreaterThan(-1);
+      expect(rw.params[deletion]).toEqual([VERSION_ID, cycles]);
+      expect(rw.calls[deletion]).toMatch(
+        /cycle_count = 1 AND currency = 'CNY'/,
+      );
+      expect(rw.calls[deletion]).toMatch(/cycle_unit IN \('month', 'year'\)/);
+      expect(rw.calls[deletion]).toMatch(
+        /NOT \(cycle_unit = ANY\(\$2::text\[\]\)\)/,
+      );
+      const inserted = rw.calls.flatMap((sql, i) =>
+        /insert into product\.plan_prices/i.test(sql) ? [rw.params[i]] : [],
+      );
+      expect(inserted).toEqual(
+        prices.map((price) => [VERSION_ID, price.cycleUnit, price.price]),
+      );
+      expect(rw.outcome()).toEqual({
+        committed: true,
+        rolledBack: false,
+        released: true,
+      });
+    },
+  );
+
+  it("preserves all prices when only quota is supplied", async () => {
+    const rw = draftTx();
+    const router = new ProductsRouter(detailPool(), rw.pool);
+    await router.updateDraftVersion(
+      makeReq(["product:plan.manage"]),
+      VERSION_ID,
+      { quota: { "doc.words": 1000 } },
+    );
+    expect(writesIn(rw.calls)).toHaveLength(1);
+    expect(writesIn(rw.calls)[0]).toMatch(/update product\.plan_components/i);
+    expect(rw.calls.some((sql) => /product\.plan_prices/i.test(sql))).toBe(
+      false,
+    );
+    expect(rw.outcome()).toMatchObject({ committed: true, rolledBack: false });
+  });
+
+  it("allows an unchanged empty price set without pricing permission", async () => {
+    const rw = draftTx([]);
+    const router = new ProductsRouter(detailPool(), rw.pool);
+    await expect(
+      router.updateDraftVersion(makeReq(["product:plan.manage"]), VERSION_ID, {
+        prices: [],
+      }),
+    ).resolves.toMatchObject({ id: VERSION_ID });
+    expect(rw.outcome()).toMatchObject({ committed: true });
+  });
+
+  it.each([
+    { status: "published", is_locked: true },
+    { status: "published", is_locked: false },
+    { status: "draft", is_locked: true },
+  ])("cannot remove prices from $status / locked=$is_locked", async (state) => {
+    const rw = draftTx(STORED_PRICES, state);
+    const router = new ProductsRouter(detailPool(), rw.pool);
+    await expect(
+      router.updateDraftVersion(MANAGE_PRICES, VERSION_ID, { prices: [] }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(writesIn(rw.calls)).toEqual([]);
+    expect(rw.outcome()).toEqual({
+      committed: false,
+      rolledBack: true,
+      released: true,
+    });
+  });
+
+  it.each([
+    { cycleUnit: "week", price: 10 },
+    { cycleUnit: "year", price: -1 },
+    { cycleUnit: "year", price: 12.345 },
+    { cycleUnit: "year", price: "not-a-price" },
+    { cycleUnit: "year", price: Infinity },
+    { cycleUnit: "month", price: 100 },
+  ])(
+    "validates the whole price set before deleting or inserting: %j",
+    async (invalid) => {
+      const rw = draftTx();
+      const router = new ProductsRouter(detailPool(), rw.pool);
+      await expect(
+        router.updateDraftVersion(MANAGE_PRICES, VERSION_ID, {
+          prices: [{ cycleUnit: "month", price: 99 }, invalid],
+          quota: { "doc.words": 1000 },
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(writesIn(rw.calls)).toEqual([]);
+      expect(rw.outcome()).toMatchObject({ rolledBack: true, released: true });
+    },
+  );
+
+  it("rolls back price removal if a later quota write fails", async () => {
+    const failure = new Error("quota write failed");
+    const rw = makeTxClient((sql) => {
+      if (sql.includes("from product.plan_versions"))
+        return [{ status: "draft", is_locked: false }];
+      if (sql.includes("select cycle_unit, price")) return STORED_PRICES;
+      if (sql.includes("update product.plan_components")) throw failure;
+      return [];
+    });
+    const router = new ProductsRouter(detailPool(), rw.pool);
+    await expect(
+      router.updateDraftVersion(MANAGE_PRICES, VERSION_ID, {
+        prices: [],
+        quota: { "doc.words": 1000 },
+      }),
+    ).rejects.toBe(failure);
+    expect(writesIn(rw.calls)[0]).toMatch(/delete from product\.plan_prices/i);
+    expect(rw.outcome()).toEqual({
+      committed: false,
+      rolledBack: true,
+      released: true,
+    });
+  });
+});
+
+// ============================================================================
+// Primary feature editing belongs to draft plan management, never price authority.
+// ============================================================================
+describe("draft primary feature management", () => {
+  const manager = makeReq(["product:plan.manage"]);
+  function details() {
+    return readerOf([
+      {
+        id: VERSION_ID,
+        plan_id: PLAN_ID,
+        version_no: 2,
+        status: "draft",
+        is_locked: false,
+        is_current: false,
+        created_at: "2026-12-01T00:00:00Z",
+        plan_code: "arda-starter",
+        plan_name: "Starter",
+        prices: [],
+        components: [],
+      },
+    ]);
+  }
+  it.each([
+    { features: [] },
+    {
+      features: [
+        "governance.quality",
+        " governance.security ",
+        "governance.quality",
+      ],
+    },
+  ])(
+    "replaces only the primary features without requiring price permission: %j",
+    async ({ features }) => {
+      const rw = draftTx();
+      const router = new ProductsRouter(details(), rw.pool);
+      await expect(
+        router.updateDraftVersion(manager, VERSION_ID, { features }),
+      ).resolves.toMatchObject({ id: VERSION_ID });
+      const writes = writesIn(rw.calls);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatch(/SET features = \$2::text\[\]/i);
+      expect(writes[0]).toContain("component_role = 'primary'");
+      const at = rw.calls.indexOf(writes[0]!);
+      expect(rw.params[at]).toEqual([
+        VERSION_ID,
+        [...new Set(features.map((key) => key.trim()))],
+      ]);
+      expect(rw.outcome()).toEqual({
+        committed: true,
+        rolledBack: false,
+        released: true,
+      });
+    },
+  );
+  it("leaves existing features untouched when omitted", async () => {
+    const rw = draftTx();
+    await new ProductsRouter(details(), rw.pool).updateDraftVersion(
+      manager,
+      VERSION_ID,
+      { quota: { "doc.words": 100 } },
+    );
+    expect(writesIn(rw.calls).some((sql) => /SET features/i.test(sql))).toBe(
+      false,
+    );
+  });
+  it.each([
+    { features: null },
+    { features: "governance.mdm" },
+    { features: [7] },
+    { features: ["bad key"] },
+    { features: ["../escape"] },
+    { features: ["a".repeat(129)] },
+    { features: Array.from({ length: 65 }, (_, i) => "feature." + i) },
+  ])(
+    "rejects malformed features before prices or quotas change: %j",
+    async ({ features }) => {
+      const rw = draftTx();
+      await expect(
+        new ProductsRouter(details(), rw.pool).updateDraftVersion(
+          manager,
+          VERSION_ID,
+          { features, prices: [], quota: {} },
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(writesIn(rw.calls)).toEqual([]);
+      expect(rw.outcome()).toEqual({
+        committed: false,
+        rolledBack: true,
+        released: true,
+      });
+    },
+  );
+  it.each([
+    { status: "published", is_locked: true },
+    { status: "draft", is_locked: true },
+  ])("keeps published or locked version features frozen: %j", async (state) => {
+    const rw = draftTx(STORED_PRICES, state);
+    await expect(
+      new ProductsRouter(details(), rw.pool).updateDraftVersion(
+        manager,
+        VERSION_ID,
+        { features: [] },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(writesIn(rw.calls)).toEqual([]);
+  });
+  it("denies feature edits without plan-management permission before touching the database", async () => {
+    const rw = noDbPool();
+    await expect(
+      new ProductsRouter(details(), rw.pool).updateDraftVersion(
+        makeReq(["product:price.manage"]),
+        VERSION_ID,
+        { features: [] },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(rw.connect).not.toHaveBeenCalled();
+  });
+  it("rolls back earlier writes if the feature update fails", async () => {
+    const failure = new Error("feature update failed");
+    const rw = makeTxClient((sql) => {
+      if (sql.includes("from product.plan_versions"))
+        return [{ status: "draft", is_locked: false }];
+      if (sql.includes("set features")) throw failure;
+      return [];
+    });
+    await expect(
+      new ProductsRouter(details(), rw.pool).updateDraftVersion(
+        manager,
+        VERSION_ID,
+        { quota: { "doc.words": 100 }, features: ["governance.mdm"] },
+      ),
+    ).rejects.toBe(failure);
+    expect(rw.outcome()).toEqual({
+      committed: false,
+      rolledBack: true,
+      released: true,
+    });
   });
 });

@@ -521,6 +521,7 @@ export async function fetchPlanVersion(
 export async function updateDraftPlanVersion(
   versionId: string,
   body: {
+    features?: string[];
     prices?: { cycleUnit: string; price: number }[];
     quota?: Record<string, unknown>;
   },

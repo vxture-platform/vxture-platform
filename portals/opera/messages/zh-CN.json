@@ -964,5 +964,26 @@
     },
     "resourceUnknown": "此资源尚未就绪，请检查配置。",
     "batchEffective": "生效时间：{at}"
+  },
+  "productEdgeStatus": {
+    "loading": "正在核对路由状态…",
+    "unavailable": "路由状态读取失败",
+    "disabled": "已保存，动态同步未启用",
+    "external": "独立域名，需单独接线验收",
+    "pending": "已保存，等待节点应用",
+    "stale": "节点状态陈旧，生效情况待核对",
+    "failed": "节点应用失败",
+    "applied": "节点已应用，公网仍待验收",
+    "unknown": "未知状态，待核对",
+    "desired": "期望版本：{revision}；节点 {count} 个。",
+    "configured": "已登记上游。",
+    "notConfigured": "未登记上游。",
+    "node": "{id}：已应用 {revision}{error}；上游就绪探测：{probe}（{observedAt}）",
+    "none": "无",
+    "unobserved": "未观测",
+    "pass": "通过",
+    "fail": "未通过",
+    "noObservationTime": "无观测时间",
+    "acceptance": "节点应用与上游探测分别核对；公网 DNS、TLS、真实登录及旧域退役另行验收。"
   }
 }

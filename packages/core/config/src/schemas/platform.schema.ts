@@ -14,6 +14,21 @@ import { z } from "zod";
 // ============================================================================
 
 export const platformSchema = z.object({
+  /** Transitional RY-104 user-present gateway. No default credential or enrollment. */
+  RUNTIME_GATEWAY_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  RUNTIME_GATEWAY_CLIENT_SECRET: z.string().default(""),
+  /** Office adapter is opt-in; its native provider key never belongs to products. */
+  OFFICE_SESSION_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  OFFICE_DOCUMENT_SERVER_ORIGIN: z.string().default(""),
+  OFFICE_CALLBACK_BASE: z.string().default(""),
+  OFFICE_JWT_SECRET: z.string().default(""),
+  OFFICE_ALLOWED_CLIENT_IDS: z.string().default(""),
   /** Website (marketing / end-user) base URL */
   WEBSITE_BASE_URL: z.string().url().default("http://localhost:3000"),
   /** Console (tenant admin) base URL */

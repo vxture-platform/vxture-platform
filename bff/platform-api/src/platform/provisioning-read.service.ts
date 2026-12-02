@@ -108,6 +108,7 @@ export class ProvisioningReadService {
   async list(
     productCode: string,
     query: Record<string, unknown>,
+    releaseChannel: "stable" | "beta" | "canary" = "stable",
   ): Promise<ProvisioningReadPage> {
     if (Object.keys(query).some((key) => key !== "cursor" && key !== "limit"))
       throw new BadRequestException({
@@ -115,6 +116,23 @@ export class ProvisioningReadService {
         message: "Only cursor and limit query parameters are supported.",
         retryable: false,
       });
+    if (releaseChannel !== "stable") {
+      // No rows, cursor or production watermarks cross into diagnostic-only channels.
+      if (query["cursor"] !== undefined)
+        throw new BadRequestException({
+          code: "PROVISIONING_READ_CURSOR_INVALID",
+          message: "No commercial lifecycle cursor exists for this channel.",
+          retryable: false,
+        });
+      parseLimit(query["limit"]);
+      return {
+        release_channel: releaseChannel,
+        applicable: false,
+        reason: "commercial_lifecycle_stable_only",
+        items: [],
+        nextCursor: null,
+      };
+    }
     const limit = parseLimit(query["limit"]);
     const cursor = decodeCursor(query["cursor"], productCode);
     // Immutable creation order avoids ACK/state updates moving rows between pages.
@@ -151,6 +169,8 @@ export class ProvisioningReadService {
     const rows = result.rows.slice(0, limit);
     const last = rows.at(-1);
     return {
+      release_channel: "stable",
+      applicable: true,
       items: rows.map(
         ({ workspace_id, tenant_id, state, seq, updated_at }) => ({
           workspace_id,

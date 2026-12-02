@@ -186,3 +186,26 @@ test("concurrent writers fail without stealing a lock; incomplete writes preserv
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// Product registration preserves realm and does not enable a receiver implicitly.
+// ============================================================================
+test("registration SQL accepts explicit product RPs without converting them to platform", async () => {
+  const { registrationSql } = await import("./prepare-registration.mjs");
+  const sql = registrationSql({
+    scopes: [
+      {
+        ...scope,
+        clientId: "karda-operations",
+        realm: "workforce",
+        logoutUri:
+          "https://karda.ruyin.work/operations/auth/backchannel-logout",
+        receiverUri: "https://karda.ruyin.work/operations/auth/identity-events",
+      },
+    ],
+  });
+  assert.ok(sql.includes("client.client_kind NOT IN ('platform','product')"));
+  assert.ok(sql.includes("p.id=client.product_id"));
+  assert.ok(!sql.includes("UPDATE appoidc.oidc_clients"));
+  assert.ok(sql.includes("false"));
+});

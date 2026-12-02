@@ -7,7 +7,7 @@
  * @date 2026-11-06
  */
 import "reflect-metadata";
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { BillingService, PgBillingRepository } from "@vxture/service-billing"; // ⚠️ 跨层引用: test the public billing reader.
 import {
@@ -20,13 +20,24 @@ import { ResourceOverview } from "./resource-overview";
 // Domain reads retain real period-reset behavior; no network or production state.
 // ============================================================================
 function readers() {
-  const pool = new Pool();
-  const query = vi.spyOn(pool, "query");
+  const query = vi.fn(async (_sql: unknown, _values?: unknown[]) => result([]));
+  const release = vi.fn();
+  const transactionQuery = vi.fn(async (sql: string, values?: unknown[]) => {
+    if (sql === "SELECT transaction_timestamp() AS as_of")
+      return result([{ as_of: new Date("2026-12-01T00:00:00Z") }]);
+    if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) return result([]);
+    return query(sql, values);
+  });
+  const connect = vi.fn(async () => ({ query: transactionQuery, release }));
+  const pool = { query, connect } as unknown as Pool;
   const metering = new MeteringReadService(new PgMeteringReadRepository(pool));
   const billing = new BillingService(new PgBillingRepository(pool));
   return {
     pool,
     query,
+    connect,
+    transactionQuery,
+    release,
     metering,
     billing,
     overview: new ResourceOverview(metering, billing),
@@ -42,7 +53,7 @@ const result = (rows: unknown[]) => ({
 
 describe("workspace resource totals", () => {
   it("counts shared pools once, reads storage gauges, and reuses lazy period resets", async () => {
-    const { query, overview } = readers();
+    const { query, overview, connect, transactionQuery, release } = readers();
     query.mockImplementation(async (sql) => {
       const text = String(sql);
       if (text.includes("from metering.quota_pools"))
@@ -87,6 +98,12 @@ describe("workspace resource totals", () => {
       aiCredit: { used: 300, limit: 1200 },
       storage: { used: 2500, limit: 15000 },
     });
+    expect(connect).toHaveBeenCalledOnce();
+    expect(transactionQuery.mock.calls[0]?.[0]).toBe(
+      "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    );
+    expect(transactionQuery.mock.calls.at(-1)?.[0]).toBe("COMMIT");
+    expect(release).toHaveBeenCalledOnce();
     for (const call of query.mock.calls)
       expect(call[1]).toEqual(["current-workspace"]);
   });

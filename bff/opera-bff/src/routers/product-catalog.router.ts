@@ -24,6 +24,7 @@
  * 与接入信号 router 共用一份）。
  */
 
+import { edgeRegistrationError } from "./product-edge.router";
 import {
   Body,
   Controller,
@@ -202,6 +203,10 @@ export interface ProductRecord {
    * admin 的接入态在「没有回调登记」时说哪句话由它决定，不再由缺席推断。
    */
   integrationMode: ProductIntegrationMode;
+  integrationRequirements: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
   /** 承诺等级（preview / beta / stable / sunset）。只读：写在 admin。 */
   releaseStage: string;
   /**
@@ -263,6 +268,10 @@ interface ProductRow {
   origin: ProductOrigin;
   origin_provider: string | null;
   integration_mode: ProductIntegrationMode;
+  integration_requirements: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
   /** 承诺等级 preview / beta / stable / sunset——只读带出，写在 admin（release_stage 只向前走）。 */
   release_stage: string;
   layer: string | null;
@@ -301,6 +310,7 @@ function toRecord(row: ProductRow): ProductRecord {
        而不再靠「有没有 product_webhooks 行」去猜——沉默同时兼容「还没配」与
        「按设计不需要」，两者在界面上是两句相反的话。 */
     integrationMode: row.integration_mode,
+    integrationRequirements: row.integration_requirements ?? null,
     releaseStage: row.release_stage,
     layer: row.layer,
     /* 带理由跳过上线闸门的痕迹（owner 2026-09-17）。产品页据此常驻提示
@@ -402,6 +412,10 @@ export interface ProductWriteBody {
    * 必须由人**声明**。
    */
   integrationMode?: ProductIntegrationMode;
+  integrationRequirements?: {
+    atlas?: boolean | null;
+    runos?: boolean | null;
+  } | null;
   /** 产品图标。console 应用中心的磁贴、订阅卡在读它——此前库里有列、没有地方能填。 */
   iconUrl?: string | null;
   /**
@@ -452,7 +466,7 @@ const SELECT_COLUMNS = `
   id, product_code, product_type, layer, category_id, product_name, product_nick,
   description, capability_keys, tags, standalone_subscribable, status,
   is_customer_visible, is_workforce_visible, origin, origin_provider,
-  integration_mode, release_stage,
+  integration_mode, integration_requirements, release_stage,
   launch_override_at, launch_override_pending,
   icon_url, created_at, updated_at,
   /* 升级维护的运行态两列 + 窗口标题。标题同样用裸列名相关（maintenance_window_id
@@ -614,7 +628,9 @@ export class ProductCatalogRouter {
     assertCanRead(req);
     const result = await this.pool.query<ChecklistRow & { product_id: string }>(
       `SELECT p.id AS product_id,
-              i.item_code, i.item_name, i.description, i.is_required, i.gate, i.sort,
+              i.item_code, i.item_name, i.description,
+              (i.is_required AND NOT (p.integration_mode = 'login_only' AND i.item_code IN ('c1_s2s_declared','c2_entitlement_declared','c3_metering_declared','webhook_receiver_declared','plan_published','tenant_subscribed','c1_s2s','c2_entitlement','c3_metering'))) AS is_required,
+              i.gate, i.sort,
               s.is_satisfied, s.checked_at, s.remark
          FROM product.products p
          CROSS JOIN product.launch_checklist_items i
@@ -970,6 +986,8 @@ export class ProductCatalogRouter {
             WHERE i.is_required
               AND i.gate = 'launch'
               AND NOT coalesce(s.is_satisfied, false)
+              AND NOT (EXISTS (SELECT 1 FROM product.products p WHERE p.id = $1 AND p.integration_mode = 'login_only')
+                AND i.item_code IN ('c1_s2s_declared','c2_entitlement_declared','c3_metering_declared','webhook_receiver_declared'))
             ORDER BY i.sort ASC`,
           [id],
         );
@@ -1715,17 +1733,18 @@ export class ProductCatalogRouter {
     );
     assertStandardWebhookPath(webhookUrl, product.product_code);
 
-    const result = await this.pool.query<{
-      home_url: string | null;
-      webhook_url: string | null;
-      webhook_secret_ref: string | null;
-      edge_upstream: string | null;
-      edge_domain: string | null;
-      has_secret: boolean;
-    }>(
-      /* 密钥那一列走「没碰就保持原样」:$6 为 false 时 UPDATE 分支保留旧值。
+    const result = await this.pool
+      .query<{
+        home_url: string | null;
+        webhook_url: string | null;
+        webhook_secret_ref: string | null;
+        edge_upstream: string | null;
+        edge_domain: string | null;
+        has_secret: boolean;
+      }>(
+        /* 密钥那一列走「没碰就保持原样」:$6 为 false 时 UPDATE 分支保留旧值。
          INSERT 分支不需要这个分歧——没有旧值可保。 */
-      `INSERT INTO product.product_webhooks
+        `INSERT INTO product.product_webhooks
          (product_id, home_url, webhook_url, webhook_secret_ref, edge_upstream, webhook_secret_enc, edge_domain)
        VALUES ($1, $2, $3, $4, $5, $7, $8)
        ON CONFLICT (product_id) DO UPDATE
@@ -1739,17 +1758,18 @@ export class ProductCatalogRouter {
              updated_at         = now()
        RETURNING home_url, webhook_url, webhook_secret_ref, edge_upstream, edge_domain,
                  (webhook_secret_enc IS NOT NULL) AS has_secret`,
-      [
-        id,
-        homeUrl,
-        webhookUrl,
-        secretRef,
-        edgeUpstream,
-        secretTouched,
-        secretEnc,
-        edgeDomain,
-      ],
-    );
+        [
+          id,
+          homeUrl,
+          webhookUrl,
+          secretRef,
+          edgeUpstream,
+          secretTouched,
+          secretEnc,
+          edgeDomain,
+        ],
+      )
+      .catch(edgeRegistrationError);
     const row = result.rows[0]!;
 
     return {
@@ -2144,7 +2164,11 @@ export class ProductCatalogRouter {
   ): Promise<ChecklistItemRecord[]> {
     assertCanRead(req);
     const result = await this.pool.query<ChecklistRow>(
-      `SELECT i.item_code, i.item_name, i.description, i.is_required, i.gate, i.sort,
+      `SELECT i.item_code, i.item_name, i.description,
+              (i.is_required AND NOT (
+                i.item_code IN ('c1_s2s_declared','c2_entitlement_declared','c3_metering_declared','webhook_receiver_declared','plan_published','tenant_subscribed','c1_s2s','c2_entitlement','c3_metering')
+                AND EXISTS (SELECT 1 FROM product.products p WHERE p.id = $1 AND p.integration_mode = 'login_only')
+              )) AS is_required, i.gate, i.sort,
               s.is_satisfied, s.checked_at, s.remark
          FROM product.launch_checklist_items i
          LEFT JOIN product.product_launch_statuses s
@@ -2799,6 +2823,23 @@ export function validateWrite(
   /** `requireCode` 缺省随 `requireCore`——只有「改」显式传 false（产品码不可改）。 */
   opts: { requireCore: boolean; requireCode?: boolean },
 ): void {
+  const requirements = body.integrationRequirements;
+  if (
+    requirements !== undefined &&
+    requirements !== null &&
+    (typeof requirements !== "object" ||
+      Array.isArray(requirements) ||
+      Object.entries(requirements).some(
+        ([key, value]) =>
+          !["atlas", "runos"].includes(key) ||
+          (value !== null && typeof value !== "boolean"),
+      ))
+  )
+    throw invalidRequest(
+      "VALIDATION_INVALID_VALUE",
+      "Dependencies must be atlas/runos boolean or null values",
+      "integrationRequirements",
+    );
   /* 上站可见性（is_customer_visible）归 admin（owner 2026-10-04：它和 `sort` 一样是
      营销运营决定的陈列，运维台不写）。**按字段拒，不静默忽略**：一个送了却不生效的
      字段比灰按钮更糟——界面说保存成功、官网没变，没有任何一处会报错。 */
@@ -3036,9 +3077,9 @@ export async function insertProductTx(
          product_code, product_type, category_id, product_name, product_nick,
          description, capability_keys, tags, standalone_subscribable, status,
          is_workforce_visible, origin, origin_provider,
-         icon_url, created_by, updated_by, layer, integration_mode, sort
+         icon_url, created_by, updated_by, layer, integration_mode, integration_requirements, sort
        ) VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, 'draft', $10, $11, $12, $13, $14, $14, $15, $16,
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, 'draft', $10, $11, $12, $13, $14, $14, $15, $16, $17::jsonb,
          (SELECT coalesce(max(sort), 0) + 1 FROM product.products)
        ) RETURNING ${SELECT_COLUMNS}`,
       [
@@ -3058,6 +3099,9 @@ export async function insertProductTx(
         operatorId,
         body.layer?.trim() || null,
         body.integrationMode ?? "platform_managed",
+        body.integrationRequirements == null
+          ? null
+          : JSON.stringify(body.integrationRequirements),
       ],
     )
     .then((r) => r.rows[0]!)
@@ -3192,6 +3236,7 @@ export async function updateProductTx(
          icon_url                = CASE WHEN $21::bool THEN $22 ELSE icon_url                END,
          layer                   = CASE WHEN $27::bool THEN $28 ELSE layer                   END,
          integration_mode        = CASE WHEN $29::bool THEN $30 ELSE integration_mode        END,
+         integration_requirements = CASE WHEN $31::bool THEN $32::jsonb ELSE integration_requirements END,
          updated_by = $23, updated_at = now()
        WHERE id = $24 AND deleted_at IS NULL
        RETURNING ${SELECT_COLUMNS}`,
@@ -3230,6 +3275,10 @@ export async function updateProductTx(
         body.layer?.trim() || null,
         has("integrationMode"),
         body.integrationMode ?? "platform_managed",
+        has("integrationRequirements"),
+        body.integrationRequirements == null
+          ? null
+          : JSON.stringify(body.integrationRequirements),
       ],
     )
     .then((r) => r.rows[0])
@@ -3305,8 +3354,9 @@ export async function upsertEdgeTx(
   const edgeDomain = normalizeDomain(body.edgeDomain);
   assertWebhookAllowedForMode(webhookUrl, integrationMode, productCode);
   assertStandardWebhookPath(webhookUrl, productCode);
-  const result = await client.query<WebhookRow>(
-    `INSERT INTO product.product_webhooks
+  const result = await client
+    .query<WebhookRow>(
+      `INSERT INTO product.product_webhooks
        (product_id, home_url, webhook_url, edge_upstream, edge_domain)
      VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (product_id) DO UPDATE
@@ -3317,8 +3367,9 @@ export async function upsertEdgeTx(
            updated_at    = now()
      RETURNING home_url, webhook_url, webhook_secret_ref, edge_upstream, edge_domain,
                (webhook_secret_enc IS NOT NULL) AS has_secret`,
-    [productId, homeUrl, webhookUrl, edgeUpstream, edgeDomain],
-  );
+      [productId, homeUrl, webhookUrl, edgeUpstream, edgeDomain],
+    )
+    .catch(edgeRegistrationError);
   return toWebhookRecord(result.rows[0]!);
 }
 

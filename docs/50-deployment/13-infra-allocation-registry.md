@@ -1,7 +1,7 @@
 # 基建分配登记表(Infra Allocation Registry)
 
 > **定位**:每产品/每主机的基建分配 **SoT**(§6#10,product_240 §2.7 登记表位)——主机、stack_root、域名、镜像 namespace、tailnet 归属,一处登记、全局对账。
-> **端口不在本表**:2026-08-13 起取号唯一源 = [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)(L0–L3 全部产品)。本表原有的"端口对"列已撤除——**本仓文档不再保存任何端口数值**,运行态真值在代码回退默认值与 compose/env 里。
+> **端口不在本表**:2026-08-13 起取号唯一源 = [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)(L0–L3 全部产品)。本表原有的"端口对"列已撤除——**本仓文档不再保存任何端口数值**,运行态真值在代码回退默认值与 compose/env 里。
 > **纪律**:新产品上主机**先在本表占行**(owner 拍板分配格)再动 DNS/compose/环境;两产品撞目录 = 本表失职,撞端口 = 端口登记表失职。运行态真值仍在 compose/nginx/workflow 文件,本表登记 + 指向;冲突时**以本表登记的分配意图为准**、修运行态。
 > **来源**:2026-07-21 三路事实核验(compose/nginx/workflows/seed/140 §4–§6/product_240 §2.7);旧文档(00-overview §3 端口表、02-infrastructure)早于 `vx-platform-*` 迁名,以本表与现行 compose 为准。
 

@@ -40,6 +40,7 @@ const ALL_IMAGES = [
   "platform_bff-arche",
   "platform_bff-platform-api",
   "platform_bff-workbench",
+  "platform_bff-runtime-gateway",
 ];
 
 /** 运行分类器并把 `key=value` 行解析为对象。 */
@@ -301,7 +302,7 @@ test("matrix: tag 系列首发（无基准）→ 全平台镜像，reuse 空", (
   assert.equal(r.deployable, "true");
 });
 
-test("matrix: tag + 基准 + 仅 bff/auth-bff → 只建 bff-auth，其余 11 个 reuse", () => {
+test("matrix: tag + 基准 + 仅 bff/auth-bff → 只建 bff-auth，其余镜像 reuse", () => {
   const r = classifyTag(["bff/auth-bff/src/x.ts"], "v9.9.8");
   assert.deepEqual(r.build, ["platform_bff-auth"]);
   assert.equal(r.reuse.length, ALL_IMAGES.length - 1);
@@ -319,7 +320,7 @@ test("matrix: tag + 基准 + pnpm-lock（全局规则）→ 全建，reuse 空",
   assert.deepEqual(r.reuse, []);
 });
 
-test("matrix: tag + 基准 + docs-only → 零构建、12 个全 reuse，仍 deployable", () => {
+test("matrix: tag + 基准 + docs-only → 零构建、全部镜像 reuse，仍 deployable", () => {
   const r = classifyTag(["docs/x.md"], "v9.9.8");
   assert.deepEqual(r.build, []);
   assert.equal(r.any, "false");
@@ -416,4 +417,40 @@ test("desktop adapter selects only the existing workbench BFF image", () => {
     ["platform_bff-workbench"],
   );
   assert.ok(!ALL_IMAGES.includes("platform_bff-ruyin"));
+});
+
+// ============================================================================
+// Independent transitional gateway and embedded Office deployment boundaries.
+// ============================================================================
+for (const file of [
+  "bff/runtime-gateway/src/gateway.service.ts",
+  "services/infrastructure/runtime-gateway/src/runtime-gateway.service.ts",
+]) {
+  test(
+    "matrix: runtime source selects only its independent gateway: " + file,
+    () => {
+      const result = classify([file], ["--matrix"]);
+      assert.equal(result.deployable, "true");
+      const entries = JSON.parse(result.matrix).include;
+      assert.deepEqual(
+        entries.map((entry) => entry.name),
+        ["platform_bff-runtime-gateway"],
+      );
+      assert.equal(entries[0].dockerfile, "deploy/docker/Dockerfile.nestjs");
+      assert.equal(
+        entries[0]["build-args"],
+        "SERVICE_PATH=bff/runtime-gateway\nPACKAGE_FILTER=@vxture/bff-runtime-gateway",
+      );
+    },
+  );
+}
+test("matrix: Office domain source rebuilds Platform API without the standalone gateway", () => {
+  const result = classify(
+    ["services/infrastructure/office/src/office-session.service.ts"],
+    ["--matrix"],
+  );
+  assert.deepEqual(
+    JSON.parse(result.matrix).include.map((entry) => entry.name),
+    ["platform_bff-platform-api"],
+  );
 });

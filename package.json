@@ -211,13 +211,16 @@
       "compression": "^1.8.2",
       "source-map-js": "^1.2.2",
       "sharp": "^0.35.5",
-      "websocket-driver": "^0.7.5",
+      "websocket-driver": "0.8.3",
       "yaml@2": "^2.8.3",
       "nodemailer": "^10.1.4",
       "glob@13": "^14.0.6",
-      "minimatch@10": "^11.0.4",
+      "minimatch@10": "11.0.10",
       "glob@14": ">=14.0.6 <15",
-      "cross-spawn@>=7.0.0 <7.1.0": ">=7.1.0 <8"
+      "cross-spawn@>=7.0.0 <7.1.0": ">=7.1.0 <8",
+      "http-proxy-middleware@2": "2.0.12",
+      "terser": "5.51.4",
+      "ws@8": "8.23.0"
     },
     "patchedDependencies": {
       "picomatch@2.3.2": "patches/picomatch@2.3.2.patch",

@@ -4,14 +4,12 @@
  * @layer Presentation
  * @category Marketing / Pricing
  *
- * features / quota 里的键是机器键（governance.quality、member.max…），展示文案
- * 走 products.subscription.{featureLabels,quotaLabels,quotaValues} 词典；
- * 未收录的键**如实展示键名**而不是隐藏——与 console PlanSummaryCard 的判据
- * 一致：字典缺词是文案债，不是数据缺失。next-intl 以 `.` 作路径分隔，键名先
- * 折成 `_` 再查。
+ * Chinese metric labels prefer the managed metric catalogue; other languages
+ * use their dictionary because the catalogue currently stores Chinese names.
+ * Missing labels fall back to the machine key without inventing metric data.
  */
 
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 
 /** 机器键 → 词典键（`governance.quality` → `governance_quality`） */
 function toDictKey(key: string): string {
@@ -20,12 +18,15 @@ function toDictKey(key: string): string {
 
 export function usePlanLabels() {
   const t = useTranslations("products.subscription");
+  const locale = useLocale();
   return {
     feature: (key: string): string => {
       const dictKey = `featureLabels.${toDictKey(key)}`;
       return t.has(dictKey) ? t(dictKey) : key;
     },
-    quota: (key: string): string => {
+    quota: (key: string, managedLabel?: string): string => {
+      if (locale.startsWith("zh") && managedLabel?.trim())
+        return managedLabel.trim();
       const dictKey = `quotaLabels.${toDictKey(key)}`;
       return t.has(dictKey) ? t(dictKey) : key;
     },

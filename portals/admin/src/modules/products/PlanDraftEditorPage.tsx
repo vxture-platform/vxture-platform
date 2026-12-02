@@ -65,6 +65,7 @@ import {
   PanelList,
   Section,
   StatusBadge,
+  Textarea,
 } from "@vxture/design-system";
 import {
   deletePlan,
@@ -186,6 +187,7 @@ export function PlanDraftEditorPage({
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const [priceMonth, setPriceMonth] = useState("");
+  const [featureKeys, setFeatureKeys] = useState("");
   const [priceYear, setPriceYear] = useState("");
   const [alpha, setAlpha] = useState("");
   const [entries, setEntries] = useState<QuotaEntry[]>([]);
@@ -198,6 +200,11 @@ export function PlanDraftEditorPage({
   /** 把服务端返回的版本灌进表单。保存/发布后也走这条，保证两者同源。 */
   const hydrate = useCallback((d: PlanVersionDetail) => {
     setDetail(d);
+    setFeatureKeys(
+      d.components
+        .find((component) => component.componentRole === "primary")
+        ?.features.join("\n") ?? "",
+    );
     setPriceMonth(d.prices.find((p) => p.cycleUnit === "month")?.price ?? "");
     setPriceYear(d.prices.find((p) => p.cycleUnit === "year")?.price ?? "");
     const { body, pricing } = splitPricing(d.quota);
@@ -348,6 +355,18 @@ export function PlanDraftEditorPage({
   );
 
   const validate = useCallback((): string | null => {
+    const features = featureKeys
+      .split(/\r?\n/)
+      .map((key) => key.trim())
+      .filter(Boolean);
+    if (
+      features.length > 64 ||
+      features.some(
+        (key) => key.length > 128 || !/^[a-z][a-z0-9_.-]*$/.test(key),
+      )
+    ) {
+      return t("editorV2.featuresInvalid");
+    }
     if (alpha.trim() !== "") {
       const n = Number(alpha);
       if (!Number.isFinite(n) || n < 0 || n > 1)
@@ -358,7 +377,7 @@ export function PlanDraftEditorPage({
         return t("editorV2.amountInvalid", { key: entry.key });
     }
     return null;
-  }, [alpha, entries, t]);
+  }, [alpha, entries, featureKeys, t]);
 
   const draftBody = useCallback(() => {
     const prices: { cycleUnit: string; price: number }[] = [];
@@ -366,8 +385,15 @@ export function PlanDraftEditorPage({
       prices.push({ cycleUnit: "month", price: Number(priceMonth) });
     if (priceYear !== "")
       prices.push({ cycleUnit: "year", price: Number(priceYear) });
-    return { prices, quota: composedQuota };
-  }, [priceMonth, priceYear, composedQuota]);
+    return {
+      prices,
+      quota: composedQuota,
+      features: featureKeys
+        .split(/\r?\n/)
+        .map((key) => key.trim())
+        .filter(Boolean),
+    };
+  }, [priceMonth, priceYear, composedQuota, featureKeys]);
 
   const save = useCallback(async () => {
     if (!detail) return;
@@ -438,6 +464,7 @@ export function PlanDraftEditorPage({
     runWithStepUp,
     router,
     versionPath,
+    overrideReason,
     t,
   ]);
 
@@ -618,6 +645,25 @@ export function PlanDraftEditorPage({
             }
           />
         </PanelList>
+      </Section>
+
+      <Section
+        level={2}
+        title={t("editorV2.featuresHeading")}
+        description={t("editorV2.featuresHint")}
+      >
+        <Field>
+          <FieldLabel htmlFor="plan-feature-keys">
+            {t("editorV2.featuresHeading")}
+          </FieldLabel>
+          <Textarea
+            id="plan-feature-keys"
+            value={featureKeys}
+            disabled={busy || loading}
+            rows={7}
+            onChange={(event) => setFeatureKeys(event.target.value)}
+          />
+        </Field>
       </Section>
 
       {/* ── 价格与计价：α 与价格并排，标「计价」 ───────────────────────── */}
@@ -1029,7 +1075,7 @@ export function PlanDraftEditorPage({
       >
         {previewOpen ? (
           <pre className="overflow-x-auto rounded-md bg-muted p-sm font-mono text-body-small">
-            {JSON.stringify(composedQuota, null, 2)}
+            {JSON.stringify(draftBody(), null, 2)}
           </pre>
         ) : null}
       </Section>

@@ -94,7 +94,7 @@ docs/
 | i18n / Locale                       | `design/locale.md` + `packages/core/locale.md`                                                                           |
 | 数据库 Schema 变更                  | `db/index.md` + `packages/core/database.md`                                                                              |
 | 部署 / 环境配置                     | `deployment/index.md`                                                                                                    |
-| 端口分配                            | [端口登记表](https://claude.ai/code/artifact/0f44735a-c6bc-4881-a440-3446a2411a5f)（唯一源）                             |
+| 端口分配                            | [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)（唯一源）                                  |
 | AI 编码规则                         | `ai/01-coding-rules.md`                                                                                                  |
 | Core 包架构审计                     | `audit/checklist-core.md`                                                                                                |
 | Design System 合规审计              | `audit/checklist-ds.md`                                                                                                  |
