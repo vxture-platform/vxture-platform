@@ -373,6 +373,8 @@ GRANT SELECT(client_id,product_id,status,realm,client_kind,release_channel,token
   ON appoidc.oidc_clients TO svc_platform_api;
 
 -- Product-edge agent is an infrastructure role, never a product credential.
+-- Reserve the Opera grant recipient without provisioning runtime credentials.
+DO $edge$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_opera_bff') THEN CREATE ROLE svc_opera_bff NOLOGIN; END IF; END $edge$;
 DO $edge$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_product_edge') THEN CREATE ROLE svc_product_edge NOLOGIN; END IF; END $edge$;
 GRANT USAGE ON SCHEMA product TO svc_product_edge;
 GRANT SELECT ON product.edge_route_control TO svc_product_edge;
