@@ -286,10 +286,25 @@ describe.skipIf(!pgUrl)("customer change facts and recovery", () => {
     receiver?.closeAllConnections();
     if (receiver)
       await new Promise<void>((resolve) => receiver.close(() => resolve()));
+    (app?.getHttpServer() as Server | undefined)?.closeAllConnections();
     await app?.close();
     await pool?.end();
     if (admin) {
-      await admin.query(`drop database if exists "${database}" with (force)`);
+      // pg-pool can finish before removed clients complete their socket shutdown.
+      // Observe server-side disconnects instead of terminating closing clients.
+      await expect
+        .poll(
+          async () =>
+            (
+              await admin.query<{ count: number }>(
+                "select count(*)::int as count from pg_stat_activity where datname=$1",
+                [database],
+              )
+            ).rows[0]!.count,
+          { timeout: 10000, interval: 25 },
+        )
+        .toBe(0);
+      await admin.query(`drop database if exists "${database}"`);
       await admin.query(`drop role if exists ${writerRole}`);
       await admin.end();
     }
