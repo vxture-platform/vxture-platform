@@ -53,7 +53,12 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
     if (!url || !/^\/p6_edge_[a-z0-9]+$/.test(new URL(url).pathname))
       throw new Error("Disposable p6_edge database required");
     admin = new Pool({ connectionString: url });
-    for (const role of roles) await admin.query(`CREATE ROLE ${role} NOLOGIN`);
+    for (const role of roles.filter((role) => role !== opera))
+      await admin.query(`CREATE ROLE ${role} NOLOGIN`);
+    expect(
+      (await admin.query("SELECT oid FROM pg_roles WHERE rolname=$1", [opera]))
+        .rows,
+    ).toEqual([]);
     await admin.query(`GRANT ${agent} TO ${roles.at(-1)!}`);
     await admin.query(sql("deploy/database/ddl/00_schemas.sql"));
     await admin.query(sql("deploy/database/ddl/40_product.sql"));
@@ -62,11 +67,27 @@ describe.skipIf(!url)("P6 edge registry PostgreSQL", () => {
         "deploy/database/migrations/2027-01-08-product-edge-reconciliation.sql",
       ),
     );
+    const createdRole = await admin.query(
+      "SELECT oid,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=$1",
+      [opera],
+    );
+    expect(createdRole.rows[0]).toMatchObject({
+      rolcanlogin: false,
+      rolsuper: false,
+      rolcreatedb: false,
+      rolcreaterole: false,
+      rolreplication: false,
+      rolbypassrls: false,
+    });
     await admin.query(
       sql(
         "deploy/database/migrations/2027-01-08-product-edge-reconciliation.sql",
       ),
     );
+    expect(
+      (await admin.query("SELECT oid FROM pg_roles WHERE rolname=$1", [opera]))
+        .rows[0].oid,
+    ).toBe(createdRole.rows[0].oid);
     await admin.query(
       `GRANT USAGE ON SCHEMA product TO ${opera}; GRANT SELECT(id,product_code,deleted_at) ON product.products TO ${opera}; GRANT SELECT(product_id,edge_domain,edge_upstream) ON product.product_webhooks TO ${opera}; GRANT INSERT(product_id,edge_domain,edge_upstream),UPDATE(edge_domain,edge_upstream) ON product.product_webhooks TO ${opera}`,
     );
