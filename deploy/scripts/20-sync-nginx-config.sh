@@ -53,8 +53,23 @@ if [ -z "${VX_WORKER01_TAILNET_IP:-}" ] || [ -z "${VX_WORKER02_TAILNET_IP:-}" ];
 fi
 
 render_nginx() {
-  local src="$1" dst="$2"
-  envsubst '${VX_WORKER01_TAILNET_IP} ${VX_WORKER02_TAILNET_IP}' < "$src" > "$dst"
+  local src="$1" dst="$2" temporary
+  # Replace a directory entry rather than truncating a root-owned live file.
+  # Failed rendering must leave the previous bytes and permissions intact.
+  if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -f "$dst" ]; }; then
+    echo 'Refusing a linked or non-regular Nginx destination.' >&2
+    return 1
+  fi
+  temporary="$(mktemp "${dst}.tmp.XXXXXXXX")" || return 1
+  if ! envsubst '${VX_WORKER01_TAILNET_IP} ${VX_WORKER02_TAILNET_IP}' < "$src" > "$temporary"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  if ! { if [ -e "$dst" ]; then chmod --reference="$dst" "$temporary"; else chmod 644 "$temporary"; fi; } ||
+     ! mv -f -- "$temporary" "$dst"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
   echo "  渲染 $(basename "$src") → $dst"
 }
 
@@ -111,7 +126,7 @@ if [ -f "$customer_portal_env" ]; then
     for host in "${customer_portal_hosts[@]}"; do
       customer_portal_prefix="${host%%.*}"
       customer_portal_reserved='www|ruyin|vxture|official|platform|system|root|admin|admins|console|opera|arche|portal|workbench|account|accounts|auth|oauth|oidc|sso|saml|login|logout|signin|signup|register|password|passwd|reset|verify|identity|session|token|tokens|callback|consent|api|apis|gateway|backend|frontend|internal|private|public|service|services|server|servers|proxy|edge|origin|cdn|static|assets|images|img|files|upload|uploads|download|storage|media|content|data|database|postgres|mysql|redis|cache|backup|backups|logs|audit|metrics|monitor|health|healthz|status|trace|tracing|dev|develop|test|testing|qa|uat|stage|staging|beta|alpha|canary|preview|prod|live|demo|sandbox|debug|local|intranet|docker|registry|git|gitlab|ci|cd|mail|email|webmail|smtp|imap|pop|pop3|mx|dns|ns|ns1|ns2|ftp|sftp|ssh|vpn|wpad|autoconf|autodiscover|support|help|helpdesk|contact|abuse|noc|security|trust|privacy|legal|terms|policy|policies|cert|acme|ssl|tls|billing|payment|payments|pay|invoice|invoices|order|orders|checkout|wallet|finance|license|pricing|sales|partner|partners|customer|tenant|tenants|user|users|member|members|staff|employee|operator|owner|manager|super|adminapi|sysadmin|atlas|runos|arda|karda|umbra|vxtpl|varda|ontos|terra|raven|anlan|forge|xuanzhen|nocus|runa|app|apps|web|www1|www2|mobile|desktop|client|docs|doc|wiki|blog|news|about|home|index|search'
-      customer_portal_reserved_family='^(?:www|api|admin|auth|login|sso|oidc|oauth|mail|smtp|imap|pop|ns|dns|cdn|static|status|dev|test|stage|staging|prod|beta|canary|system|ruyin|vxture)[0-9]*$'
+      customer_portal_reserved_family='^(www|api|admin|auth|login|sso|oidc|oauth|mail|smtp|imap|pop|ns|dns|cdn|static|status|dev|test|stage|staging|prod|beta|canary|system|ruyin|vxture)[0-9]*$'
       if [[ "$customer_portal_prefix" =~ ^(${customer_portal_reserved})$ ]] ||
          [[ "$customer_portal_prefix" =~ $customer_portal_reserved_family ]]; then
         echo "Reserved customer portal host: $host" >&2
