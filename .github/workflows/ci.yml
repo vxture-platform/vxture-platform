@@ -842,9 +842,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --filter @vxture/service-office exec vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text
-          pnpm --filter @vxture/service-runtime-gateway exec vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text
           sed -i 's|^SF:|SF:services/infrastructure/office/|' services/infrastructure/office/coverage/lcov.info
-          sed -i 's|^SF:|SF:services/infrastructure/runtime-gateway/|' services/infrastructure/runtime-gateway/coverage/lcov.info
 
       - name: SonarQube Scan
         # 硬门禁（2026-08-10 恢复，liaison platform#189 收口）。历史：这里长期挂着

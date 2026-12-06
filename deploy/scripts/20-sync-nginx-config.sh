@@ -78,20 +78,6 @@ if [ "$WORKBENCH_DESKTOP_ENABLED" = 1 ] && [ ! -f "$ruyin_template" ]; then
   echo 'Enabled desktop access requires its controlled ingress template.' >&2; exit 1
 fi
 
-# Preserve the reviewed ingress on normal syncs; activation is never implicit.
-runtime_ingress_mode="$(read_compose_env RUNTIME_GATEWAY_INGRESS_MODE preserve)"
-runtime_ingress_port="$(read_compose_env RUNTIME_GATEWAY_PORT '')"
-case "$runtime_ingress_mode" in
-  preserve|disable) ;;
-  enable)
-    [[ "$WORKBENCH_DESKTOP_ENABLED" = 1 && "$runtime_ingress_port" =~ ^[1-9][0-9]{0,4}$ ]] &&
-      (( 10#$runtime_ingress_port <= 65535 )) || {
-        echo 'Runtime ingress requires desktop enablement and an explicitly registered port.' >&2
-        exit 1
-      };;
-  *) echo 'Invalid RUNTIME_GATEWAY_INGRESS_MODE.' >&2; exit 1;;
-esac
-
 # Read the same non-secret host list as the targeted OIDC seed without sourcing credentials.
 customer_portal_env="${CUSTOMER_PORTAL_ENV_FILE:-$COMPOSE_ENV_RUNTIME_DIR/.env.tenant-bff}"
 customer_portal_template="$SRC/templates/customer-portal.vhost.template"
@@ -153,18 +139,6 @@ echo "==> 落 nginx compose（按 :8081 现场决定 IdP 别名发布）"
 idp_alias_sync "$COMPOSE_SRC" "$COMPOSE_DST"
 
 render_nginx "$SRC/nginx.conf" "$DST/nginx.conf"
-if [ "$runtime_ingress_mode" != preserve ]; then
-  runtime_fragment="$DST/conf.d/runtime-gateway-route.active.inc"
-  if ! docker run --rm --network none --read-only \
-      -v "$SRC:/edge:ro" node:24-alpine \
-      node /edge/render-runtime-gateway-route.mjs \
-      "$runtime_ingress_mode" "$runtime_ingress_port" "$WORKBENCH_DESKTOP_ENABLED" \
-      > "$runtime_fragment.tmp"; then
-    rm -f -- "$runtime_fragment.tmp"
-    exit 1
-  fi
-  mv "$runtime_fragment.tmp" "$runtime_fragment"
-fi
 for f in "$SRC/conf.d/"*.conf;        do render_nginx "$f" "$DST/conf.d/$(basename "$f")"; done
 for f in "$SRC/snippets/"*.conf;      do render_nginx "$f" "$DST/snippets/$(basename "$f")"; done
 # 先清后渲：sites-enabled 的每一份都由本脚本产出（仓内 conf + 下方 admin/opera

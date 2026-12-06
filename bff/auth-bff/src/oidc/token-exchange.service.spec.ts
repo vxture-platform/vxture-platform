@@ -348,94 +348,28 @@ describe("TokenExchangeService.exchange — service mode (D2 coverage gate)", ()
 });
 
 describe("TokenExchangeService.exchange — OBO mode", () => {
-  it("runtime grant preserves single-audience product OBO and signs only enrolled actor", async () => {
-    const m = build(),
-      sub = "usr_12345678-1234-4234-8234-123456789abc",
-      org = "22345678-1234-4234-8234-123456789abc",
-      workspace = "32345678-1234-4234-8234-123456789abc";
-    m.keys.verify.mockReturnValue({
-      aud: "ruyin-desktop",
-      sub,
-      sid: "central-fixture",
-      active_org: org,
-      active_workspace: workspace,
-      exp: Date.now() / 1000 + 60,
-    });
-    m.pool.query
-      .mockResolvedValueOnce({
-        rows: [
-          {
-            product_code: "bidproposal",
-            client_id: "bidproposal-client",
-            release_channel: "stable",
-          },
-        ],
-      })
-      .mockResolvedValue({ rows: [] });
-    const req = {
-      audience: "atlas",
-      scope: "runtime:atlas:bidproposal:draft",
-      subjectToken: "desktop-server-held-token",
-      workspaceId: undefined,
-      orgId: undefined,
-    };
-    await m.service.exchange(
-      { clientId: "runtime-gateway", productCode: null },
-      req,
-    );
-    expect(m.keys.sign).toHaveBeenCalledWith(
-      expect.objectContaining({
-        act: { sub: "bidproposal" },
-        client_id: "bidproposal-client",
-        workspace_id: workspace,
-        mode: "obo",
-        scope: "tool:atlas",
-        azp: "runtime-gateway",
-      }),
-      expect.objectContaining({
-        audience: "atlas",
-        subject: sub,
-        expiresInSec: 60,
-      }),
-    );
-    await expect(m.service.exchange(CALLER_ARDA, req)).rejects.toMatchObject({
-      message: "invalid_request",
-    });
-  });
-  for (const fault of [
-    "expired",
-    "workforce",
-    "no-profile",
-    "override",
-    "wrong-audience",
-    "no-session",
-  ])
-    it(`runtime grant refuses ${fault}`, async () => {
+  it.each([
+    { clientId: "runtime-gateway", productCode: null },
+    CALLER_ARDA,
+    CALLER_PLATFORM,
+  ])(
+    "rejects retired runtime scope before verifying identity or signing for $clientId",
+    async (caller) => {
       const m = build();
-      m.keys.verify.mockReturnValue({
-        aud: fault === "wrong-audience" ? "arda" : "ruyin-desktop",
-        sub: "usr_12345678-1234-4234-8234-123456789abc",
-        sid: fault === "no-session" ? undefined : "central",
-        active_org: "22345678-1234-4234-8234-123456789abc",
-        active_workspace: "32345678-1234-4234-8234-123456789abc",
-        realm: fault === "workforce" ? "workforce" : "customer",
-        exp: fault === "expired" ? 0 : Date.now() / 1000 + 60,
-      });
-      m.pool.query.mockResolvedValue({ rows: [] });
       await expect(
-        m.service.exchange(
-          { clientId: "runtime-gateway", productCode: null },
-          {
-            audience: "atlas",
-            scope: "runtime:atlas:bidproposal:draft",
-            subjectToken: "server-token",
-            workspaceId: fault === "override" ? "override" : undefined,
-            orgId: undefined,
-          },
-        ),
-      ).rejects.toThrow();
+        m.service.exchange(caller, {
+          audience: "atlas",
+          scope: "runtime:atlas:bidproposal:draft",
+          subjectToken: "server-held-token",
+          workspaceId: undefined,
+          orgId: undefined,
+        }),
+      ).rejects.toMatchObject({ message: "invalid_scope" });
+      expect(m.keys.verify).not.toHaveBeenCalled();
+      expect(m.pool.query).not.toHaveBeenCalled();
       expect(m.keys.sign).not.toHaveBeenCalled();
-    });
+    },
+  );
   it("Office requires an active platform target and signs trusted client/channel binding", async () => {
     const m = build();
     m.keys.verify.mockReturnValue({
@@ -1477,191 +1411,3 @@ describe("registered lifecycle channel authority", () => {
     },
   );
 });
-
-// ============================================================================
-// Isolated PostgreSQL enrollment, live context and least-privilege verification.
-// ============================================================================
-it.runIf(Boolean(process.env.RUNTIME_TEST_DATABASE_URL))(
-  "runtime migration replay and live admission reject revocation and stale context",
-  async () => {
-    const { default: pg } = await import("pg");
-    const { readFile } = await import("node:fs/promises");
-    const { randomUUID } = await import("node:crypto");
-    const pool = new pg.Pool({
-      connectionString: process.env.RUNTIME_TEST_DATABASE_URL,
-    });
-    try {
-      await pool.query(`CREATE SCHEMA product;CREATE SCHEMA account;CREATE SCHEMA tenancy;CREATE SCHEMA appoidc;CREATE SCHEMA metering;CREATE SCHEMA session;
- CREATE TABLE product.products(id uuid PRIMARY KEY,product_code text,status text,deleted_at timestamptz);
- CREATE TABLE product.plan_versions(id uuid PRIMARY KEY,is_locked boolean);
- CREATE TABLE product.plan_components(plan_version_id uuid,product_id uuid);
- CREATE TABLE account.users(id uuid PRIMARY KEY,status text,deleted_at timestamptz);
- CREATE TABLE tenancy.tenants(id uuid PRIMARY KEY,status text,deleted_at timestamptz);
- CREATE TABLE tenancy.tenant_memberships(user_id uuid,tenant_id uuid,status text);
- CREATE TABLE tenancy.workspaces(id uuid PRIMARY KEY,tenant_id uuid,status text,deleted_at timestamptz);
- CREATE TABLE tenancy.workspace_memberships(user_id uuid,workspace_id uuid,tenant_id uuid,status text);
- CREATE TABLE appoidc.oidc_clients(client_id text,product_id uuid,status text,realm text,client_kind text,release_channel text,token_endpoint_auth_method text);
- CREATE TABLE metering.subscriptions(id uuid PRIMARY KEY,plan_version_id uuid,workspace_id uuid,tenant_id uuid,deleted_at timestamptz,status text,start_at timestamptz,end_at timestamptz,trial_end_at timestamptz);
- CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,product_id uuid,user_id uuid,revoked_at timestamptz);
- CREATE TABLE session.auth_sessions(sid text,user_id uuid,realm text,status text,revoked_at timestamptz,expires_at timestamptz,active_org_id uuid,active_workspace_id uuid);
- CREATE TABLE session.oidc_session_clients(sid text,client_id text);`);
-      let sql = await readFile(
-        new URL(
-          "../../../../deploy/database/migrations/2027-01-10-runtime-gateway.sql",
-          import.meta.url,
-        ),
-        "utf8",
-      );
-      const prefix = process.env.RUNTIME_TEST_ROLE_PREFIX!;
-      for (const role of [
-        "svc_runtime_gateway",
-        "svc_auth_bff",
-        "svc_console_bff",
-        "svc_platform_api",
-        "platform_svc",
-      ])
-        sql = sql.replaceAll(role, prefix + "_" + role);
-      await pool.query(sql);
-      await pool.query(sql);
-      const product = randomUUID(),
-        user = randomUUID(),
-        tenant = randomUUID(),
-        workspace = randomUUID(),
-        plan = randomUUID(),
-        subscription = randomUUID();
-      await pool.query(
-        "INSERT INTO product.products VALUES($1,'jadera','active',null)",
-        [product],
-      );
-      await pool.query("INSERT INTO account.users VALUES($1,'active',null)", [
-        user,
-      ]);
-      await pool.query("INSERT INTO tenancy.tenants VALUES($1,'active',null)", [
-        tenant,
-      ]);
-      await pool.query(
-        "INSERT INTO tenancy.tenant_memberships VALUES($1,$2,'active')",
-        [user, tenant],
-      );
-      await pool.query(
-        "INSERT INTO tenancy.workspaces VALUES($1,$2,'active',null)",
-        [workspace, tenant],
-      );
-      await pool.query(
-        "INSERT INTO tenancy.workspace_memberships VALUES($1,$2,$3,'active')",
-        [user, workspace, tenant],
-      );
-      await pool.query(
-        "INSERT INTO appoidc.oidc_clients VALUES('jadera-client',$1,'active','customer','product','stable','client_secret_basic'),('atlas',null,'active','customer','platform','stable','client_secret_basic'),('runtime-gateway',null,'active','customer','platform','stable','client_secret_basic'),('ruyin-desktop',null,'active','customer','platform','stable','client_secret_basic')",
-        [product],
-      );
-      await pool.query("INSERT INTO product.plan_versions VALUES($1,true)", [
-        plan,
-      ]);
-      await pool.query("INSERT INTO product.plan_components VALUES($1,$2)", [
-        plan,
-        product,
-      ]);
-      await pool.query(
-        "INSERT INTO metering.subscriptions VALUES($1,$2,$3,$4,null,'active',now()-interval '1 day',null,null)",
-        [subscription, plan, workspace, tenant],
-      );
-      await pool.query(
-        "INSERT INTO metering.product_seats VALUES($1,$2,$3,$4,null)",
-        [subscription, workspace, product, user],
-      );
-      await pool.query(
-        "INSERT INTO session.auth_sessions VALUES('session',$1,'customer','active',null,now()+interval '1 hour',$2,$3)",
-        [user, tenant, workspace],
-      );
-      await pool.query(
-        "INSERT INTO session.oidc_session_clients VALUES('session','ruyin-desktop')",
-      );
-      const keys = {
-        verify: vi.fn().mockReturnValue({
-          aud: "ruyin-desktop",
-          sub: "usr_" + user,
-          sid: "session",
-          active_org: tenant,
-          active_workspace: workspace,
-          realm: "customer",
-          exp: Date.now() / 1000 + 300,
-        }),
-        sign: vi.fn().mockReturnValue("fixture-ticket"),
-      };
-      // Audit persistence is independent of admission; do not create a misleading audit schema fixture.
-      const admissionPool = {
-        query: (query: string, params: unknown[]) =>
-          query.includes("insert into support.audit_logs")
-            ? Promise.resolve({ rows: [] })
-            : pool.query(query, params),
-      };
-      const service = new TokenExchangeService(
-        admissionPool as unknown as import("pg").Pool,
-        keys as unknown as OidcKeyService,
-      );
-      const caller = { clientId: "runtime-gateway", productCode: null },
-        request = {
-          audience: "atlas",
-          scope: "runtime:atlas:jadera:draft",
-          subjectToken: "fixture",
-          workspaceId: undefined,
-          orgId: undefined,
-        };
-      await expect(service.exchange(caller, request)).rejects.toThrow(
-        "runtime_admission_denied",
-      );
-      await pool.query(
-        "INSERT INTO product.runtime_gateway_profiles VALUES($1,'stable','draft','jadera-client','registered-chat',true)",
-        [product],
-      );
-      expect(await service.exchange(caller, request)).toMatchObject({
-        accessToken: "fixture-ticket",
-        expiresIn: 60,
-      });
-      for (const mutation of [
-        "UPDATE session.auth_sessions SET revoked_at=now()",
-        "UPDATE session.auth_sessions SET active_workspace_id=null",
-        "UPDATE metering.product_seats SET revoked_at=now()",
-        "UPDATE tenancy.workspace_memberships SET status='inactive'",
-        "UPDATE appoidc.oidc_clients SET status='disabled' WHERE client_id='jadera-client'",
-        "UPDATE appoidc.oidc_clients SET status='disabled' WHERE client_id='ruyin-desktop'",
-      ]) {
-        await pool.query("BEGIN");
-        await pool.query(mutation);
-        try {
-          await expect(service.exchange(caller, request)).rejects.toThrow(
-            "runtime_admission_denied",
-          );
-        } finally {
-          await pool.query("ROLLBACK");
-        }
-      }
-      const client = await pool.connect();
-      try {
-        await client.query("SET ROLE " + prefix + "_svc_runtime_gateway");
-        expect(
-          (
-            await client.query(
-              "SELECT endpoint_code FROM product.runtime_gateway_profiles",
-            )
-          ).rowCount,
-        ).toBe(1);
-        await expect(
-          client.query(
-            "UPDATE product.runtime_gateway_profiles SET enabled=false",
-          ),
-        ).rejects.toThrow(/permission denied/);
-        await expect(
-          client.query("SELECT * FROM account.users"),
-        ).rejects.toThrow(/permission denied/);
-      } finally {
-        await client.query("RESET ROLE");
-        client.release();
-      }
-    } finally {
-      await pool.end();
-    }
-  },
-  60000,
-);

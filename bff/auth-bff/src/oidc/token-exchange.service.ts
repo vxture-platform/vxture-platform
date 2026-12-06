@@ -270,7 +270,7 @@ export class TokenExchangeService {
     req: TokenExchangeRequest,
   ): Promise<TokenExchangeResult> {
     if (req.scope?.startsWith("runtime:")) {
-      return this.exchangeRuntimeGateway(caller, req);
+      throw new BadRequestException("invalid_scope");
     }
     if (req.scope === PROVISIONING_READ_SCOPE) {
       return this.exchangeProvisioningReader(caller, req);
@@ -452,125 +452,6 @@ export class TokenExchangeService {
     if (!channel || !["stable", "beta", "canary"].includes(channel))
       throw new BadRequestException("invalid_client");
     return { client_id: caller.clientId, release_channel: channel };
-  }
-
-  /**
-   * Explicit runtime platform delegation. Ordinary product OBO remains single-audience.
-   * The gateway keeps the Console subject token server-side; all actor facts come
-   * from current product enrollment and current durable customer membership.
-   */
-  private async exchangeRuntimeGateway(
-    caller: TokenExchangeCaller,
-    req: TokenExchangeRequest,
-  ): Promise<TokenExchangeResult> {
-    const scope =
-      /^runtime:atlas:([a-z][a-z0-9_-]{0,63}):([A-Za-z0-9][A-Za-z0-9_.:/-]{0,127})$/.exec(
-        req.scope ?? "",
-      );
-    if (
-      caller.clientId !== "runtime-gateway" ||
-      caller.productCode !== null ||
-      !scope ||
-      req.audience !== "atlas" ||
-      !req.subjectToken ||
-      req.workspaceId !== undefined ||
-      req.orgId !== undefined
-    )
-      throw new BadRequestException("invalid_request");
-    const claims = this.tryVerify(req.subjectToken),
-      uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-    if (
-      !claims ||
-      claims["aud"] !== "ruyin-desktop" ||
-      claims["userType"] === "operator" ||
-      (claims["realm"] !== undefined && claims["realm"] !== "customer") ||
-      typeof claims["sub"] !== "string" ||
-      !claims["sub"].startsWith("usr_") ||
-      !uuid.test(claims["sub"].slice(4)) ||
-      typeof claims["sid"] !== "string" ||
-      typeof claims["active_workspace"] !== "string" ||
-      !uuid.test(claims["active_workspace"]) ||
-      typeof claims["active_org"] !== "string" ||
-      !uuid.test(claims["active_org"]) ||
-      typeof claims["exp"] !== "number" ||
-      !Number.isFinite(claims["exp"]) ||
-      claims["exp"] <= Date.now() / 1000
-    )
-      throw new BadRequestException("invalid_request");
-    const row = (
-      await this.pool.query<{
-        product_code: string;
-        client_id: string;
-        release_channel: string;
-      }>(
-        `
-SELECT p.product_code,c.client_id,c.release_channel
-FROM session.auth_sessions s
-JOIN session.oidc_session_clients binding ON binding.sid=s.sid AND binding.client_id='ruyin-desktop'
-JOIN appoidc.oidc_clients source ON source.client_id=binding.client_id AND source.realm='customer' AND source.client_kind='platform' AND source.status='active' AND source.token_endpoint_auth_method='client_secret_basic'
-JOIN account.users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL
-JOIN tenancy.tenant_memberships tm ON tm.user_id=u.id AND tm.tenant_id=$4 AND tm.status='active'
-JOIN tenancy.tenants t ON t.id=tm.tenant_id AND t.status='active' AND t.deleted_at IS NULL
-JOIN tenancy.workspaces w ON w.id=$3 AND w.tenant_id=t.id AND w.status='active' AND w.deleted_at IS NULL
-JOIN tenancy.workspace_memberships wm ON wm.workspace_id=w.id AND wm.tenant_id=t.id AND wm.user_id=u.id AND wm.status='active'
-JOIN product.products p ON p.product_code=$5 AND p.status='active' AND p.deleted_at IS NULL
-JOIN product.runtime_gateway_profiles rg ON rg.product_id=p.id AND rg.capability=$6 AND rg.release_channel='stable' AND rg.enabled
-JOIN appoidc.oidc_clients c ON c.client_id=rg.product_client_id AND c.product_id=p.id AND c.client_kind='product' AND c.realm='customer' AND c.status='active' AND c.release_channel=rg.release_channel AND c.token_endpoint_auth_method='client_secret_basic'
-WHERE s.sid=$1 AND s.user_id=$2 AND s.realm='customer' AND s.status='active' AND s.revoked_at IS NULL AND s.expires_at>now()
-AND s.active_workspace_id=w.id AND s.active_org_id=t.id
-AND EXISTS(SELECT 1 FROM appoidc.oidc_clients gateway WHERE gateway.client_id='runtime-gateway' AND gateway.client_kind='platform' AND gateway.realm='customer' AND gateway.status='active' AND gateway.token_endpoint_auth_method='client_secret_basic')
-AND EXISTS(SELECT 1 FROM appoidc.oidc_clients target WHERE target.client_id='atlas' AND target.client_kind='platform' AND target.status='active')
-AND EXISTS(SELECT 1 FROM metering.subscriptions sub JOIN product.plan_versions pv ON pv.id=sub.plan_version_id AND pv.is_locked
- JOIN product.plan_components pc ON pc.plan_version_id=sub.plan_version_id AND pc.product_id=p.id
- JOIN metering.product_seats seat ON seat.subscription_id=sub.id AND seat.workspace_id=w.id AND seat.product_id=p.id AND seat.user_id=u.id AND seat.revoked_at IS NULL
- WHERE sub.workspace_id=w.id AND sub.tenant_id=t.id AND sub.deleted_at IS NULL AND sub.status IN('active','trialing')
- AND sub.start_at<=now() AND(sub.end_at IS NULL OR sub.end_at>now()) AND(sub.status<>'trialing' OR sub.trial_end_at IS NULL OR sub.trial_end_at>now()))`,
-        [
-          claims["sid"],
-          claims["sub"].slice(4),
-          claims["active_workspace"],
-          claims["active_org"],
-          scope[1],
-          scope[2],
-        ],
-      )
-    ).rows[0];
-    if (
-      !row ||
-      row.product_code !== scope[1] ||
-      row.release_channel !== "stable"
-    )
-      throw new BadRequestException("runtime_admission_denied");
-    const jti = randomUUID(),
-      accessToken = this.keys.sign(
-        {
-          act: { sub: row.product_code },
-          client_id: row.client_id,
-          release_channel: row.release_channel,
-          tenant_id: claims["active_org"],
-          org_id: claims["active_org"],
-          workspace_id: claims["active_workspace"],
-          mode: "obo",
-          scope: "tool:atlas",
-          azp: "runtime-gateway",
-        },
-        {
-          audience: "atlas",
-          subject: claims["sub"],
-          expiresInSec: 60,
-          jwtid: jti,
-        },
-      );
-    await this.recordAudit({
-      jti,
-      callerProduct: row.product_code,
-      targetProduct: "atlas",
-      mode: "obo",
-      workspaceId: claims["active_workspace"],
-      orgId: claims["active_org"],
-      tenantId: claims["active_org"],
-    });
-    return { accessToken, expiresIn: 60 };
   }
 
   /** Local verify that reports "not ours/expired" as null instead of throwing. */
