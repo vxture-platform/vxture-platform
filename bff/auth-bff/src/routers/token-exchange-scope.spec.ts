@@ -7,6 +7,7 @@
  * @date 2026-10-12
  */
 import "reflect-metadata";
+import { BadRequestException } from "@nestjs/common";
 import { describe, expect, it, vi } from "vitest";
 import type { VxConfigService } from "@vxture/core-config";
 import type { OidcService } from "../oidc/oidc.service";
@@ -14,32 +15,25 @@ import { TOKEN_EXCHANGE_GRANT_TYPE } from "../oidc/token-exchange.service";
 import { OidcRouter } from "./oidc.router";
 
 describe("token endpoint discovery scope", () => {
-  it("forwards runtime scope and subject only to the authenticated gateway client", async () => {
+  it("propagates rejection of the retired runtime scope without returning a ticket", async () => {
     const tokenExchange = vi
       .fn()
-      .mockResolvedValue({ access_token: "server-only-ticket" });
+      .mockRejectedValue(new BadRequestException("invalid_scope"));
     const router = new OidcRouter(
       { tokenExchange } as unknown as OidcService,
       {} as VxConfigService,
     );
-    await router.token(
-      {
-        grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
-        audience: "atlas",
-        scope: "runtime:atlas:bidproposal:draft",
-        subject_token: "server-held-console-token",
-      },
-      `Basic ${Buffer.from("runtime-gateway:fixture").toString("base64")}`,
-    );
-    expect(tokenExchange).toHaveBeenCalledWith(
-      { clientId: "runtime-gateway", clientSecret: "fixture" },
-      expect.objectContaining({
-        scope: "runtime:atlas:bidproposal:draft",
-        subjectToken: "server-held-console-token",
-        workspaceId: undefined,
-        orgId: undefined,
-      }),
-    );
+    await expect(
+      router.token(
+        {
+          grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+          audience: "atlas",
+          scope: "runtime:atlas:bidproposal:draft",
+          subject_token: "server-held-token",
+        },
+        `Basic ${Buffer.from("runtime-gateway:fixture").toString("base64")}`,
+      ),
+    ).rejects.toMatchObject({ message: "invalid_scope" });
   });
   it("forwards explicit discovery scope with Basic credentials and no workspace", async () => {
     const tokenExchange = vi
