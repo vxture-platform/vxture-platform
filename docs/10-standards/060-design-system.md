@@ -40,7 +40,7 @@ L0–L5 组件归属与 T1–T4 token 分层的对外定义见包内 `docs/01-us
 
 规格本体见包内 `docs/02-visual-spec.md`。上游取舍留档：
 
-- 组件视觉规格取 shadcn vega，原语基座保持 Radix。实测三个基座（radix / base / aria）的 vega 类名逐字相同——style 与基座正交，换基座不改变任何视觉。
+- 组件视觉规格取 shadcn vega；2026-12-06 owner授权的未发布major候选统一Base UI 1.9.0，取代已发布版的Radix。shadcn Base作为结构参照，视觉映射DS token；render/nativeButton、事件详情与Base状态属性必须逐项迁移，禁止维持第二套直接Radix实现。cmdk等专业库的传递依赖须单独登记，不能宣称整棵依赖树零Radix。
 - 危险动作淡底取自 vega，但不照抄它的 `bg-destructive/10`——alpha 不自适应暗色，vega 必须补写 `dark:` 变体，而我们有十档 destructive 阶，实色结果确定。**采纳的是上游的判断，不是它缺 muted 阶时的将就手段。**
 - `destructive-strong` 上游没有，是因为它不发确认对话框图案，从未遇到这个问题。
 - 密度不改控件高度：实测 shadcn 的 maia（generous）与 vega 控件高度完全相同（24/32/36/40）。故 `SPACING_SCALE` 的 `control` 族默认档取中间列，`inset` 与 `row` 取最宽列。
@@ -58,7 +58,7 @@ T2 装得下"值"，装不下"规则"。跨组件恒定的类名片段抽到 `de
 | `invalid`                  | `aria-invalid` 驱动的失败态                                                   |
 | `inlineIcon` / `iconInset` | 内联图标的尺寸与单侧内边距收紧                                                |
 | `radiusClamp`              | 小控件圆角封顶                                                                |
-| `panel` / `overlayMotion`  | 叠层面板外观与进出场（必须 `data-[state=*]`，`data-open:` 永远匹配不上）      |
+| `panel` / `overlayMotion`  | 叠层面板外观与进出场（Base UI的 `data-open` / `data-closed`，不能沿用Radix状态选择器）      |
 | `hairline`                 | 发丝线：实线开区块 / 虚线分行分字段                                           |
 | `veil`                     | 透明模式叠层三档（58 / 68 / 72%）                                             |
 | `revealOnHover`            | 次要操作随父容器 hover / focus-within 渐显                                    |
