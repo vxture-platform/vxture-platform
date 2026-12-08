@@ -256,6 +256,40 @@ describe("pickRepresentative + buildSubscriptionFacts (v2 subscription facts)", 
     expect(facts.data_retention_until).toBe(expected);
     expect(facts.current_period_end).toBeNull();
   });
+
+  it("expiring retains its bounded period and scheduled lapse facts", () => {
+    const endAt = new Date("2035-12-11T00:00:00Z");
+    expect(
+      buildSubscriptionFacts(
+        sub({ status: "expiring", endAt, autoRenew: false }),
+      ),
+    ).toEqual({
+      status: "expiring",
+      trial_ends_at: null,
+      current_period_end: endAt.toISOString(),
+      cancel_at_period_end: true,
+      data_retention_until: null,
+    });
+    expect(
+      buildSubscriptionFacts(
+        sub({ status: "expiring", endAt, autoRenew: true }),
+      ).cancel_at_period_end,
+    ).toBe(false);
+    expect(
+      buildSubscriptionFacts(
+        sub({ status: "expiring", endAt: null, autoRenew: false }),
+      ).cancel_at_period_end,
+    ).toBe(false);
+  });
+
+  it.each(["expired", "cancelled", "suspended", "overdue"] as const)(
+    "%s does not acquire active-period facts from the expiring fix",
+    (status) => {
+      const facts = buildSubscriptionFacts(sub({ status, autoRenew: false }));
+      expect(facts.current_period_end).toBeNull();
+      expect(facts.cancel_at_period_end).toBe(false);
+    },
+  );
 });
 
 describe("buildQuotaPoolView (§11.3 path B, period-aware read)", () => {
