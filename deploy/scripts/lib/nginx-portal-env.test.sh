@@ -21,8 +21,16 @@ cat > "$fixture/scripts/lib/nginx-idp-port.sh" <<'SH'
 idp_alias_sync() { echo 'PREFLIGHT_ACCEPTED'; exit 0; }
 SH
 # The real script prepares directories before validation; contain those writes.
-mkdir() { :; }
-export -f mkdir
+mkdir() { echo MUTATION_REACHED; }
+# No test may reach a real Docker daemon, including unexpected invocations.
+docker() {
+  if [ "$*" != 'exec vx-product-edge-controller node /app/reconcile.mjs --verify' ]; then
+    echo UNEXPECTED_DOCKER_CALL; return 1
+  fi
+  [ "${EDGE_VERIFY_FAIL:-0}" != 1 ] || { echo EDGE_VERIFY_REJECTED; return 1; }
+  echo EDGE_VERIFY_ACCEPTED
+}
+export -f mkdir docker
 export RUNTIME_DIR="$fixture/runtime"
 export NGINX_CONFIG_DIR="$fixture/nginxconf"
 export CUSTOMER_PORTAL_ENV_FILE="$fixture/runtime/.env.tenant-bff"
@@ -42,6 +50,11 @@ run_check() {
   [[ "$result" != *'invalid regular expression'* ]] || {
     echo "FAIL: $label used an unsupported Bash regular expression" >&2; exit 1;
   }
+  [[ "$result" != *UNEXPECTED_DOCKER_CALL* ]]
+  if [ "$expected" = accept ]; then [[ "$result" == *EDGE_VERIFY_ACCEPTED* ]]; fi
+  if [ "${EDGE_VERIFY_FAIL:-0}" = 1 ]; then
+    [[ "$result" == *EDGE_VERIFY_REJECTED* && "$result" != *MUTATION_REACHED* ]]
+  fi
   echo "PASS: $label"
 }
 check() {
@@ -54,6 +67,9 @@ check() {
 # ============================================================================
 run_check reject 'explicit env path cannot be silently ignored'
 unset CUSTOMER_PORTAL_ENV_FILE
+export EDGE_VERIFY_FAIL=1
+run_check reject 'unavailable dynamic gateway rejects before configuration mutation'
+unset EDGE_VERIFY_FAIL
 run_check accept 'fresh host without a portal remains supported'
 export CUSTOMER_PORTAL_ENV_FILE="$fixture/runtime/.env.tenant-bff"
 
