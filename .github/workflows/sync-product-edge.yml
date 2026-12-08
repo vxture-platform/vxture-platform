@@ -79,6 +79,11 @@ jobs:
             root=/srv/vxture/data/nginx/conf
             # Verify the prepared provider before touching any live ingress bytes.
             sudo docker exec vx-product-edge-controller node /app/reconcile.mjs --verify
+            # Existing beta vhosts still use the enrolled worker placeholder.
+            set -a
+            . /srv/vxture/runtime/.env
+            set +a
+            test -n "${VX_WORKER02_TAILNET_IP:-}"
             files="conf.d/05-agent-upstream.conf conf.d/agents-upstream.map conf.d/product-edge-mode.active.inc sites-enabled/registered-ruyin-products.conf sites-enabled/agents.conf"
             files="$files sites-enabled/arda.vxture.com.conf sites-enabled/karda.vxture.com.conf"
             for mode in "$root/conf.d/"product-edge-mode.*.inc; do
@@ -108,7 +113,8 @@ jobs:
               [ ! -e "$retired_mode" ] || sudo rm -f -- "$retired_mode"
             done
             for name in arda karda; do
-              sudo install -m 0644 "$stage/deploy/nginx/sites-enabled/$name.vxture.com.conf" "$root/sites-enabled/$name.vxture.com.conf"
+              envsubst '${VX_WORKER02_TAILNET_IP}' < "$stage/deploy/nginx/sites-enabled/$name.vxture.com.conf" > "$stage/$name.rendered.conf"
+              sudo install -m 0644 "$stage/$name.rendered.conf" "$root/sites-enabled/$name.vxture.com.conf"
             done
             sudo docker exec vxture-nginx nginx -t
             sudo docker exec vxture-nginx nginx -s reload
