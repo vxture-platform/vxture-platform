@@ -13,7 +13,7 @@ services:
       [
         sh,
         -ec,
-        "chown 0:0 /state && chmod 0700 /state && mkdir -p /state/dynamic && chown 1000:1000 /state /state/dynamic && chmod 0700 /state /state/dynamic",
+        "chown 0:0 /state && chmod 0700 /state && mkdir -p /state/dynamic && chown 1000:1000 /state/dynamic && chmod 0700 /state/dynamic && chown 1000:1000 /state",
       ]
     volumes: [product-edge-state:/state]
     network_mode: none
