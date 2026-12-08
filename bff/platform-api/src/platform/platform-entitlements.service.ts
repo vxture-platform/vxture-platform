@@ -76,7 +76,7 @@ export class PlatformEntitlementsService {
   ): Promise<Record<string, ProductEntitlementView>> {
     // liveSubscriptionIds feeds queryPools/queryPlatformPools (post-review
     // dedup, 2026-07-12: both used to independently re-derive the same
-    // active/trialing predicate via their own correlated EXISTS). Chained
+    // live-coverage predicate via their own correlated EXISTS). Chained
     // off its own promise — not folded into the Promise.all below — so
     // those two queries start as soon as liveSubscriptionIds resolves
     // rather than waiting on the slowest of the other five, which run
@@ -235,7 +235,7 @@ export class PlatformEntitlementsService {
 
   /**
    * D10 (product_220 §3) live-coverage set for the whole workspace:
-   * subscription ids currently active/trialing. Computed once and shared by
+   * subscription ids active/trialing or expiring before end_at. Shared by
    * queryPools/queryPlatformPools (post-review dedup, 2026-07-12 — both
    * used to independently re-derive this exact predicate via their own
    * correlated EXISTS against metering.subscriptions). Deliberately
@@ -247,7 +247,9 @@ export class PlatformEntitlementsService {
   ): Promise<string[]> {
     const res = await this.pool.query<{ id: string }>(
       `SELECT id FROM metering.subscriptions
-        WHERE workspace_id = $1 AND status IN ('active', 'trialing')
+        WHERE workspace_id = $1
+          AND (status IN ('active', 'trialing')
+               OR (status = 'expiring' AND end_at > NOW()))
           AND deleted_at IS NULL`,
       [workspaceId],
     );
@@ -275,7 +277,7 @@ export class PlatformEntitlementsService {
          AND qp.status = 'active'
          AND (qp.expires_at IS NULL OR qp.expires_at > NOW())
          -- D10 live-coverage gate: subscription-backed pools only count while
-         -- their subscription is active/trialing (mirrors queryComponents);
+         -- their subscription remains live (mirrors readLiveEntitlementComponents);
          -- addon/override pools (subscription_id NULL) live by expires_at.
          -- Read-side on purpose — admin renew (expired→active) revives pools
          -- with no re-materialization step. Array-membership against the

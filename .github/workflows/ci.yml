@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - main
+      - codex/platform-c2-expiring-production
 
 # Public design packages accept the short-lived workflow token.
 # Keep package access read-only and independent of an expiring repository PAT.
@@ -823,6 +824,7 @@ jobs:
       needs.check.outputs.docs_only != 'true' &&
       (
         github.event_name == 'pull_request' ||
+        github.ref == 'refs/heads/codex/platform-c2-expiring-production' ||
         github.ref == 'refs/heads/main' ||
         github.ref == 'refs/heads/beta' ||
         github.ref == 'refs/heads/develop'
