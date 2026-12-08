@@ -5,6 +5,7 @@ on:
   pull_request:
     branches:
       - main
+      - codex/platform-c2-expiring-review-base
   push:
     branches:
       - main
@@ -824,7 +825,6 @@ jobs:
       needs.check.outputs.docs_only != 'true' &&
       (
         github.event_name == 'pull_request' ||
-        github.ref == 'refs/heads/codex/platform-c2-expiring-production' ||
         github.ref == 'refs/heads/main' ||
         github.ref == 'refs/heads/beta' ||
         github.ref == 'refs/heads/develop'
