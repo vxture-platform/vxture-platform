@@ -1,5 +1,37 @@
 # 产品通用框架与独立授权边界
 
+## 2026-12-08 通用操作目录
+
+Owner批准：App提供独立纯/actions目录，统一常用操作ID、默认名称、图标及组序；/actions/react绑定DS ActionMenu条目，产品提供回调/链接/允许动作与确认文案，不执行平台调用或授予权限。纯目录不引用React/DS，不让server依赖UI入口。默认组序access → modify → share → order → pin → lifecycle → danger，产品可显式覆盖组序、名称或保留原始顺序；不增加未请求操作。
+
+copy与duplicate、pin与moveToTop分别表达不同动作；delete沿用DS确认或有理由豁免契约，词典不得自动绕过。目标链接必须由产品提供，不设跨产品默认授权路由。DS拥有唯一菜单视觉与交互实现，App不得复制面板/CSS。当前先验DS/Framework展示站与打包消费者，其他产品迁移另行验收；此规范候选未合并发布，不修改原授权/双平面/发布保护契约。
+
+## 2026-12-06 全局底座与页面配方迁移提案
+
+用户授权全量迁移重构：DS交互底座统一Base UI，shadcn Base源码作为结构参照，token/语义尺寸/字体继续由DS统一。交互基础替换不变更平台授权、端点或customer/workforce隔离契约；具体版本与API迁移按DS发布规范major评审，不从本地源码改动推定已正式发布。
+
+泛用面板表面/行/标题、范围选择视觉、身份视图、受控偏好控件和布局原语继续归DS，只有一个实现。应用页面级的List/Detail/Form/Dashboard/Result配方归App Framework，通过公开DS入口组合；从DS移出后DS不能反向依赖Framework或继续保留同一配方实现。固定租户/用户目录、资源/账单/默认目的地与会话策略归Framework，产品提供独立已验证数据/路由/配置。AI运行与会话继续独立于App。
+
+本提案仅更新归属与迁移基线，实际代码、打包、浏览器与产品接入分别验收；尚未review/合并/发布，不改写先前已验证SHA和来源pin。
+
+## 2026-12-01 修订：DS / App / AI / 产品职责
+
+本次 owner 决策替代下文暂用的 product-framework 命名及笼统三层归属；历史接口和授权条款保持有效。本修订随独立 PR 评审，未合并前不宣称平台标准已发布。
+
+1. DS 维护 token、视觉原语和与产品无关的交互模式（包括面板、导航、身份呈现、键盘与焦点），不读取租户会话、不执行准入或平台调用。组件复杂度和当前成熟度不决定归属。
+2. App Framework 维护应用外壳模式、G1–G9、通用辅助区域宿主、客户/工作人员上下文、门禁状态和会话恢复。AI 图标仅触发宿主受控回调，不让 App 依赖 AI 会话实现。
+3. AI Framework 是独立领域框架，维护对话、草稿、运行、流事件、上下文、工具确认、产物与恢复。右侧停靠、抽屉和整页复用同一 AI 内容；App 只负责可用区域和布局。AI 不读取 App 私有会话、缓存或内部路径。
+4. 产品拥有智能体人设、工具、工作流、业务数据、授权、路由、部署和敏感配置，在自身前端及 BFF 组合 App 与 AI。浏览器声明、模型输出和用户点击均不是后端授权。
+5. 一个模式只能有一个实现归属；上层通过公开 props/slots 组合，禁止复制 DS 或覆盖其内部 CSS。分别进行 DS 组件验收、框架组合/隔离验收、产品业务验收，Figma/HTML/代码按相同归属维护。
+
+目标为四个独立版本、独立发布的嵌入式包：`@vxturestudio/app-framework`、`@vxturestudio/app-framework-server`、`@vxturestudio/ai-framework`、`@vxturestudio/ai-framework-server`。前两包由未发布的旧包更名；AI 两包先规划契约，不创建空包冒充交付。同仓不意味着锁步发布；AI 更新不要求 App 改版。server 是产品 BFF 内的库，无独立中心服务/容器，无共享产品密钥。
+
+浏览器 App 与 AI 不互相依赖；各自按需依赖 DS。server 不依赖 React/DS，只使用所属领域的纯契约和显式端口；产品 BFF 负责组合与已验证上下文桥接。若形成稳定的跨域契约，另行评审纯契约归属，不能用反向依赖解决。App server 当前仅从本领域 contracts/resources/mutations 入口引用纯代码，不能导入 UI 根路径。
+
+AI scope 必须同时覆盖 customer/workforce；不得强制所有员工操作拥有 workspace，不得用空 workspace 代表无限权限。产品服务端提供已验证 actor、资源范围与版本，浏览器只接 opaque scope。scope 变更隔离草稿、取消旧请求并丢弃晚到事件。UI 确认不授予工具权限；模型结束不等于任务成功；断开流不等于服务端取消；结果未知的写操作禁止自动重试。完整事件重放、幂等、取消及恢复契约须在 AI 实现前评审。
+
+分批：AF00 边界与现有包更名/检查；AF01 DS 现存模式逐项归属与迁移兼容；AF02 AI 纯契约与威胁/状态机；AF03 DS 稳定通用视觉缺口；AF04 AI 受控界面与三种宿主；AF05 AI server 协调端口；AF06 vxtpl 实际集成与完整验收。AF 不替代 PF08 产品迁移及 PF09 发布门禁，也不扩张任何平台授权。
+
 日期：2026-11-30。状态：架构与实施规划；不是已发布SDK。Owner确认从vxtpl已有真实链路提取通用能力，design提供视觉基础，vxtpl继续作为真实产品及首个验收消费者。其他产品迁移不属于当前实施范围。
 
 上游：product_200_integration、product_210_tool-protocol、product_240_repo-template、product_250_management-plane-contract、product_251_management-api-conventions、平台060/061设计与消费验收规范。本文不更改平台端点、授权、scope、令牌或数据契约；冲突以上游现有契约为准，缺口须先核实再修标，不能在框架中猜测接口。
