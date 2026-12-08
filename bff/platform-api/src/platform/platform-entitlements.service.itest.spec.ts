@@ -30,9 +30,11 @@ describe.runIf(RUN)(
   () => {
     let pool: Pool;
     let entitlements: PlatformEntitlementsService;
+    let expectedTier: string;
+    let expectedSeatLimit: number;
 
     beforeAll(async () => {
-      pool = new Pool({ connectionString: process.env.DATABASE_URL });
+      pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
       entitlements = new PlatformEntitlementsService(pool);
 
       await pool.query(
@@ -60,8 +62,13 @@ describe.runIf(RUN)(
         SUBSCRIPTION,
       ]);
 
-      const pv = await pool.query<{ id: string; product_id: string }>(
-        `select pv.id, pc.product_id from product.plan_versions pv
+      const pv = await pool.query<{
+        id: string;
+        product_id: string;
+        tier: string;
+        quota: Record<string, unknown>;
+      }>(
+        `select pv.id, pc.product_id, pc.tier, pc.quota from product.plan_versions pv
            join product.plans p on p.id = pv.plan_id
            join product.plan_components pc on pc.plan_version_id = pv.id
           where p.plan_code = 'arda-pro' and pv.is_locked = true
@@ -69,6 +76,9 @@ describe.runIf(RUN)(
           limit 1`,
       );
       const ardaProductId = pv.rows[0]!.product_id;
+      expectedTier = pv.rows[0]!.tier;
+      expectedSeatLimit = Number(pv.rows[0]!.quota["seat.max"]);
+      expect(Number.isFinite(expectedSeatLimit)).toBe(true);
 
       await pool.query(
         `insert into metering.subscriptions
@@ -102,6 +112,73 @@ describe.runIf(RUN)(
       expect(metrics).toContain("ai.credit");
       expect(view["arda"]!.status).toBe("active");
     });
+
+    it("future expiring subscription retains tier, limits, both pool kinds and period facts", async () => {
+      const endAt = new Date("2035-12-11T00:00:00Z");
+      await pool.query(
+        `update metering.subscriptions set status = 'expiring', end_at = $2,
+           auto_renew = false, updated_at = now() where id = $1`,
+        [SUBSCRIPTION, endAt],
+      );
+      const view = (await entitlements.resolve(WORKSPACE, ["arda"]))["arda"]!;
+      expect(view.status).toBe("expiring");
+      expect(view.tier).toBe(expectedTier);
+      expect(view.limits["seat.max"]).toBe(expectedSeatLimit);
+      expect(view.bundled).toBe(false);
+      expect(view.current_period_end).toBe(endAt.toISOString());
+      expect(view.cancel_at_period_end).toBe(true);
+      expect(view.quota_pools.map((p) => p.metric)).toEqual(
+        expect.arrayContaining(["service.api.call", "ai.credit"]),
+      );
+    });
+
+    it.each(["null", "past", "boundary"] as const)(
+      "expiring with %s end does not grant coverage or subscription-backed pools",
+      async (end) => {
+        const endSql = {
+          null: "NULL",
+          past: "NOW() - INTERVAL '1 second'",
+          boundary: "NOW()",
+        }[end];
+        // A single-connection transaction keeps NOW() identical in the update
+        // and both coverage queries, proving the exact expiry boundary.
+        if (end === "boundary") await pool.query("BEGIN");
+        try {
+          await pool.query(
+            `update metering.subscriptions set status = 'expiring', end_at = ${endSql},
+               updated_at = now() where id = $1`,
+            [SUBSCRIPTION],
+          );
+          const view = (await entitlements.resolve(WORKSPACE, ["arda"]))[
+            "arda"
+          ]!;
+          expect(view.status).toBe("expiring");
+          expect(view.tier).toBeNull();
+          expect(view.limits).toEqual({});
+          expect(view.bundled).toBe(false);
+          expect(view.quota_pools).toEqual([]);
+        } finally {
+          if (end === "boundary") await pool.query("ROLLBACK");
+        }
+      },
+    );
+
+    it.each(["expired", "cancelled", "suspended", "overdue"] as const)(
+      "%s keeps rejecting coverage even with a future end",
+      async (status) => {
+        await pool.query(
+          `update metering.subscriptions set status = $2,
+             end_at = '2035-12-11T00:00:00Z', updated_at = now() where id = $1`,
+          [SUBSCRIPTION, status],
+        );
+        const view = (await entitlements.resolve(WORKSPACE, ["arda"]))["arda"]!;
+        expect(view.status).toBe(status);
+        expect(view.tier).toBeNull();
+        expect(view.limits).toEqual({});
+        expect(view.quota_pools).toEqual([]);
+        expect(view.current_period_end).toBeNull();
+      },
+    );
 
     it("after the subscription lapses (cancelled): both pool kinds drop out of resolve()", async () => {
       await pool.query(
