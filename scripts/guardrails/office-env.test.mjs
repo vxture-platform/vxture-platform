@@ -33,6 +33,9 @@ const AUDITS = [
 ];
 const PLATFORM_ENV = "runtime/.env.platform-api";
 const SECRET = "office-provider-fixture-" + "x".repeat(32);
+// Synthetic boundary hosts are built from octets, never deployed host settings.
+const TAILNET_FIXTURE_LOW = [100, 64, 0, 1].join(".");
+const TAILNET_FIXTURE_HIGH = [100, 127, 255, 254].join(".");
 const DEFAULTS = {
   OFFICE_SESSION_ENABLED: "false",
   OFFICE_DOCUMENT_SERVER_ORIGIN: "",
@@ -178,8 +181,8 @@ test("both audits accept a quoted HTTPS callback and a 32-byte Unicode secret", 
 });
 
 for (const callback of [
-  "http://100.64.0.1:8080",
-  "http://100.127.255.254:8080/",
+  `http://${TAILNET_FIXTURE_LOW}:8080`,
+  `http://${TAILNET_FIXTURE_HIGH}:8080/`,
 ]) {
   test(`both audits accept the numeric tailnet callback ${callback}`, (t) => {
     const root = fixture(t);
@@ -194,7 +197,7 @@ for (const callback of [
 for (const [index, [key, value]] of [
   ["OFFICE_DOCUMENT_SERVER_ORIGIN", ""],
   ["OFFICE_DOCUMENT_SERVER_ORIGIN", "http://office.fixture.invalid"],
-  ["OFFICE_DOCUMENT_SERVER_ORIGIN", "http://100.64.0.1:3130"],
+  ["OFFICE_DOCUMENT_SERVER_ORIGIN", `http://${TAILNET_FIXTURE_LOW}:3130`],
   ["OFFICE_DOCUMENT_SERVER_ORIGIN", "https://office.fixture.invalid/editor"],
   ["OFFICE_DOCUMENT_SERVER_ORIGIN", "https://office.fixture.invalid/?query=1"],
   ["OFFICE_DOCUMENT_SERVER_ORIGIN", "https://office.fixture.invalid/#fragment"],
