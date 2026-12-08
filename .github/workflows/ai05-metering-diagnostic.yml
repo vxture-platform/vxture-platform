@@ -1,0 +1,101 @@
+name: ai05-metering-diagnostic
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-08
+# Fixed QA token reconciliation only; no application deploy or usage replay.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: "Full reviewed main SHA containing this fixed read-only diagnostic"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai05-metering-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    name: Read-only AI05 token reconciliation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      # Source identity is checked before connecting to the production host.
+      - name: Require main and a pinned host fingerprint
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          HOST_FINGERPRINT: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test -n "$HOST_FINGERPRINT"
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+
+      - name: Checkout exact reviewed source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify source and script digest
+        id: source
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          SCRIPT_SHA256="$(sha256sum deploy/scripts/42-diagnose-ai05-metering-readonly.sh | cut -d' ' -f1)"
+          echo "script_sha256=$SCRIPT_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Join tailnet
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.TAILSCALE_OAUTH_CLIENT_TAG }}
+
+      # A per-run staging file never replaces shared deployment/runtime files.
+      - name: Stage only the reviewed diagnostic
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          source: deploy/scripts/42-diagnose-ai05-metering-readonly.sh
+          target: /tmp/vxture-ai05-metering-${{ github.run_id }}
+          timeout: 120s
+          command_timeout: 2m
+
+      - name: Read the fixed QA token and Credit facts
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          STAGE_DIR: /tmp/vxture-ai05-metering-${{ github.run_id }}
+          SCRIPT_SHA256: ${{ steps.source.outputs.script_sha256 }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          command_timeout: 2m
+          envs: STAGE_DIR,SCRIPT_SHA256
+          script: |
+            bash -seuo pipefail <<'AI05_READONLY'
+            test "$(hostname -s)" = vx-worker-01
+            [[ "$STAGE_DIR" =~ ^/tmp/vxture-ai05-metering-[0-9]+$ ]]
+            [[ "$SCRIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            cd "$STAGE_DIR"
+            printf '%s  %s\n' "$SCRIPT_SHA256" deploy/scripts/42-diagnose-ai05-metering-readonly.sh | sha256sum --check --status
+            sudo -n bash deploy/scripts/42-diagnose-ai05-metering-readonly.sh
+            rm -f -- deploy/scripts/42-diagnose-ai05-metering-readonly.sh
+            rmdir -- deploy/scripts deploy "$STAGE_DIR"
+            AI05_READONLY
