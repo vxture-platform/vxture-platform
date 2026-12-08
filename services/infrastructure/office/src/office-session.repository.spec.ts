@@ -89,8 +89,6 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
         "platform_svc",
       ])
         sql = sql.replaceAll(role, `${prefix}_${role}`);
-      await pool.query(sql);
-      await pool.query(sql);
       let lifecycle = await readFile(
         new URL(
           "../../../../deploy/database/migrations/2027-01-11-office-enrollment-lifecycle.sql",
@@ -107,8 +105,25 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
         "platform_svc",
       ])
         lifecycle = lifecycle.replaceAll(role, `${prefix}_${role}`);
-      await pool.query(lifecycle);
-      await pool.query(lifecycle);
+      const explicitRevision = await readFile(
+        new URL(
+          "../../../../deploy/database/migrations/2027-01-12-office-profile-revision-explicit.sql",
+          import.meta.url,
+        ),
+        "utf8",
+      );
+      for (let replay = 0; replay < 2; replay++) {
+        for (const migrationSql of [sql, lifecycle, explicitRevision])
+          await pool.query(migrationSql);
+      }
+      expect(
+        (
+          await pool.query(
+            `SELECT column_default FROM information_schema.columns
+             WHERE table_schema='product' AND table_name='office_sessions' AND column_name='profile_revision'`,
+          )
+        ).rows,
+      ).toEqual([{ column_default: null }]);
       const productId = randomUUID(),
         userId = randomUUID(),
         tenantId = randomUUID(),
@@ -180,6 +195,16 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
         callbackBase: "https://platform.test",
         jwtSecret: "fixture-only-secret".repeat(3),
       });
+      // The runtime must explicitly bind the enrollment generation at creation.
+      await expect(
+        pool.query(
+          `INSERT INTO product.office_sessions(id,product_id,context,resource_id,resource_version,document_key,
+           expires_at,mode,acl_revision,lease_expires_at,edit_deadline)
+           VALUES($1,$2,$3,'missing-revision','v1','missing-revision-key',now()+interval '8 hours 15 minutes',
+           'edit','acl1',now()+interval '15 minutes',now()+interval '8 hours')`,
+          [randomUUID(), productId, JSON.stringify(caller)],
+        ),
+      ).rejects.toMatchObject({ code: "23502", column: "profile_revision" });
       const session = await service.create(caller, {
         resourceId: "doc",
         version: "v1",
@@ -189,6 +214,7 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
         mode: "edit",
         downloadUrl: "https://jadera.test/file",
       });
+      expect((await repo.read(session.sessionId))!.profileRevision).toBe("1");
       const event = {
         eventId: "event-1",
         status: 4,
