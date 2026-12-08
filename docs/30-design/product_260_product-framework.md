@@ -1,5 +1,11 @@
 # 产品通用框架与独立授权边界
 
+## 2026-12-08 通用操作目录
+
+Owner批准：App提供独立纯/actions目录，统一常用操作ID、默认名称、图标及组序；/actions/react绑定DS ActionMenu条目，产品提供回调/链接/允许动作与确认文案，不执行平台调用或授予权限。纯目录不引用React/DS，不让server依赖UI入口。默认组序access → modify → share → order → pin → lifecycle → danger，产品可显式覆盖组序、名称或保留原始顺序；不增加未请求操作。
+
+copy与duplicate、pin与moveToTop分别表达不同动作；delete沿用DS确认或有理由豁免契约，词典不得自动绕过。目标链接必须由产品提供，不设跨产品默认授权路由。DS拥有唯一菜单视觉与交互实现，App不得复制面板/CSS。当前先验DS/Framework展示站与打包消费者，其他产品迁移另行验收；此规范候选未合并发布，不修改原授权/双平面/发布保护契约。
+
 ## 2026-12-06 全局底座与页面配方迁移提案
 
 用户授权全量迁移重构：DS交互底座统一Base UI，shadcn Base源码作为结构参照，token/语义尺寸/字体继续由DS统一。交互基础替换不变更平台授权、端点或customer/workforce隔离契约；具体版本与API迁移按DS发布规范major评审，不从本地源码改动推定已正式发布。

@@ -149,3 +149,12 @@ pnpm --filter @vxture/design-system build
 - `docs/10-standards/030-design-system-consumer-trial.md`
 - `docs/10-standards/040-design-system-package-convergence.md`
 - `docs/60-operations/audit/checklist-ds.md`
+
+
+## 通用菜单（2026-12-08 owner批准的候选）
+
+菜单视觉与交互归DS，不因下拉或右键触发而分叉。DropdownMenu与ContextMenu复用同一Item/Group/Separator/Submenu实现；ActionMenu是数据配方，只组合原语。标准行：前导图标或选择指示 → 名称 → 可选真实快捷键 → 可选外部打开标识或子菜单箭头。同菜单名称列对齐，有图标与无图标混排保留空图标槽；不把外链图标做成第二个按钮。图标尺寸及留白用DS token。整行为点击区域，链接使用原生anchor，_blank附noopener noreferrer和无障碍说明。
+
+默认无“操作”总标题、无组名，保留组间分隔线；组名按需显式提供，不能出现首尾或重复分隔线。危险操作末组推荐、以危险色和必要确认表达，不把可撤销归档自动染红。DS尊重调用方顺序，不按中文文案猜测排序。面板依内容确定合理宽度并限制在视口可用空间，超高纵向滚动；测试覆盖字号/密度/主题/窗口组合、键盘、禁用、子菜单和菜单到确认框的焦点恢复。上移/下移是排序，置顶是持续固定，两者语义不得混淆。
+
+常用操作ID/默认名称/图标/推荐组序由App Framework维护（product_260）；产品决定允许出现的操作、授权、路由、回调、真实快捷键及业务确认。前端禁用/隐藏不授予或撤销后端权限。DS中不内置产品默认目的地或业务操作执行，不引入反向依赖。
