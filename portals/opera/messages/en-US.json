@@ -985,5 +985,18 @@
     "fail": "Failed",
     "noObservationTime": "No observation time",
     "acceptance": "Node application and upstream probes are checked separately. Public DNS, TLS, real login and legacy-domain retirement require separate acceptance."
+  },
+  "officeIntegration": {
+    "title": "Office integration",
+    "channel": "Release channel",
+    "domain": "Document download domain",
+    "domainHelp": "Use the product’s registered edge domain without a protocol or path.",
+    "enable": "Enable Office integration for this channel",
+    "readFailed": "Could not read Office enrollment",
+    "saveFailed": "Could not save Office enrollment",
+    "saved": "Enrollment saved. Product integration acceptance is still required for editing and saving.",
+    "saving": "Saving…",
+    "save": "Save Office enrollment",
+    "reload": "Reload"
   }
 }

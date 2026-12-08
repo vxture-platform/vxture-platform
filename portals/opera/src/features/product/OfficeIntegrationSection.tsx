@@ -9,6 +9,7 @@
  * @date 2026-12-06
  */
 import { useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
 import { Button, Input, NativeSelect, Section } from "@vxture/design-system";
 import { api } from "@/lib/api";
 import { isStepUpCancelled, useStepUp } from "@/features/stepup/StepUpProvider";
@@ -28,6 +29,7 @@ export function OfficeIntegrationSection({
   readonly productId: string;
   readonly canManage: boolean;
 }) {
+  const t = useTranslations("officeIntegration");
   const [channel, setChannel] = useState("stable");
   const [value, setValue] = useState<OfficeEnrollment | null>(null);
   const [error, setError] = useState("");
@@ -53,14 +55,12 @@ export function OfficeIntegrationSection({
       })
       .catch((reason: unknown) => {
         if (current)
-          setError(
-            reason instanceof Error ? reason.message : "Office 登记读取失败",
-          );
+          setError(reason instanceof Error ? reason.message : t("readFailed"));
       });
     return () => {
       current = false;
     };
-  }, [path, reload]);
+  }, [path, reload, t]);
   async function save() {
     if (!value || busy || !canManage) return;
     setBusy(true);
@@ -71,21 +71,19 @@ export function OfficeIntegrationSection({
         api.put<OfficeEnrollment>(path, officeEnrollmentInput(value)),
       );
       setValue(result);
-      setMessage("登记已保存；实际编辑与保存需完成产品接入验收。");
+      setMessage(t("saved"));
     } catch (reason) {
       if (!isStepUpCancelled(reason))
-        setError(
-          reason instanceof Error ? reason.message : "Office 登记保存失败",
-        );
+        setError(reason instanceof Error ? reason.message : t("saveFailed"));
     } finally {
       setBusy(false);
     }
   }
   return (
-    <Section title="Office 接入" level={2}>
+    <Section title={t("title")} level={2}>
       <SectionBody>
         <FieldGrid>
-          <FormField label="发布渠道" id="office-channel">
+          <FormField label={t("channel")} id="office-channel">
             <NativeSelect
               id="office-channel"
               value={channel}
@@ -98,9 +96,9 @@ export function OfficeIntegrationSection({
             </NativeSelect>
           </FormField>
           <FormField
-            label="文档下载域名"
+            label={t("domain")}
             id="office-domain"
-            help="须与产品已登记的边缘域名一致；不包含协议或路径。"
+            help={t("domainHelp")}
           >
             <Input
               id="office-domain"
@@ -118,7 +116,7 @@ export function OfficeIntegrationSection({
         </FieldGrid>
         <ToggleRow
           id="office-enabled"
-          label="启用此渠道 Office 接入"
+          label={t("enable")}
           checked={value?.enabled ?? false}
           disabled={!value || !canManage || busy}
           onChange={(enabled) =>
@@ -134,7 +132,7 @@ export function OfficeIntegrationSection({
               disabled={!value || busy}
               onClick={() => void save()}
             >
-              {busy ? "保存中…" : "保存 Office 登记"}
+              {busy ? t("saving") : t("save")}
             </Button>
           ) : null}
           <Button
@@ -143,7 +141,7 @@ export function OfficeIntegrationSection({
             disabled={busy}
             onClick={() => setReload((before) => before + 1)}
           >
-            重新读取
+            {t("reload")}
           </Button>
         </div>
       </SectionBody>
