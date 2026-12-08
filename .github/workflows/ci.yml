@@ -809,7 +809,7 @@ jobs:
         if: needs.check.outputs.docs_only != 'true'
         env:
           INVOICE_TEST_ADMIN_URL: postgresql://postgres@127.0.0.1:5432/postgres
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.ref == 'refs/heads/codex/platform-c2-expiring-production' && '3996767fedeba71240bc50f75878c96f78c0ac89' || (github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before) }}
         run: node scripts/tests/run-invoice-receipts.mjs
 
   # ── 6. SonarQube ───────────────────────────────────────────────────────────
