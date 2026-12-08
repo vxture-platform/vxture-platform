@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { isIPv4 } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { connect } from "node:tls";
@@ -19,8 +20,8 @@ import { connect } from "node:tls";
 // ============================================================================
 // Cloud-only, bounded fixtures. No real Office image, documents or credentials.
 // ============================================================================
-if (process.env.CI !== "true")
-  throw new Error("Office proxy integration runs in cloud CI only");
+if (process.env.CI !== "true" || process.platform !== "linux")
+  throw new Error("Office proxy integration runs on Linux cloud CI only");
 const docker = (...args) =>
   execFileSync("docker", args, {
     encoding: "utf8",
@@ -41,8 +42,7 @@ const callback =
 const started = [];
 let networkCreated = false,
   certificate,
-  tlsPort,
-  httpPort;
+  nginxAddress;
 
 /** Synthetic services distinguish proxy destinations; application JWT tests are separate. */
 function fixtureServer() {
@@ -128,8 +128,8 @@ function call(url, method = "GET", body, headers = {}, plain = false) {
     const request = plain ? httpRequest : httpsRequest;
     const req = request(
       {
-        host: "127.0.0.1",
-        port: plain ? httpPort : tlsPort,
+        host: nginxAddress,
+        port: plain ? 80 : 443,
         ...(plain ? {} : { servername: "office.vxture.com", ca: certificate }),
         path: url,
         method,
@@ -164,8 +164,8 @@ async function webSocket() {
       pending = Buffer.alloc(0);
     const socket = connect(
       {
-        host: "127.0.0.1",
-        port: tlsPort,
+        host: nginxAddress,
+        port: 443,
         servername: "office.vxture.com",
         ca: certificate,
       },
@@ -305,10 +305,6 @@ try {
     "0.25",
     "--tmpfs",
     "/tmp:rw,noexec,nosuid,size=32m,uid=1000,gid=1000",
-    "-p",
-    "127.0.0.1::443",
-    "-p",
-    "127.0.0.1::80",
     "-v",
     mount + ":/test:ro",
     "--entrypoint",
@@ -320,10 +316,27 @@ try {
     "daemon off;",
   );
   started.push(names[1]);
-  tlsPort = Number(docker("port", names[1], "443/tcp").split(":").at(-1));
-  httpPort = Number(docker("port", names[1], "80/tcp").split(":").at(-1));
+  const nginxState = JSON.parse(
+    docker("inspect", "--format", "{{json .State}}", names[1]),
+  );
+  assert.equal(nginxState.Running, true, "Office Nginx must be running");
+  // Linux CI can reach its own internal bridge without publishing host ports.
+  const fixtureNetworks = JSON.parse(
+    docker(
+      "inspect",
+      "--format",
+      "{{json .NetworkSettings.Networks}}",
+      names[1],
+    ),
+  );
+  nginxAddress = fixtureNetworks[network]?.IPAddress;
+  assert.ok(
+    isIPv4(nginxAddress ?? ""),
+    "Office Nginx must have an address on its dedicated internal bridge",
+  );
   let ready = false;
-  for (let n = 0; n < 40; n++) {
+  const readinessDeadline = Date.now() + 10000;
+  while (Date.now() < readinessDeadline) {
     try {
       ready = (await call("/healthcheck")).status === 200;
     } catch {}
@@ -453,7 +466,14 @@ try {
 } catch (error) {
   for (const name of started) {
     try {
-      console.error(docker("logs", "--tail", "25", name));
+      console.error(
+        name,
+        docker("inspect", "--format", "{{json .State}}", name),
+      );
+      execFileSync("docker", ["logs", "--tail", "25", name], {
+        stdio: "inherit",
+        timeout: 10000,
+      });
     } catch {}
   }
   throw error;
