@@ -7,12 +7,13 @@
  * @date 2026-12-01
  */
 import { execFileSync } from "node:child_process";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm, chmod } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { request as httpsRequest } from "node:https";
 import { connect } from "node:tls";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { compileSnapshot, providerMatches } from "./route-snapshot.mjs";
 import { atomicJson } from "./reconcile.mjs";
@@ -33,6 +34,8 @@ const nonce = randomUUID().slice(0, 8),
 const stateVolume = "p6-edge-state-" + nonce;
 const names = ["p6-origin-" + nonce, "p6-router-" + nonce, "p6-nginx-" + nonce];
 const directory = await mkdtemp(path.join(os.tmpdir(), "p6-edge-"));
+// Non-root containers must traverse the synthetic fixture mount.
+await chmod(directory, 0o755);
 const root = new URL("../../", import.meta.url);
 const source = (name) => readFile(new URL(name, root), "utf8");
 const image = process.env.PRODUCT_EDGE_TEST_IMAGE;
@@ -56,6 +59,83 @@ const original = {
   ],
 };
 let edgePort, controlPort, certificate;
+
+// ============================================================================
+// Exercise the production initializer without default root DAC capabilities.
+// ============================================================================
+function initializeState() {
+  const config = JSON.parse(
+    execFileSync(
+      "docker",
+      [
+        "compose",
+        "-f",
+        fileURLToPath(new URL("deploy/compose.product-edge.yml", root)),
+        "config",
+        "--format",
+        "json",
+      ],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: {
+          ...process.env,
+          PRODUCT_EDGE_NODE_IMAGE: "node:24-alpine",
+          PRODUCT_EDGE_TRAEFIK_IMAGE: image,
+          PRODUCT_EDGE_CONTROLLER_IMAGE: "node:24-alpine",
+          PRODUCT_EDGE_DATABASE_URL: "postgresql://test:test@invalid/test",
+          PRODUCT_EDGE_NODE_ID: "test-only",
+          PRODUCT_EDGE_TRUSTED_PROXIES: "127.0.0.1/32",
+        },
+      },
+    ),
+  );
+  const initializer = config.services["edge-state-init"];
+  assert.equal(initializer.user, "0:0");
+  assert.equal(initializer.network_mode, "none");
+  assert.equal(initializer.read_only, true);
+  assert.deepEqual(initializer.cap_drop, ["ALL"]);
+  assert.deepEqual([...initializer.cap_add].sort(), ["CHOWN", "FOWNER"]);
+  docker(
+    "run",
+    "--rm",
+    "--network",
+    initializer.network_mode,
+    "--read-only",
+    "--user",
+    initializer.user,
+    ...initializer.cap_drop.flatMap((capability) => ["--cap-drop", capability]),
+    ...initializer.cap_add.flatMap((capability) => ["--cap-add", capability]),
+    "-v",
+    stateVolume + ":/state",
+    initializer.image,
+    ...initializer.command,
+  );
+  assert.equal(
+    docker(
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--read-only",
+      "--user",
+      "1000:1000",
+      "--cap-drop",
+      "ALL",
+      "-v",
+      stateVolume + ":/state",
+      initializer.image,
+      "sh",
+      "-ec",
+      "stat -c '%u:%g %a' /state /state/dynamic; touch /state/dynamic/write-check; rm /state/dynamic/write-check",
+    ),
+    "1000:1000 700\n1000:1000 700",
+  );
+}
+
+// ============================================================================
+// HTTPS application probes and non-root atomic routing updates
+// ============================================================================
 function call(host, url = "/", method = "GET", body) {
   return new Promise((resolve, reject) => {
     const req = httpsRequest(
@@ -92,10 +172,18 @@ async function install(compiled) {
   await writeFile(
     path.join(directory, "candidate.json"),
     JSON.stringify(compiled.config),
+    { mode: 0o644 },
   );
   docker(
     "run",
     "--rm",
+    "--network",
+    "none",
+    "--read-only",
+    "--user",
+    "1000:1000",
+    "--cap-drop",
+    "ALL",
     "-v",
     mount + ":/test:ro",
     "-v",
@@ -103,7 +191,7 @@ async function install(compiled) {
     "node:24-alpine",
     "node",
     "-e",
-    "const fs=require('node:fs');fs.mkdirSync('/state/dynamic',{recursive:true});fs.copyFileSync('/test/candidate.json','/state/dynamic/routes.yml.tmp');fs.chownSync('/state/dynamic/routes.yml.tmp',1000,1000);fs.chmodSync('/state/dynamic/routes.yml.tmp',0o600);fs.renameSync('/state/dynamic/routes.yml.tmp','/state/dynamic/routes.yml');",
+    "const fs=require('node:fs');fs.copyFileSync('/test/candidate.json','/state/dynamic/routes.yml.tmp');fs.chmodSync('/state/dynamic/routes.yml.tmp',0o600);fs.renameSync('/state/dynamic/routes.yml.tmp','/state/dynamic/routes.yml');",
   );
 }
 async function loaded(compiled) {
@@ -127,6 +215,34 @@ try {
   docker("network", "create", "--subnet", `${TEST_EDGE_IP_2}/24`, network);
   networkCreated = true;
   docker("volume", "create", stateVolume);
+  initializeState();
+  console.log("PASS production initializer on a fresh volume");
+  initializeState();
+  console.log("PASS production initializer replays a non-root 0700 volume");
+  // Reproduce Docker's controller-image copy-up before the first deployment.
+  docker(
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--read-only",
+    "--user",
+    "0:0",
+    "--cap-drop",
+    "ALL",
+    "--cap-add",
+    "CHOWN",
+    "--cap-add",
+    "FOWNER",
+    "-v",
+    stateVolume + ":/state",
+    "node:24-alpine",
+    "sh",
+    "-ec",
+    "chown 0:0 /state && chmod 0755 /state && rmdir /state/dynamic && chown 1000:1000 /state",
+  );
+  initializeState();
+  console.log("PASS production initializer on a non-root 0755 copy-up volume");
   const openssl = process.env.PRODUCT_EDGE_TEST_OPENSSL ?? "openssl";
   execFileSync(
     openssl,
