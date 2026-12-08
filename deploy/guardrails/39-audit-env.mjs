@@ -641,6 +641,10 @@ const ENV_FILE_RULES = [
     requiredExample: true,
     // Webhook signing degrades to retry/dead-letter when unset — never blocks deploy.
     placeholderOptionalKeys: new Set([
+      // Office validates these conditionally when its feature flag is enabled.
+      "OFFICE_DOCUMENT_SERVER_ORIGIN",
+      "OFFICE_CALLBACK_BASE",
+      "OFFICE_JWT_SECRET",
       "OPERATIONS_DATABASE_URL",
       // 旧路径：**每产品一个**密钥进环境。接一个智能体就要改 .env + 重新部署——
       // 产品接入配置化（2026-09-10）正是来去掉这条的。这三个是存量，等它们迁到
@@ -1333,6 +1337,88 @@ function auditRuntimeSecretFiles() {
 }
 
 /**
+ * Validate enabled Office settings without exposing provider credentials.
+ * @returns {ReturnType<typeof diagnostic>[]} Configuration diagnostics.
+ */
+function auditOfficeEnvironment() {
+  const results = [];
+  const keys = [
+    "OFFICE_SESSION_ENABLED",
+    "OFFICE_DOCUMENT_SERVER_ORIGIN",
+    "OFFICE_CALLBACK_BASE",
+    "OFFICE_JWT_SECRET",
+  ];
+  for (const file of [
+    `${WORKER_DIR}/.env.platform-api.example`,
+    `${RUNTIME_DIR}/.env.platform-api`,
+  ]) {
+    const env = parseEnvFile(file);
+    if (!env.exists) continue;
+    const value = (key) =>
+      (env.byKey.get(key)?.at(-1)?.value ?? "")
+        .trim()
+        .replace(/^(?:"(.*)"|'(.*)')$/u, "$1$2");
+    const fail = (message) =>
+      diagnostic("error", "env/office-configuration", message, file);
+    for (const key of keys) {
+      if (!env.byKey.has(key))
+        results.push(
+          fail(`${key} must be declared for managed Office settings.`),
+        );
+      else if (env.byKey.get(key).length > 1)
+        results.push(fail(`Duplicate Office setting: ${key}.`));
+    }
+    // Disabled installations need neither provider credentials nor addresses.
+    if (value("OFFICE_SESSION_ENABLED") !== "true") continue;
+    const validOrigin = (raw, allowTailnet = false) => {
+      try {
+        const url = new URL(raw);
+        const octets = url.hostname.split(".").map(Number);
+        const tailnet =
+          allowTailnet &&
+          /^\d+\.\d+\.\d+\.\d+$/u.test(url.hostname) &&
+          octets.length === 4 &&
+          octets.every(
+            (part) => Number.isInteger(part) && part >= 0 && part <= 255,
+          ) &&
+          octets[0] === 100 &&
+          octets[1] >= 64 &&
+          octets[1] <= 127;
+        return (
+          (url.protocol === "https:" ||
+            (url.protocol === "http:" && tailnet)) &&
+          !url.username &&
+          !url.password &&
+          !url.search &&
+          !url.hash &&
+          url.pathname === "/"
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!validOrigin(value("OFFICE_DOCUMENT_SERVER_ORIGIN")))
+      results.push(
+        fail("Enabled Office requires an HTTPS Document Server origin."),
+      );
+    if (!validOrigin(value("OFFICE_CALLBACK_BASE"), true))
+      results.push(
+        fail(
+          "Enabled Office requires an HTTPS or numeric tailnet HTTP callback origin.",
+        ),
+      );
+    const secret = value("OFFICE_JWT_SECRET");
+    if (isPlaceholder(secret) || Buffer.byteLength(secret) < 32)
+      results.push(
+        fail(
+          "Enabled Office requires a provisioned OFFICE_JWT_SECRET of at least 32 bytes.",
+        ),
+      );
+  }
+  return results;
+}
+
+/**
  * 审计 deploy bundle 是否混入真实运行参数�?
  *
  * @returns {ReturnType<typeof diagnostic>[]} 诊断列表�?
@@ -1573,6 +1659,7 @@ function audit() {
   return [
     ...ENV_FILE_RULES.flatMap(auditEnvFileRule),
     ...auditRuntimeSecretFiles(),
+    ...auditOfficeEnvironment(),
     ...auditDeployBundleRealRuntimeFiles(),
     ...auditCompose(),
     ...auditWorkbenchDesktop(),
