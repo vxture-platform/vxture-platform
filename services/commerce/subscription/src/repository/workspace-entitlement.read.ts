@@ -146,7 +146,7 @@ export async function readWorkspaceEntitlementProductCodes(
 }
 
 /**
- * Load every active or trialing component rather than stopping at the first.
+ * Load active/trialing components and expiring coverage before its bounded end.
  * @param pool - Existing commerce read pool.
  * @param workspaceId - The authorized workspace.
  * @param productCodes - Scope of the entitlement resolution.
@@ -170,7 +170,8 @@ export async function readLiveEntitlementComponents(
       AND (o.expires_at IS NULL OR o.expires_at > NOW())
      WHERE ts.workspace_id = $1
        AND prod.product_code = ANY($2::text[])
-       AND ts.status IN ('active', 'trialing')
+       AND (ts.status IN ('active', 'trialing')
+            OR (ts.status = 'expiring' AND ts.end_at > NOW()))
        AND ts.deleted_at IS NULL`,
     [workspaceId, productCodes],
   );
