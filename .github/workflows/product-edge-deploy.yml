@@ -29,6 +29,7 @@ permissions:
   contents: read
   checks: read
   actions: read
+  packages: read
 concurrency:
   group: shared-product-edge
   cancel-in-progress: false
@@ -88,13 +89,15 @@ jobs:
         env:
           EDGE_SHA: ${{ inputs.expected_sha }}
           EDGE_RUN_ID: ${{ github.run_id }}
+          EDGE_REGISTRY_TOKEN: ${{ github.token }}
+          EDGE_REGISTRY_USER: ${{ github.actor }}
         with:
           host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
           username: ${{ secrets.DEPLOY_HOST_USER }}
           key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
           passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          envs: EDGE_SHA,EDGE_RUN_ID
+          envs: EDGE_SHA,EDGE_RUN_ID,EDGE_REGISTRY_TOKEN,EDGE_REGISTRY_USER
           script: |
             set -eu
             test "$(hostname -s)" = vx-worker-01
@@ -109,22 +112,42 @@ jobs:
             sudo install -d -m 0700 "$release"
             sudo install -m 0600 "$stage/images.env" "$release/images.env"
             sudo install -m 0644 "$stage/compose.yml" "$release/compose.yml"
+            registry_dir="$release/registry-auth"
+            sudo mkdir -m 0700 "$registry_dir"
             compose() {
-              sudo docker compose --env-file "$runtime" --env-file "$release/images.env" -f "$release/compose.yml" "$@"
+              sudo docker --config "$registry_dir" compose --env-file "$runtime" --env-file "$release/images.env" -f "$release/compose.yml" "$@"
             }
-            compose config -q
             previous="$(sudo readlink -f /srv/vxture/runtime/product-edge-current || true)"
             restore() {
               if [ -n "$previous" ] && sudo test -f "$previous/compose.yml"; then
-                sudo docker compose --env-file "$runtime" --env-file "$previous/images.env" -f "$previous/compose.yml" up -d --no-build
+                sudo docker --config "$registry_dir" compose --env-file "$runtime" --env-file "$previous/images.env" -f "$previous/compose.yml" up -d --no-build
               else
                 compose stop product-edge-controller product-router
               fi
             }
+            cleanup_registry() {
+              sudo docker --config "$registry_dir" logout ghcr.io >/dev/null 2>&1 || true
+              sudo rm -f -- "$registry_dir/config.json"
+              sudo rmdir -- "$registry_dir"
+            }
+            restore_required=0
+            finish() {
+              result=$?
+              trap - EXIT
+              if [ "$restore_required" = 1 ]; then
+                restore || printf 'Gateway restore failed; operator review required.\n' >&2
+              fi
+              if ! cleanup_registry; then result=1; fi
+              exit "$result"
+            }
+            trap finish EXIT
+            printf '%s' "$EDGE_REGISTRY_TOKEN" | sudo docker --config "$registry_dir" login ghcr.io -u "$EDGE_REGISTRY_USER" --password-stdin
+            unset EDGE_REGISTRY_TOKEN
+            compose config -q
             compose pull
             controller="$(sudo sed -n 's/^PRODUCT_EDGE_CONTROLLER_IMAGE=//p' "$release/images.env")"
             test "$(sudo docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$controller")" = "$EDGE_SHA"
-            trap restore EXIT
+            restore_required=1
             compose up -d --no-build
             verified=0
             for attempt in $(seq 1 20); do
@@ -134,6 +157,6 @@ jobs:
             test "$verified" = 1
             sudo ln -s "$release" /srv/vxture/runtime/product-edge-current.next
             sudo mv -Tf /srv/vxture/runtime/product-edge-current.next /srv/vxture/runtime/product-edge-current
-            trap - EXIT
+            restore_required=0
             sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' vx-product-router vx-product-edge-controller
             printf 'Gateway prepared; Nginx was not changed or reloaded.\n'
