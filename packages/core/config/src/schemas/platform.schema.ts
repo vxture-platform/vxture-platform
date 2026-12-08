@@ -22,7 +22,6 @@ export const platformSchema = z.object({
   OFFICE_DOCUMENT_SERVER_ORIGIN: z.string().default(""),
   OFFICE_CALLBACK_BASE: z.string().default(""),
   OFFICE_JWT_SECRET: z.string().default(""),
-  OFFICE_ALLOWED_CLIENT_IDS: z.string().default(""),
   /** Website (marketing / end-user) base URL */
   WEBSITE_BASE_URL: z.string().url().default("http://localhost:3000"),
   /** Console (tenant admin) base URL */

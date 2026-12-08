@@ -21,10 +21,5 @@ export const officeSessionProvider = {
       documentServerOrigin: config.platform.OFFICE_DOCUMENT_SERVER_ORIGIN,
       callbackBase: config.platform.OFFICE_CALLBACK_BASE,
       jwtSecret: config.platform.OFFICE_JWT_SECRET,
-      clientIds: new Set(
-        config.platform.OFFICE_ALLOWED_CLIENT_IDS.split(",")
-          .map((value) => value.trim())
-          .filter(Boolean),
-      ),
     }),
 };

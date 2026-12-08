@@ -3,11 +3,12 @@
 # @category deployment
 # @author AI-Generated
 # @date 2026-12-01
-FROM node:24-alpine
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE}
 RUN apk add --no-cache flock
 WORKDIR /app
-COPY package.json ./
-RUN npm install --omit=dev --ignore-scripts --package-lock=false
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 COPY route-snapshot.mjs reconcile.mjs ./
 RUN mkdir /state && chown node:node /state
 USER node

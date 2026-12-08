@@ -386,13 +386,15 @@ GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,prob
 REVOKE INSERT,UPDATE,DELETE ON product.edge_route_control,product.edge_route_nodes FROM platform_svc,svc_opera_bff;
 GRANT SELECT ON product.edge_route_control TO svc_opera_bff,platform_svc,reporting_ro;
 
--- Office enrollment is infrastructure-managed, never a product write surface.
+-- Office enrollment is governed by Opera; products cannot enroll themselves.
 GRANT USAGE ON SCHEMA product TO svc_platform_api;
 REVOKE ALL ON product.office_profiles,product.office_sessions FROM PUBLIC;
 REVOKE INSERT,UPDATE,DELETE ON product.office_profiles,product.office_sessions FROM svc_auth_bff,svc_admin_bff,svc_opera_bff,svc_console_bff,svc_platform_api;
 GRANT SELECT ON product.office_profiles,product.office_sessions TO svc_platform_api;
 GRANT INSERT ON product.office_sessions TO svc_platform_api;
-GRANT UPDATE(callback_events) ON product.office_sessions TO svc_platform_api;
+GRANT UPDATE(callback_events,lease_expires_at) ON product.office_sessions TO svc_platform_api;
+GRANT SELECT ON product.office_profiles TO svc_opera_bff;
+GRANT INSERT(product_id,release_channel,enabled,download_domain),UPDATE(enabled,download_domain) ON product.office_profiles TO svc_opera_bff;
 
 -- The transitional gateway reads enrollment; credentials never authorize writes.
 DO $runtime$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway') THEN CREATE ROLE svc_runtime_gateway NOLOGIN; END IF; END $runtime$;

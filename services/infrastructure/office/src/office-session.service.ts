@@ -21,6 +21,10 @@ import {
   type OfficeStore,
 } from "./office.types";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ADMISSION_SECONDS = 300;
+const LEASE_MS = 15 * 60 * 1000;
+const EDIT_LIMIT_MS = 8 * 60 * 60 * 1000;
+const SAVE_GRACE_MS = 15 * 60 * 1000;
 const fail = (status: number, code: string): never => {
   throw new OfficeError(status, code);
 };
@@ -156,8 +160,6 @@ export class OfficeSessionService {
   // Product assertions are scoped to a trusted caller, never platform file ACLs.
   // ========================================================================
   private async authority(caller: OfficeCaller) {
-    if (!this.options.clientIds.has(caller.clientId))
-      return fail(403, "office_client_not_enabled");
     const authority = await this.store.authority(caller);
     if (!authority) return fail(403, "office_context_forbidden");
     return authority;
@@ -202,7 +204,11 @@ export class OfficeSessionService {
       origin(`https://${authority.domain}`),
     );
     const id = randomUUID(),
-      expiresAt = new Date(this.now() + 300000).toISOString();
+      editDeadline = new Date(this.now() + EDIT_LIMIT_MS).toISOString(),
+      leaseExpiresAt = new Date(this.now() + LEASE_MS).toISOString(),
+      expiresAt = new Date(
+        this.now() + EDIT_LIMIT_MS + SAVE_GRACE_MS,
+      ).toISOString();
     // Product, environment and version prevent accidental cross-document sessions.
     const key = createHash("sha256")
       .update(
@@ -223,6 +229,9 @@ export class OfficeSessionService {
         version: input.version,
         documentKey: key,
         expiresAt,
+        editDeadline,
+        leaseExpiresAt,
+        profileRevision: authority.revision,
         mode: input.mode,
         aclRevision: input.aclRevision,
         callbackEvents: [],
@@ -250,7 +259,7 @@ export class OfficeSessionService {
         user: { id: caller.userId },
         callbackUrl: `${config.callback}/platform/office/sessions/${id}/callback`,
       },
-      exp: Math.floor(this.now() / 1000) + 300,
+      exp: Math.floor(this.now() / 1000) + ADMISSION_SECONDS,
     };
     return {
       sessionId: id,
@@ -258,6 +267,12 @@ export class OfficeSessionService {
       version: input.version,
       aclRevision: input.aclRevision,
       expiresAt,
+      admissionExpiresAt: new Date(
+        this.now() + ADMISSION_SECONDS * 1000,
+      ).toISOString(),
+      editDeadline,
+      leaseExpiresAt,
+      renewAfterSeconds: 300,
       documentServerOrigin: config.server,
       editorConfig: { ...editorConfig, token: this.sign(editorConfig) },
       saveState: "not_saved",
@@ -267,10 +282,12 @@ export class OfficeSessionService {
   async read(caller: OfficeCaller, id: string) {
     this.configuration();
     if (!UUID.test(id)) fail(400, "office_session_invalid");
-    await this.authority(caller);
+    const authority = await this.authority(caller);
     const row = await this.store.read(id);
     if (!row || !sameCaller(row.caller, caller))
       return fail(404, "office_session_not_found");
+    if (row.profileRevision !== authority.revision)
+      return fail(403, "office_enrollment_changed");
     if (Date.parse(row.expiresAt) <= this.now())
       return fail(410, "office_session_expired");
     return {
@@ -279,8 +296,61 @@ export class OfficeSessionService {
       version: row.version,
       aclRevision: row.aclRevision,
       expiresAt: row.expiresAt,
+      editDeadline: row.editDeadline,
+      leaseExpiresAt: row.leaseExpiresAt,
+      editingLeaseActive: Date.parse(row.leaseExpiresAt) > this.now(),
       events: row.callbackEvents,
       saveState: "product_cas_required",
+    };
+  }
+  /**
+   * Extend only an active lease after the product reasserts the same resource ACL.
+   * @param caller - Verified customer OBO principal.
+   * @param id - Existing session UUID.
+   * @param assertion - Fresh product authorization for the immutable version and ACL.
+   * @returns Bounded lease dates; never another provider credential.
+   * @throws OfficeError For expired, revoked or changed authorization.
+   */
+  async renew(caller: OfficeCaller, id: string, assertion: unknown) {
+    this.configuration();
+    if (!UUID.test(id)) fail(400, "office_session_invalid");
+    const authority = await this.authority(caller);
+    const row = await this.store.read(id);
+    if (!row || !sameCaller(row.caller, caller))
+      return fail(404, "office_session_not_found");
+    if (row.profileRevision !== authority.revision)
+      return fail(403, "office_enrollment_changed");
+    if (!assertion || typeof assertion !== "object" || Array.isArray(assertion))
+      return fail(400, "office_request_invalid");
+    const values = assertion as Record<string, unknown>;
+    if (
+      Object.keys(values).some(
+        (key) => !["resourceId", "version", "aclRevision"].includes(key),
+      )
+    )
+      return fail(400, "office_request_invalid");
+    if (
+      values["resourceId"] !== row.resourceId ||
+      values["version"] !== row.version ||
+      values["aclRevision"] !== row.aclRevision
+    )
+      return fail(409, "office_resource_changed");
+    if (
+      Date.parse(row.leaseExpiresAt) <= this.now() ||
+      Date.parse(row.editDeadline) <= this.now()
+    )
+      return fail(410, "office_editing_expired");
+    const leaseExpiresAt = new Date(
+      Math.min(this.now() + LEASE_MS, Date.parse(row.editDeadline)),
+    ).toISOString();
+    if (!(await this.store.renew(id, leaseExpiresAt)))
+      return fail(410, "office_editing_expired");
+    return {
+      sessionId: id,
+      leaseExpiresAt,
+      editDeadline: row.editDeadline,
+      expiresAt: row.expiresAt,
+      renewAfterSeconds: 300,
     };
   }
   async callback(id: string, token: unknown) {
@@ -290,7 +360,9 @@ export class OfficeSessionService {
       row = await this.store.read(id);
     if (!row || Date.parse(row.expiresAt) <= this.now())
       return fail(410, "office_session_expired");
-    await this.authority(row.caller);
+    const authority = await this.authority(row.caller);
+    if (row.profileRevision !== authority.revision)
+      return fail(403, "office_enrollment_changed");
     // Only signed payload fields count; unsigned body fields are never merged.
     const payload =
       claims["payload"] &&
@@ -307,6 +379,12 @@ export class OfficeSessionService {
       return fail(400, "office_callback_scope_invalid");
     if (row.mode !== "edit" && [2, 6].includes(status))
       fail(403, "office_read_only_session");
+    // A save grace is not permission to reopen or renew an editor.
+    if (
+      this.now() >= Date.parse(row.leaseExpiresAt) + SAVE_GRACE_MS ||
+      (status === 1 && this.now() >= Date.parse(row.leaseExpiresAt))
+    )
+      return fail(410, "office_editing_expired");
     const saveUrl = [2, 6].includes(status)
       ? boundUrl(payload["url"] as string, config.server)
       : null;

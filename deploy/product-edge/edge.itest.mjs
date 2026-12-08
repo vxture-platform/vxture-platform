@@ -210,14 +210,6 @@ try {
   );
   controlPort = Number(docker("port", names[1], "8080/tcp").split(":").at(-1));
   await loaded(compiled);
-  await writeFile(
-    path.join(directory, "agents-upstream.map"),
-    `legacy.ruyin.work ${TEST_EDGE_IP_1}:3300;\n`,
-  );
-  await writeFile(
-    path.join(directory, "product-edge-mode.active.inc"),
-    '"" 1;\n',
-  );
   const maps = (await source("deploy/nginx/conf.d/05-agent-upstream.conf"))
     .replaceAll("/etc/nginx/conf.d/", "/test/")
     .replace("product-router:80", `${TEST_EDGE_IP_3}:80`);
@@ -285,6 +277,7 @@ http { include /test/maps.conf; include /test/products.conf; include /test/agent
     "{{.State.StartedAt}}",
     names[2],
   );
+  const workers = docker("top", names[2], "-eo", "pid,args");
   let response = await call("one.ruyin.work", "/api/ready?value=1");
   assert.equal(response.status, 200);
   let body = JSON.parse(response.body);
@@ -384,6 +377,7 @@ http { include /test/maps.conf; include /test/products.conf; include /test/agent
     docker("inspect", "--format", "{{.State.StartedAt}}", names[2]),
     start,
   );
+  assert.equal(docker("top", names[2], "-eo", "pid,args"), workers);
   const removed = compileSnapshot({ ...original, revision: "3", routes: [] });
   await install(removed);
   await loaded(removed);

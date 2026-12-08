@@ -30,6 +30,9 @@ export interface OfficeSession {
   version: string;
   documentKey: string;
   expiresAt: string;
+  editDeadline: string;
+  leaseExpiresAt: string;
+  profileRevision: string;
   mode: "view" | "edit";
   aclRevision: string;
   callbackEvents: OfficeEvent[];
@@ -43,17 +46,17 @@ export interface OfficeEvent {
 export interface OfficeStore {
   authority(
     caller: OfficeCaller,
-  ): Promise<{ productId: string; domain: string } | null>;
+  ): Promise<{ productId: string; domain: string; revision: string } | null>;
   insert(session: OfficeSession, productId: string): Promise<void>;
   read(id: string): Promise<OfficeSession | null>;
   append(id: string, event: OfficeEvent): Promise<void>;
+  renew(id: string, leaseExpiresAt: string): Promise<boolean>;
 }
 export interface OfficeOptions {
   enabled: boolean;
   documentServerOrigin: string;
   callbackBase: string;
   jwtSecret: string;
-  clientIds: ReadonlySet<string>;
   now?: () => number;
 }
 export class OfficeError extends Error {

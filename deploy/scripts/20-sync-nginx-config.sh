@@ -36,6 +36,10 @@ if [ ! -f "$COMPOSE_SRC" ]; then
   exit 1
 fi
 
+# Single-path ingress requires a verified, pre-provisioned gateway before writes.
+# A missing gateway must stop deployment instead of installing a static fallback.
+docker exec vx-product-edge-controller node /app/reconcile.mjs --verify
+
 echo "==> 同步 Nginx 配置：$SRC → $DST"
 mkdir -p "$DST/conf.d" "$DST/sites-enabled" "$DST/snippets"
 mkdir -p /srv/vxture/data/nginx/html
@@ -148,28 +152,9 @@ for f in "$SRC/snippets/"*.conf;      do render_nginx "$f" "$DST/snippets/$(base
 # 且把 /varda/ 指向 3080（如今是 accounts 的 UI 口）。宁可整目录重建。
 # 失败安全：脚本 set -e，渲染中途失败则不会走到下方 reload，运行中的 nginx
 # 不受影响；下次成功运行即完整重建。
-# Legacy stable retirement is opt-in. Preserve prior source content until its
-# independently reviewed canonical-domain acceptance has been authorized.
-legacy_hold="$(mktemp -d)"
-if [ "${PRODUCT_EDGE_RETIRE_LEGACY:-0}" != 1 ]; then
-  for name in arda karda; do
-    if [ ! -f "$DST/sites-enabled/$name.vxture.com.conf" ]; then
-      echo "Refusing implicit legacy hostname retirement; use the reviewed edge workflow." >&2
-      rmdir "$legacy_hold"
-      exit 1
-    fi
-    cp -a "$DST/sites-enabled/$name.vxture.com.conf" "$legacy_hold/$name.conf"
-  done
-fi
+# The retired stable hostnames remain the reviewed 410 responses from source.
 rm -f "$DST/sites-enabled/"*.conf
 for f in "$SRC/sites-enabled/"*.conf; do render_nginx "$f" "$DST/sites-enabled/$(basename "$f")"; done
-if [ "${PRODUCT_EDGE_RETIRE_LEGACY:-0}" != 1 ]; then
-  for name in arda karda; do
-    cp -a "$legacy_hold/$name.conf" "$DST/sites-enabled/$name.vxture.com.conf"
-  done
-fi
-rm -f "$legacy_hold/arda.conf" "$legacy_hold/karda.conf"
-rmdir "$legacy_hold"
 
 # （compose.nginx.yml 已在上方、任何文件落盘之前按现场落为 $COMPOSE_DST。）
 
@@ -231,76 +216,14 @@ if [ -f "$ARCHE_TEMPLATE" ]; then
   fi
 fi
 
-# ── 模板渲染：L3 智能体通配兜底 vhost + 路由表（owner 2026-09-10）────────────
-# 此前每接一个智能体都要手写一份 vhost 进仓再发版。智能体持续上线，这条路每次都走
-# 一遍。现在改成：一份 `*.vxture.com` 兜底 + 一张从**产品登记**生成的 map，运营者在
-# opera 填「边缘上游」即可，仓里一个字不用改。
-#
-# 精确 server_name 的 vhost（arda/atlas/karda/runos/vxtpl 与平台自己那几个面）按
-# nginx 的匹配优先级照旧压过通配，**一个都不用迁**。
-#
-# 顺序要紧：路由表必须在下面 `nginx -t` **之前**产出——snippets/agent-upstream.conf
-# 里的 map include 了它，文件不存在则 nginx -t 直接失败。
-# 产物落 conf.d/:那是**唯一**既被挂载、又被镜像自带 nginx.conf include 的目录
-# (compose 只挂 conf.d / sites-enabled / html / ssl / logs;snippets 与仓里那份
-# nginx.conf 都不生效)。扩展名用 .map 而非 .conf——stock 的 include 是 `*.conf`,
-# 否则这份数据行会被当成一个独立配置文件在 http{} 里解析。
-# 注意:本脚本对 sites-enabled 是「先清后渲」,对 conf.d 不清,所以这份生成物能留存。
-AGENT_MAP="$DST/conf.d/agents-upstream.map"
-AGENT_RENDERER="$SRC/render-agent-map.mjs"
-# 库连接从哪来。**`/srv/vxture/runtime/.env.db` 是不存在的**——那是我 2026-09-10
-# 第一版凭空写的路径,结果 v0.26.132 的 deploy 日志里只留下一句「不存在,跳过」,
-# 渲染器一次都没跑,map 永远为空、没有任何智能体被路由,而部署照样绿。
-#
-# 真实位置见 29-seed-platform-ddl.sh:secrets/ 下面那两份。
-# 这里**优先 platform.env**(platform_svc,最小权限)——本脚本只做一次 SELECT,
-# 不需要 owner 连接;owner 那份只作兜底。
-DB_ENV="${DB_ENV:-}"
-if [ -z "$DB_ENV" ]; then
-  for cand in "$COMPOSE_ENV_RUNTIME_DIR/secrets/platform.env"               "/srv/vxture/runtime/secrets/platform.env"               "$COMPOSE_ENV_RUNTIME_DIR/secrets/rds-owner.env"               "/srv/vxture/runtime/secrets/rds-owner.env"; do
-    [ -n "$cand" ] && [ -f "$cand" ] && { DB_ENV="$cand"; break; }
-  done
-fi
-if [ -f "$AGENT_RENDERER" ]; then
-  echo "==> 渲染智能体边缘路由表（从产品登记）"
-  # 与 seed 同一手法：宿主上没有 node，借一次性 node 容器跑，pg 装在共享缓存里。
-  # 渲染器自己保证「无论如何都产出这个文件」并且失败不中断（读不到库时保留上一版），
-  # 所以这里 `|| true` 只兜住容器本身起不来的情况，不吞它的业务判断。
-  DB_TOOL_CACHE_DIR="${DB_TOOL_CACHE_DIR:-/srv/vxture/data/db-tool-cache}"
-  mkdir -p "$DB_TOOL_CACHE_DIR"
-  if [ -f "$DB_ENV" ]; then
-    docker run --rm \
-      --network vxture-prod \
-      --env-file "$DB_ENV" \
-      -v "$SRC:/edge:ro" \
-      -v "$DST/conf.d:/out" \
-      -v "$DB_TOOL_CACHE_DIR:/tmp/vxture-db" \
-      node:24-alpine \
-      sh -lc '
-        set -e
-        if [ ! -d /tmp/vxture-db/node_modules/pg ]; then
-          npm install --prefix /tmp/vxture-db pg@8.20.0 >/dev/null 2>&1 || true
-        fi
-        export NODE_PATH="/tmp/vxture-db/node_modules"
-        node /edge/render-agent-map.mjs /out/agents-upstream.map
-      ' || true
-  else
-    echo "  ⚠ 找不到库连接文件（secrets/platform.env 或 secrets/rds-owner.env），跳过路由表渲染。"
-    echo "    后果：已在 opera 登记「边缘上游」的智能体**不会被路由**（其子域返 444）。"
-    echo "    既有产品各自的精确 vhost 不受影响。"
-  fi
-  # 兜底：无论上面走哪条分支，include 的文件必须存在，否则 nginx -t 必失败。
-  if [ ! -f "$AGENT_MAP" ]; then
-    echo "# 未渲染（见上方提示），空表占位" > "$AGENT_MAP"
-    echo "  已写出空的智能体路由表占位 → $AGENT_MAP"
-  fi
-
-  AGENT_TEMPLATE="$SRC/templates/agents.vhost.template"
-  if [ -f "$AGENT_TEMPLATE" ]; then
-    render_nginx "$AGENT_TEMPLATE" "$DST/sites-enabled/agents.conf"
-    echo "==> 已渲染智能体通配兜底 vhost → $DST/sites-enabled/agents.conf"
-  fi
-fi
+# Managed products always use the dynamic gateway; no DB tooling runs on deploy.
+render_nginx "$SRC/templates/agents.vhost.template" "$DST/sites-enabled/agents.conf"
+# Remove only retired routing data. Previous release bundles provide rollback.
+rm -f -- "$DST/conf.d/agents-upstream.map" "$DST/conf.d/product-edge-mode.active.inc"
+# Other historical mode includes are likewise obsolete; no mode remains selectable.
+for retired_mode in "$DST/conf.d/"product-edge-mode.*.inc; do
+  [ ! -e "$retired_mode" ] || rm -f -- "$retired_mode"
+done
 
 # Render after existing sites and the product map so their hosts take precedence.
 for host in "${customer_portal_hosts[@]}"; do
@@ -387,10 +310,3 @@ echo "     ls -la /srv/vxture/data/nginx/ssl/live/vxture.com/"
 echo ""
 echo "  启动 nginx（首次或更新）："
 echo "     docker compose -f /srv/vxture/data/nginx/compose.yml up -d"
-
-# Product-edge mode survives ordinary re-renders. No mode is enabled implicitly.
-if [ "${PRODUCT_EDGE_ACTIVATE:-0}" = "1" ]; then
-  docker exec vx-product-edge-controller node /app/reconcile.mjs --verify
-  printf '\"\" 1;\n' > "$DST/conf.d/product-edge-mode.active.inc.tmp"
-  mv "$DST/conf.d/product-edge-mode.active.inc.tmp" "$DST/conf.d/product-edge-mode.active.inc"
-fi

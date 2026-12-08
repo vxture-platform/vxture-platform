@@ -91,6 +91,24 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
         sql = sql.replaceAll(role, `${prefix}_${role}`);
       await pool.query(sql);
       await pool.query(sql);
+      let lifecycle = await readFile(
+        new URL(
+          "../../../../deploy/database/migrations/2027-01-11-office-enrollment-lifecycle.sql",
+          import.meta.url,
+        ),
+        "utf8",
+      );
+      for (const role of [
+        "svc_platform_api",
+        "svc_auth_bff",
+        "svc_admin_bff",
+        "svc_opera_bff",
+        "svc_console_bff",
+        "platform_svc",
+      ])
+        lifecycle = lifecycle.replaceAll(role, `${prefix}_${role}`);
+      await pool.query(lifecycle);
+      await pool.query(lifecycle);
       const productId = randomUUID(),
         userId = randomUUID(),
         tenantId = randomUUID(),
@@ -149,7 +167,7 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
       const repo = new OfficeSessionRepository(pool);
       expect(await repo.authority(caller)).toBeNull();
       await pool.query(
-        `INSERT INTO product.office_profiles VALUES($1,'stable',true,'jadera.test')`,
+        `INSERT INTO product.office_profiles(product_id,release_channel,enabled,download_domain) VALUES($1,'stable',true,'jadera.test')`,
         [productId],
       );
       expect(await repo.authority(caller)).toMatchObject({ productId });
@@ -161,7 +179,6 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
         documentServerOrigin: "https://office.test",
         callbackBase: "https://platform.test",
         jwtSecret: "fixture-only-secret".repeat(3),
-        clientIds: new Set([caller.clientId]),
       });
       const session = await service.create(caller, {
         resourceId: "doc",

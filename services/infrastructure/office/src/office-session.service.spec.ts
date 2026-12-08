@@ -41,7 +41,8 @@ function nativeToken(payload: unknown) {
 function fixture() {
   const rows = new Map<string, OfficeSession>();
   let active = true,
-    now = Date.now();
+    now = Date.now(),
+    revision = "1";
   const store: OfficeStore = {
     async authority(c) {
       return active
@@ -51,6 +52,7 @@ function fixture() {
                 ? "42345678-1234-4234-8234-123456789abc"
                 : "52345678-1234-4234-8234-123456789abc",
             domain: "jadera.test",
+            revision,
           }
         : null;
     },
@@ -59,6 +61,12 @@ function fixture() {
     },
     async read(id) {
       return rows.get(id) ?? null;
+    },
+    async renew(id, leaseExpiresAt) {
+      const row = rows.get(id);
+      if (!row || Date.parse(row.leaseExpiresAt) <= now) return false;
+      row.leaseExpiresAt = leaseExpiresAt;
+      return true;
     },
     async append(id, event) {
       const row = rows.get(id)!;
@@ -71,7 +79,6 @@ function fixture() {
     documentServerOrigin: "https://office.test",
     callbackBase: "https://platform-internal.test",
     jwtSecret: secret,
-    clientIds: new Set([caller.clientId]),
     now: () => now,
   };
   return {
@@ -82,8 +89,14 @@ function fixture() {
     revoke() {
       active = false;
     },
+    advance(ms: number) {
+      now += ms;
+    },
+    reenroll() {
+      revision = "2";
+    },
     expire() {
-      now += 301000;
+      now += 9 * 60 * 60 * 1000;
     },
   };
 }
@@ -167,10 +180,67 @@ describe("Office sessions", () => {
       code: "office_disabled",
     });
     f.options.enabled = true;
-    f.options.clientIds.clear();
+    f.revoke();
     await expect(f.service.create(caller, input)).rejects.toMatchObject({
       status: 403,
     });
+  });
+  it("keeps editing and save receipts independent from the five-minute admission token", async () => {
+    const f = fixture(),
+      result = await f.service.create(caller, input);
+    f.advance(6 * 60 * 1000);
+    expect(
+      (await f.service.read(caller, result.sessionId)).editingLeaseActive,
+    ).toBe(true);
+    const renewed = await f.service.renew(caller, result.sessionId, {
+      resourceId: input.resourceId,
+      version: input.version,
+      aclRevision: input.aclRevision,
+    });
+    expect(Date.parse(renewed.leaseExpiresAt)).toBeGreaterThan(
+      Date.parse(result.leaseExpiresAt),
+    );
+    await expect(
+      f.service.renew(caller, result.sessionId, {
+        resourceId: input.resourceId,
+        version: "changed",
+        aclRevision: input.aclRevision,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    f.reenroll();
+    await expect(
+      f.service.read(caller, result.sessionId),
+    ).rejects.toMatchObject({ code: "office_enrollment_changed" });
+  });
+  it("accepts delayed signed saves within grace but cannot reopen an expired lease", async () => {
+    const f = fixture(),
+      result = await f.service.create(caller, input);
+    f.advance(16 * 60 * 1000);
+    await expect(
+      f.service.renew(caller, result.sessionId, {
+        resourceId: input.resourceId,
+        version: input.version,
+        aclRevision: input.aclRevision,
+      }),
+    ).rejects.toMatchObject({ status: 410 });
+    const save = nativeToken({
+      key: result.editorConfig.document.key,
+      status: 2,
+      url: "https://office.test/cache/save",
+    });
+    await expect(f.service.callback(result.sessionId, save)).resolves.toEqual({
+      error: 0,
+    });
+    await expect(
+      f.service.callback(
+        result.sessionId,
+        nativeToken({ key: result.editorConfig.document.key, status: 1 }),
+      ),
+    ).rejects.toMatchObject({ status: 410 });
+    f.advance(15 * 60 * 1000);
+    await expect(
+      f.service.callback(result.sessionId, save),
+    ).rejects.toMatchObject({ status: 410 });
   });
   it("revocation prevents read and callbacks on existing sessions", async () => {
     const f = fixture(),

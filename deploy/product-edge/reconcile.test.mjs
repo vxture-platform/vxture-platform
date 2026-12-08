@@ -39,7 +39,9 @@ async function harness(run) {
   let snapshot = fixture(),
     rawOverride = null,
     readNumber = 0,
-    sourceDown = false;
+    sourceDown = false,
+    probeDelay = 0,
+    probes = 0;
   const gateway = createServer(async (req, res) => {
     if (req.url === "/api/rawdata") {
       if (rawOverride) {
@@ -79,6 +81,9 @@ async function harness(run) {
         }),
       );
     } else {
+      probes++;
+      if (probeDelay)
+        await new Promise((resolve) => setTimeout(resolve, probeDelay));
       res.end("ready");
     }
   });
@@ -121,6 +126,10 @@ async function harness(run) {
         sourceDown = true;
       },
       reads: () => readNumber,
+      probes: () => probes,
+      slowProbes: (delay) => {
+        probeDelay = delay;
+      },
     });
   } finally {
     await new Promise((resolve) => gateway.close(resolve));
@@ -131,7 +140,7 @@ test("applies full snapshot, confirms provider and reports independent probe", a
   harness(async (h) => {
     const r = await reconcileOnce(h.client, h.options);
     assert.equal(r.probeOk, true);
-    assert.equal(h.reports.length, 1);
+    assert.equal(h.reports.length, 2);
     const good = JSON.parse(
       await readFile(path.join(h.stateDir, "last-good.json"), "utf8"),
     );
@@ -168,13 +177,30 @@ test("provider mismatch rolls back to durable last-good and does not report appl
       await readFile(path.join(h.stateDir, "dynamic", "routes.yml"), "utf8"),
       before,
     );
-    assert.equal(h.reports.length, 1);
+    assert.equal(h.reports.length, 2);
   }));
 test("a lower generation after restart cannot overwrite newer configuration", async () =>
   harness(async (h) => {
     await reconcileOnce(h.client, h.options);
     h.setSnapshot({ ...fixture(), revision: "1" });
     await assert.rejects(reconcileOnce(h.client, h.options), /REGRESSION/);
+  }));
+
+test("provider transport failure restores the durable snapshot without acknowledging the candidate", async () =>
+  harness(async (h) => {
+    await reconcileOnce(h.client, h.options);
+    const file = path.join(h.stateDir, "dynamic", "routes.yml");
+    const before = await readFile(file, "utf8");
+    h.setSnapshot({ ...fixture(), revision: "3", routes: [] });
+    await assert.rejects(
+      reconcileOnce(h.client, {
+        ...h.options,
+        controlUrl: "http://127.0.0.1:0",
+      }),
+      /EDGE_PROVIDER_NOT_APPLIED/,
+    );
+    assert.equal(await readFile(file, "utf8"), before);
+    assert.equal(h.reports.length, 2);
   }));
 test("same generation with different facts is rejected", async () =>
   harness(async (h) => {
@@ -193,11 +219,32 @@ test("explicit removal applies an empty registry instead of retaining a revoked 
       await readFile(path.join(h.stateDir, "dynamic", "routes.yml"), "utf8"),
     );
     assert.deepEqual(config.http.services ?? {}, {});
-    assert.equal(h.reports.length, 2);
+    assert.equal(h.reports.length, 4);
   }));
 test("disabled snapshots never apply", async () =>
   harness(async (h) => {
     h.setSnapshot({ ...fixture(), enabled: false });
     await assert.rejects(reconcileOnce(h.client, h.options), /DISABLED/);
     assert.equal(h.reports.length, 0);
+  }));
+test("slow products have a shared probe budget and cannot delay application reports indefinitely", async () =>
+  harness(async (h) => {
+    const s = fixture();
+    s.routes = Array.from({ length: 20 }, (_, index) => ({
+      ...s.routes[0],
+      product_id: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`,
+      domain: `agent${index}.ruyin.work`,
+    }));
+    h.setSnapshot(s);
+    h.slowProbes(200);
+    const started = Date.now();
+    const result = await reconcileOnce(h.client, {
+      ...h.options,
+      probeBudgetMs: 50,
+    });
+    assert.equal(result.probeOk, false);
+    assert.ok(Date.now() - started < 1000);
+    assert.ok(h.probes() <= 2);
+    assert.equal(h.reports[0].length, 3);
+    assert.equal(h.reports[1][3], false);
   }));

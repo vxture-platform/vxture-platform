@@ -63,6 +63,17 @@ export class OfficeSessionRouter {
   read(@Req() req: OfficeRequest, @Param("id") id: string) {
     return this.invoke(() => this.office.read(req.officeCaller!, id));
   }
+  @Post(":id/renew")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  @UseGuards(OfficeSessionGuard)
+  renew(
+    @Req() req: OfficeRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.invoke(() => this.office.renew(req.officeCaller!, id, body));
+  }
   @Post(":id/callback")
   @HttpCode(200)
   @Header("Cache-Control", "private, no-store")

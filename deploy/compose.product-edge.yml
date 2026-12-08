@@ -7,7 +7,7 @@
 name: vx-product-edge
 services:
   edge-state-init:
-    image: node:24-alpine
+    image: ${PRODUCT_EDGE_NODE_IMAGE:?set reviewed Node image digest}
     user: "0:0"
     command:
       [
@@ -53,7 +53,7 @@ services:
       edge-state-init:
         condition: service_completed_successfully
     container_name: vx-product-edge-controller
-    build: ./product-edge
+    image: ${PRODUCT_EDGE_CONTROLLER_IMAGE:?set reviewed controller image digest}
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]

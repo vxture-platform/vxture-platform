@@ -86,13 +86,25 @@ export async function reconcileOnce(client, options) {
   if (JSON.stringify(installed) !== JSON.stringify(compiled.config))
     await atomicJson(configFile, compiled.config);
   let applied = false;
-  for (let attempt = 0; attempt < (options.confirmAttempts ?? 15); attempt++) {
-    const response = await fetch(`${options.controlUrl}/api/rawdata`, {
-      signal: AbortSignal.timeout(2000),
-    });
-    if (response.ok && providerMatches(await response.json(), compiled)) {
-      applied = true;
-      break;
+  const confirmDeadline = Date.now() + 8000;
+  for (
+    let attempt = 0;
+    attempt < (options.confirmAttempts ?? 15) && Date.now() < confirmDeadline;
+    attempt++
+  ) {
+    try {
+      const response = await fetch(`${options.controlUrl}/api/rawdata`, {
+        signal: AbortSignal.timeout(
+          Math.max(1, Math.min(2000, confirmDeadline - Date.now())),
+        ),
+      });
+      if (response.ok && providerMatches(await response.json(), compiled)) {
+        applied = true;
+        break;
+      }
+      await response.body?.cancel();
+    } catch {
+      // Transport failures must take the same last-good recovery path as mismatch.
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
@@ -115,31 +127,52 @@ export async function reconcileOnce(client, options) {
   );
   if (!enabled.rows[0]?.enabled) throw new Error("EDGE_NODE_NOT_ENROLLED");
   await atomicJson(goodFile, compiled);
-  // Direct upstream readiness is separate from provider application, public TLS and SSO.
-  let probeOk = true;
-  for (const row of snapshot.routes) {
-    try {
-      const response = await fetch(
-        `${options.testProbeBase ?? "http://" + row.upstream}/api/ready`,
-        {
-          headers: { host: row.domain },
-          redirect: "manual",
-          signal: AbortSignal.timeout(3000),
-        },
-      );
-      if (!response.ok) probeOk = false;
-      await response.body?.cancel();
-    } catch {
-      probeOk = false;
-    }
-  }
+  // Route application must remain observable even when product health is slow.
   const report = await client.query(
     `UPDATE product.edge_route_nodes SET applied_revision=$2,applied_digest=$3,status='applied',error_code=NULL,
- heartbeat_at=now(),probe_ok=$4,probe_at=now(),updated_at=now()
+ heartbeat_at=now(),updated_at=now()
  WHERE node_id=$1 AND enabled AND (applied_revision IS NULL OR applied_revision<=$2) RETURNING node_id`,
-    [options.nodeId, compiled.revision, compiled.digest, probeOk],
+    [options.nodeId, compiled.revision, compiled.digest],
   );
   if (!report.rows.length) throw new Error("EDGE_NODE_REPORT_REJECTED");
+  // Direct upstream readiness is separate from provider application, public TLS and SSO.
+  let probeOk = true;
+  const probeDeadline = Date.now() + (options.probeBudgetMs ?? 6000);
+  let cursor = 0;
+  const probe = async () => {
+    while (cursor < snapshot.routes.length) {
+      const row = snapshot.routes[cursor++];
+      const remaining = probeDeadline - Date.now();
+      if (remaining <= 0) {
+        probeOk = false;
+        return;
+      }
+      try {
+        const response = await fetch(
+          `${options.testProbeBase ?? "http://" + row.upstream}/api/ready`,
+          {
+            headers: { host: row.domain },
+            redirect: "manual",
+            signal: AbortSignal.timeout(Math.min(3000, remaining)),
+          },
+        );
+        if (!response.ok) probeOk = false;
+        await response.body?.cancel();
+      } catch {
+        probeOk = false;
+      }
+    }
+  };
+  // A fixed two requests and a total budget bound memory and reconciliation lag.
+  await Promise.all([probe(), probe()]);
+  const observation = await client.query(
+    `UPDATE product.edge_route_nodes SET heartbeat_at=now(),probe_ok=$4,probe_at=now(),updated_at=now()
+ WHERE node_id=$1 AND enabled AND applied_revision=$2 AND applied_digest=$3 RETURNING node_id`,
+    [options.nodeId, compiled.revision, compiled.digest, probeOk],
+  );
+  if (!observation.rows.length) {
+    throw new Error("EDGE_NODE_REPORT_REJECTED");
+  }
   return { revision: compiled.revision, digest: compiled.digest, probeOk };
 }
 
