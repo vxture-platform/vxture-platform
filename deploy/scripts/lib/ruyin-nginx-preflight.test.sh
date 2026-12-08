@@ -35,14 +35,27 @@ export RUNTIME_DIR="$fixture/runtime"
 export NGINX_CONFIG_DIR="$fixture/nginxconf"
 unset CUSTOMER_PORTAL_ENV_FILE
 mkdir() { echo MUTATION_REACHED; }
-export -f mkdir
+docker() {
+  if [ "$*" != 'exec vx-product-edge-controller node /app/reconcile.mjs --verify' ]; then
+    echo UNEXPECTED_DOCKER_CALL; return 1
+  fi
+  [ "${EDGE_VERIFY_FAIL:-0}" != 1 ] || { echo EDGE_VERIFY_REJECTED; return 1; }
+  echo EDGE_VERIFY_ACCEPTED
+}
+export -f mkdir docker
 check() {
   local expected="$1" output status=0
   output="$(bash "$fixture/scripts/20-sync-nginx-config.sh" 2>&1)" || status=$?
   if [ "$expected" = accept ]; then test "$status" = 0; [[ "$output" == *PREFLIGHT_ACCEPTED* ]];
   else test "$status" != 0; [[ "$output" != *PREFLIGHT_ACCEPTED* && "$output" != *MUTATION_REACHED* ]]; fi
   [[ "$output" != *fixture-native-secret* && "$output" != *fixture-browser-secret* ]]
+  [[ "$output" != *UNEXPECTED_DOCKER_CALL* ]]
+  if [ "$expected" = accept ]; then [[ "$output" == *EDGE_VERIFY_ACCEPTED* ]]; fi
+  if [ "${EDGE_VERIFY_FAIL:-0}" = 1 ]; then [[ "$output" == *EDGE_VERIFY_REJECTED* ]]; fi
 }
+export EDGE_VERIFY_FAIL=1
+check reject
+unset EDGE_VERIFY_FAIL
 check accept
 sed -i 's#^RUYIN_BFF_BASE=.*#RUYIN_BFF_BASE=https://api.ruyin.work#' "$fixture/runtime/.env.workbench-bff"
 check reject

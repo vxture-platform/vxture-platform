@@ -17,7 +17,7 @@ import type {
 // ============================================================================
 // Live authority excludes workforce, legacy callers and unregistered channels.
 // ============================================================================
-export const OFFICE_AUTHORITY_SQL = `SELECT p.id AS product_id,pf.download_domain AS domain
+export const OFFICE_AUTHORITY_SQL = `SELECT p.id AS product_id,pf.download_domain AS domain,pf.revision::text AS revision
 FROM account.users u
 JOIN tenancy.tenant_memberships tm ON tm.user_id=u.id AND tm.tenant_id=$2 AND tm.status='active'
 JOIN tenancy.tenants t ON t.id=tm.tenant_id AND t.status='active' AND t.deleted_at IS NULL
@@ -39,24 +39,31 @@ export class OfficeSessionRepository implements OfficeStore {
   constructor(private readonly pool: Pool) {}
   async authority(caller: OfficeCaller) {
     const row = (
-      await this.pool.query<{ product_id: string; domain: string }>(
-        OFFICE_AUTHORITY_SQL,
-        [
-          caller.userId,
-          caller.tenantId,
-          caller.workspaceId,
-          caller.productCode,
-          caller.clientId,
-          caller.releaseChannel,
-        ],
-      )
+      await this.pool.query<{
+        product_id: string;
+        domain: string;
+        revision: string;
+      }>(OFFICE_AUTHORITY_SQL, [
+        caller.userId,
+        caller.tenantId,
+        caller.workspaceId,
+        caller.productCode,
+        caller.clientId,
+        caller.releaseChannel,
+      ])
     ).rows[0];
-    return row ? { productId: row.product_id, domain: row.domain } : null;
+    return row
+      ? {
+          productId: row.product_id,
+          domain: row.domain,
+          revision: row.revision,
+        }
+      : null;
   }
   async insert(session: OfficeSession, productId: string) {
     await this.pool.query(
-      `INSERT INTO product.office_sessions(id,product_id,context,resource_id,resource_version,document_key,expires_at,mode,acl_revision)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      `INSERT INTO product.office_sessions(id,product_id,context,resource_id,resource_version,document_key,expires_at,mode,acl_revision,lease_expires_at,edit_deadline,profile_revision)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [
         session.id,
         productId,
@@ -67,6 +74,9 @@ export class OfficeSessionRepository implements OfficeStore {
         session.expiresAt,
         session.mode,
         session.aclRevision,
+        session.leaseExpiresAt,
+        session.editDeadline,
+        session.profileRevision,
       ],
     );
   }
@@ -79,11 +89,14 @@ export class OfficeSessionRepository implements OfficeStore {
         resource_version: string;
         document_key: string;
         expires_at: Date;
+        lease_expires_at: Date;
+        edit_deadline: Date;
+        profile_revision: string;
         mode: "view" | "edit";
         acl_revision: string;
         callback_events: OfficeEvent[];
       }>(
-        `SELECT id,context,resource_id,resource_version,document_key,expires_at,mode,acl_revision,callback_events FROM product.office_sessions WHERE id=$1`,
+        `SELECT id,context,resource_id,resource_version,document_key,expires_at,lease_expires_at,edit_deadline,profile_revision::text,mode,acl_revision,callback_events FROM product.office_sessions WHERE id=$1`,
         [id],
       )
     ).rows[0];
@@ -95,11 +108,25 @@ export class OfficeSessionRepository implements OfficeStore {
           version: row.resource_version,
           documentKey: row.document_key,
           expiresAt: row.expires_at.toISOString(),
+          leaseExpiresAt: row.lease_expires_at.toISOString(),
+          editDeadline: row.edit_deadline.toISOString(),
+          profileRevision: row.profile_revision,
           mode: row.mode,
           aclRevision: row.acl_revision,
           callbackEvents: row.callback_events,
         }
       : null;
+  }
+  async renew(id: string, leaseExpiresAt: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE product.office_sessions s SET lease_expires_at=greatest(s.lease_expires_at,$2::timestamptz)
+       WHERE s.id=$1 AND s.lease_expires_at>now() AND s.edit_deadline>now() AND $2::timestamptz<=s.edit_deadline
+       AND EXISTS(SELECT 1 FROM product.office_profiles pf WHERE pf.product_id=s.product_id
+         AND pf.release_channel=s.context->>'releaseChannel' AND pf.enabled AND pf.revision=s.profile_revision)
+       RETURNING s.id`,
+      [id, leaseExpiresAt],
+    );
+    return result.rowCount === 1;
   }
   async append(id: string, event: OfficeEvent) {
     // One atomic row update serializes callbacks and keeps replay timestamps.
@@ -107,6 +134,9 @@ export class OfficeSessionRepository implements OfficeStore {
     const result = await this.pool.query(
       `UPDATE product.office_sessions SET callback_events=callback_events||$2::jsonb
     WHERE id=$1 AND expires_at>now() AND jsonb_array_length(callback_events)<64
+    AND lease_expires_at+interval '15 minutes'>now()
+    AND EXISTS(SELECT 1 FROM product.office_profiles pf WHERE pf.product_id=office_sessions.product_id
+      AND pf.release_channel=office_sessions.context->>'releaseChannel' AND pf.enabled AND pf.revision=office_sessions.profile_revision)
     AND NOT callback_events @> jsonb_build_array(jsonb_build_object('eventId',$3::text)) RETURNING id`,
       [id, JSON.stringify([event]), event.eventId],
     );

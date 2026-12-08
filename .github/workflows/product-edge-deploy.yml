@@ -1,0 +1,139 @@
+name: product-edge-deploy
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-06
+# Provision only the generic gateway. Ingress cutover is a separate approved step.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact checked main revision
+        required: true
+        type: string
+      controller_image:
+        description: Reviewed controller ghcr.io image digest
+        required: true
+        type: string
+      node_image:
+        description: Reviewed node alpine image digest
+        required: true
+        type: string
+      traefik_image:
+        description: Reviewed Traefik image digest
+        required: true
+        type: string
+permissions:
+  contents: read
+  checks: read
+  actions: read
+concurrency:
+  group: shared-product-edge
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate immutable candidate and successful image build
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CONTROLLER_IMAGE: ${{ inputs.controller_image }}
+          NODE_IMAGE: ${{ inputs.node_image }}
+          TRAEFIK_IMAGE: ${{ inputs.traefik_image }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          prefix="ghcr.io/${GITHUB_REPOSITORY,,}/product-edge-controller@sha256:"
+          [[ "$CONTROLLER_IMAGE" == "$prefix"* ]]
+          [[ "${CONTROLLER_IMAGE#"$prefix"}" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$NODE_IMAGE" =~ ^node@sha256:[a-f0-9]{64}$ ]]
+          [[ "$TRAEFIK_IMAGE" =~ ^traefik@sha256:[a-f0-9]{64}$ ]]
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$EXPECTED_SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | [.name,.conclusion] | @tsv' > /tmp/edge-checks.tsv
+          for check in quality-gate build test-coverage audit gitleaks; do
+            grep -Fxq "$(printf '%s\tsuccess' "$check")" /tmp/edge-checks.tsv
+          done
+          gh run list --workflow product-edge-build.yml --commit "$EXPECTED_SHA" \
+            --status success --json databaseId --jq 'length > 0' | grep -Fx true
+          mkdir -p edge-candidate
+          cp deploy/compose.product-edge.yml edge-candidate/compose.yml
+          printf 'PRODUCT_EDGE_CONTROLLER_IMAGE=%s\nPRODUCT_EDGE_NODE_IMAGE=%s\nPRODUCT_EDGE_TRAEFIK_IMAGE=%s\n' \
+            "$CONTROLLER_IMAGE" "$NODE_IMAGE" "$TRAEFIK_IMAGE" > edge-candidate/images.env
+      - name: Join tailnet
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.TAILSCALE_OAUTH_CLIENT_TAG }}
+      - name: Upload immutable candidate
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          source: edge-candidate
+          target: /tmp/vxture-product-edge-${{ github.run_id }}
+      - name: Install gateway with bounded resources
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          EDGE_SHA: ${{ inputs.expected_sha }}
+          EDGE_RUN_ID: ${{ github.run_id }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          envs: EDGE_SHA,EDGE_RUN_ID
+          script: |
+            set -eu
+            test "$(hostname -s)" = vx-worker-01
+            stage="/tmp/vxture-product-edge-$EDGE_RUN_ID/edge-candidate"
+            release="/srv/vxture/runtime/product-edge-releases/$EDGE_SHA-$EDGE_RUN_ID"
+            runtime=/srv/vxture/runtime/product-edge.env
+            sudo test -f "$runtime"
+            # Dedicated role, policy and trusted proxies must have been approved beforehand.
+            sudo test "$(sudo stat -c %U "$runtime")" = root
+            sudo test "$(sudo stat -c %a "$runtime")" = 600
+            test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 524288
+            sudo install -d -m 0700 "$release"
+            sudo install -m 0600 "$stage/images.env" "$release/images.env"
+            sudo install -m 0644 "$stage/compose.yml" "$release/compose.yml"
+            compose() {
+              sudo docker compose --env-file "$runtime" --env-file "$release/images.env" -f "$release/compose.yml" "$@"
+            }
+            compose config -q
+            previous="$(sudo readlink -f /srv/vxture/runtime/product-edge-current || true)"
+            restore() {
+              if [ -n "$previous" ] && sudo test -f "$previous/compose.yml"; then
+                sudo docker compose --env-file "$runtime" --env-file "$previous/images.env" -f "$previous/compose.yml" up -d --no-build
+              else
+                compose stop product-edge-controller product-router
+              fi
+            }
+            compose pull
+            controller="$(sudo sed -n 's/^PRODUCT_EDGE_CONTROLLER_IMAGE=//p' "$release/images.env")"
+            test "$(sudo docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$controller")" = "$EDGE_SHA"
+            trap restore EXIT
+            compose up -d --no-build
+            verified=0
+            for attempt in $(seq 1 20); do
+              if sudo docker exec vx-product-edge-controller node /app/reconcile.mjs --verify; then verified=1; break; fi
+              sleep 2
+            done
+            test "$verified" = 1
+            sudo ln -s "$release" /srv/vxture/runtime/product-edge-current.next
+            sudo mv -Tf /srv/vxture/runtime/product-edge-current.next /srv/vxture/runtime/product-edge-current
+            trap - EXIT
+            sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' vx-product-router vx-product-edge-controller
+            printf 'Gateway prepared; Nginx was not changed or reloaded.\n'

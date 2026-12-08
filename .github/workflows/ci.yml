@@ -804,6 +804,43 @@ jobs:
           bash deploy/scripts/lib/customer-portal-deploy.test.sh
           node --test scripts/identity/inspect-sync.test.mjs scripts/identity/collect-sync.test.mjs
 
+      # Generic onboarding: all containers and databases are CI-owned and serial.
+      - name: Product edge and Office isolated integration
+        if: needs.check.outputs.docs_only != 'true'
+        env:
+          PRODUCT_EDGE_TEST_IMAGE: traefik@sha256:31267173a15b4944e797a76ffd9c419707c8d8b32fe5b610f80cd0cfa05f372d
+          OFFICE_TEST_ADMIN_URL: postgresql://postgres@127.0.0.1:5432/postgres
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          NODE_OPTIONS: --max-old-space-size=512
+        run: |
+          set -euo pipefail
+          npm --prefix deploy/product-edge ci --ignore-scripts --no-audit --no-fund --workspaces=false
+          node --test deploy/product-edge/route-snapshot.test.mjs deploy/product-edge/reconcile.test.mjs
+          node deploy/product-edge/edge.itest.mjs
+          edge_db="p6_edge_${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          office_db="p6_office_${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          export OFFICE_TEST_ROLE_PREFIX="p6ci_${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          roles='svc_platform_api svc_auth_bff svc_admin_bff svc_opera_bff svc_console_bff platform_svc'
+          cleanup_onboarding() {
+            dropdb --if-exists "$edge_db" || true
+            dropdb --if-exists "$office_db" || true
+            for role in $roles; do
+              psql -d postgres -v ON_ERROR_STOP=1 -c "DROP ROLE IF EXISTS ${OFFICE_TEST_ROLE_PREFIX}_${role}" || true
+            done
+          }
+          trap cleanup_onboarding EXIT
+          createdb "$edge_db"
+          createdb "$office_db"
+          for role in $roles; do
+            psql -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE ${OFFICE_TEST_ROLE_PREFIX}_${role} NOLOGIN"
+          done
+          export PRODUCT_EDGE_PG_ITEST_URL="postgresql://postgres@127.0.0.1:5432/$edge_db"
+          export OFFICE_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:5432/$office_db"
+          pnpm --filter @vxture/bff-opera exec vitest run src/routers/product-edge.itest.spec.ts src/routers/product-office.itest.spec.ts --maxWorkers=1 --no-file-parallelism
+          pnpm --filter @vxture/service-office exec vitest run src/office-session.repository.spec.ts --maxWorkers=1 --no-file-parallelism
+
       - name: Invoice application database regression
         if: needs.check.outputs.docs_only != 'true'
         env:

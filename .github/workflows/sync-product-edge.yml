@@ -13,16 +13,6 @@ on:
         description: Exact reviewed main commit to install
         required: true
         type: string
-      edge_mode:
-        description: Preserve current mode, activate verified dynamic gateway, or roll back to legacy map
-        required: true
-        default: preserve
-        type: choice
-        options: [preserve, dynamic, legacy]
-      retire_legacy:
-        description: Explicitly retire only Arda/Karda legacy stable hostnames (no redirect)
-        default: false
-        type: boolean
 permissions:
   contents: read
   checks: read
@@ -68,45 +58,37 @@ jobs:
           key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
           passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          source: deploy/nginx/sites-enabled/registered-ruyin-products.conf,deploy/nginx/conf.d/05-agent-upstream.conf,deploy/nginx/templates/agents.vhost.template,deploy/nginx/render-agent-map.mjs,deploy/nginx/sites-enabled/arda.vxture.com.conf,deploy/nginx/sites-enabled/karda.vxture.com.conf
+          source: deploy/nginx/sites-enabled/registered-ruyin-products.conf,deploy/nginx/conf.d/05-agent-upstream.conf,deploy/nginx/templates/agents.vhost.template,deploy/nginx/sites-enabled/arda.vxture.com.conf,deploy/nginx/sites-enabled/karda.vxture.com.conf
           target: /tmp/vxture-edge-${{ github.run_id }}
       - name: Install with syntax validation and rollback
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         env:
           EDGE_RUN_ID: ${{ github.run_id }}
           EDGE_SHA: ${{ inputs.expected_sha }}
-          EDGE_MODE: ${{ inputs.edge_mode }}
-          EDGE_RETIRE_LEGACY: ${{ inputs.retire_legacy }}
         with:
           host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
           username: ${{ secrets.DEPLOY_HOST_USER }}
           key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
           passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          envs: EDGE_RUN_ID,EDGE_SHA,EDGE_MODE,EDGE_RETIRE_LEGACY
+          envs: EDGE_RUN_ID,EDGE_SHA
           script: |
             set -eu
             test "$(hostname -s)" = vx-worker-01
             stage="/tmp/vxture-edge-$EDGE_RUN_ID"
             root=/srv/vxture/data/nginx/conf
-            case "$EDGE_MODE" in preserve|dynamic|legacy) ;; *) exit 1 ;; esac
-            if [ "$EDGE_MODE" = dynamic ]; then
-              sudo docker exec vx-product-edge-controller node /app/reconcile.mjs --verify
-            fi
-            if [ "$EDGE_RETIRE_LEGACY" = true ]; then
-              # Verify the canonical hosts before preparing retirement; SSO still
-              # needs independent human/product acceptance after this operation.
-              curl --fail --silent --show-error --max-time 10 https://arda.ruyin.work/api/ready >/dev/null
-              curl --fail --silent --show-error --max-time 10 https://karda.ruyin.work/api/ready >/dev/null
-              set -a
-              . /srv/vxture/runtime/.env
-              set +a
-              test -n "${VX_WORKER02_TAILNET_IP:-}"
-            fi
+            # Verify the prepared provider before touching any live ingress bytes.
+            sudo docker exec vx-product-edge-controller node /app/reconcile.mjs --verify
+            # Existing beta vhosts still use the enrolled worker placeholder.
+            set -a
+            . /srv/vxture/runtime/.env
+            set +a
+            test -n "${VX_WORKER02_TAILNET_IP:-}"
             files="conf.d/05-agent-upstream.conf conf.d/agents-upstream.map conf.d/product-edge-mode.active.inc sites-enabled/registered-ruyin-products.conf sites-enabled/agents.conf"
-            if [ "$EDGE_RETIRE_LEGACY" = true ]; then
-              files="$files sites-enabled/arda.vxture.com.conf sites-enabled/karda.vxture.com.conf"
-            fi
+            files="$files sites-enabled/arda.vxture.com.conf sites-enabled/karda.vxture.com.conf"
+            for mode in "$root/conf.d/"product-edge-mode.*.inc; do
+              [ ! -e "$mode" ] || files="$files conf.d/$(basename "$mode")"
+            done
             for file in $files; do
               sudo mkdir -p "$stage/backup/$(dirname "$file")"
               if sudo test -f "$root/$file"; then sudo cp -a "$root/$file" "$stage/backup/$file"; fi
@@ -125,24 +107,15 @@ jobs:
             sudo install -m 0644 "$stage/deploy/nginx/conf.d/05-agent-upstream.conf" "$root/conf.d/05-agent-upstream.conf"
             sudo install -m 0644 "$stage/deploy/nginx/sites-enabled/registered-ruyin-products.conf" "$root/sites-enabled/registered-ruyin-products.conf"
             sudo install -m 0644 "$stage/deploy/nginx/templates/agents.vhost.template" "$root/sites-enabled/agents.conf"
-            # Render the fallback even in dynamic mode: rollback must not restore
-            # an arbitrarily old mapping or a route whose withdrawal was explicit.
-            sudo docker run --rm --network vxture-prod \
-              --env-file /srv/vxture/runtime/secrets/platform.env \
-              -v "$stage/deploy/nginx:/edge:ro" \
-              -v "$root/conf.d:/out" \
-              -v /srv/vxture/data/db-tool-cache:/tmp/vxture-db \
-              node:24-alpine sh -ec 'export NODE_PATH=/tmp/vxture-db/node_modules; node /edge/render-agent-map.mjs /out/agents-upstream.map'
-            if [ "$EDGE_MODE" != preserve ]; then
-              value=0; [ "$EDGE_MODE" = dynamic ] && value=1
-              printf '\"\" %s;\n' "$value" | sudo tee "$root/conf.d/product-edge-mode.active.inc.tmp" >/dev/null
-              sudo mv "$root/conf.d/product-edge-mode.active.inc.tmp" "$root/conf.d/product-edge-mode.active.inc"
-            fi
-            if [ "$EDGE_RETIRE_LEGACY" = true ]; then
-              for name in arda karda; do
-                envsubst '${VX_WORKER02_TAILNET_IP}' < "$stage/deploy/nginx/sites-enabled/$name.vxture.com.conf" | sudo tee "$root/sites-enabled/$name.vxture.com.conf" >/dev/null
-              done
-            fi
+            # There is one live path. Rollback restores the saved release files.
+            sudo rm -f -- "$root/conf.d/agents-upstream.map"
+            for retired_mode in "$root/conf.d/"product-edge-mode.*.inc; do
+              [ ! -e "$retired_mode" ] || sudo rm -f -- "$retired_mode"
+            done
+            for name in arda karda; do
+              envsubst '${VX_WORKER02_TAILNET_IP}' < "$stage/deploy/nginx/sites-enabled/$name.vxture.com.conf" > "$stage/$name.rendered.conf"
+              sudo install -m 0644 "$stage/$name.rendered.conf" "$root/sites-enabled/$name.vxture.com.conf"
+            done
             sudo docker exec vxture-nginx nginx -t
             sudo docker exec vxture-nginx nginx -s reload
             printf '%s\n' "$EDGE_SHA" | sudo tee /srv/vxture/runtime/product-edge-revision >/dev/null

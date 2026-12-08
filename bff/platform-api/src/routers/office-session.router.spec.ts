@@ -30,6 +30,9 @@ it("passes only the signed callback token, never unsigned override fields", asyn
 it("HTTP refuses missing auth and maps scoped create/callback failures", async () => {
   const office = {
     create: vi.fn().mockResolvedValue({ sessionId: "fixture" }),
+    renew: vi
+      .fn()
+      .mockResolvedValue({ sessionId: "fixture", leaseExpiresAt: "bounded" }),
     read: vi.fn().mockResolvedValue({ events: [] }),
     callback: vi
       .fn()
@@ -73,6 +76,36 @@ it("HTTP refuses missing auth and maps scoped create/callback failures", async (
       ).status,
     ).toBe(401);
     expect(office.create).not.toHaveBeenCalled();
+    expect(
+      (
+        await fetch(`${base}/platform/office/sessions/fixture/renew`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(401);
+    expect(office.renew).not.toHaveBeenCalled();
+    expect(
+      (
+        await fetch(`${base}/platform/office/sessions/fixture/renew`, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer fixture",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            resourceId: "doc",
+            version: "v1",
+            aclRevision: "acl1",
+          }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(office.renew.mock.calls[0]?.[0]).toMatchObject({
+      productCode: "jadera",
+      clientId: "jadera-client",
+    });
     const response = await fetch(`${base}/platform/office/sessions`, {
       method: "POST",
       headers: {

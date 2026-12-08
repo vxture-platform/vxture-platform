@@ -1,0 +1,83 @@
+name: product-edge-build
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-06
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact checked main revision
+        required: true
+        type: string
+      node_image:
+        description: Reviewed node alpine image (node@sha256 digest)
+        required: true
+        type: string
+      traefik_image:
+        description: Reviewed Traefik image for real ingress verification (traefik@sha256 digest)
+        required: true
+        type: string
+permissions:
+  contents: read
+  checks: read
+  packages: write
+concurrency:
+  group: product-edge-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      NODE_IMAGE: ${{ inputs.node_image }}
+      PRODUCT_EDGE_TEST_IMAGE: ${{ inputs.traefik_image }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate checked source and immutable inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$NODE_IMAGE" =~ ^node@sha256:[a-f0-9]{64}$ ]]
+          [[ "$PRODUCT_EDGE_TEST_IMAGE" =~ ^traefik@sha256:[a-f0-9]{64}$ ]]
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$EXPECTED_SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | [.name,.conclusion] | @tsv' > /tmp/edge-checks.tsv
+          for check in quality-gate build test-coverage audit gitleaks; do
+            grep -Fxq "$(printf '%s\tsuccess' "$check")" /tmp/edge-checks.tsv
+          done
+      - name: Verify locked dependencies and controller behavior
+        working-directory: deploy/product-edge
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+      - name: Verify real ingress serially
+        run: node deploy/product-edge/edge.itest.mjs
+      - name: Build and publish controller only
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/product-edge-controller"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker build --build-arg NODE_IMAGE="$NODE_IMAGE" \
+            --label "org.opencontainers.image.revision=$EXPECTED_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "$image:$EXPECTED_SHA" deploy/product-edge
+          docker push "$image:$EXPECTED_SHA"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image:$EXPECTED_SHA")"
+          [[ "$digest" =~ @sha256:[a-f0-9]{64}$ ]]
+          {
+            printf 'Source: `%s`\n\n' "$EXPECTED_SHA"
+            printf 'Controller: `%s`\n\n' "$digest"
+            printf 'Node: `%s`\n\nTraefik: `%s`\n' "$NODE_IMAGE" "$PRODUCT_EDGE_TEST_IMAGE"
+            printf '\nNo production host or environment was accessed.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

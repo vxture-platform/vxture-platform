@@ -10,6 +10,7 @@
  */
 
 import { EdgeRouteStatus } from "./EdgeRouteStatus";
+import { OfficeIntegrationSection } from "./OfficeIntegrationSection";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import Link from "next/link";
@@ -1359,6 +1360,13 @@ export function ProductDetailPage({
               </Section>
             ) : null}
           </>
+        ) : null}
+        {integration && !editing && product ? (
+          <OfficeIntegrationSection
+            key={product.id}
+            productId={product.id}
+            canManage={hasManagePermission}
+          />
         ) : null}
         {!integration &&
         !editing &&
