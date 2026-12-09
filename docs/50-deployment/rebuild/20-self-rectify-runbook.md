@@ -13,16 +13,16 @@
 
 ## 0. 可移植工具清单（从 vxture-platform 复制）
 
-| 类别            | 文件                                                                                                                                             | 适用          | 说明                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- | ------------------------------------------------------- |
-| **密钥扫描**    | `.gitleaks.toml` · `.github/workflows/secret-scan.yml` · `.husky/pre-commit`                                                                     | **全仓必备**  | gitleaks pinned 二进制                                  |
-| **SCA**         | `.github/workflows/ci.yml` audit job · `.osv-scanner.toml`                                                                                       | **全仓必备**  | osv-scanner pinned；`--config` 必带                     |
-| **docs 编号**   | `scripts/guardrails/check-docs-numbering.mjs`（纯 node、零依赖）                                                                                 | **全仓必备**  | `--strict` 接 CI；package.json 加 `lint:docs-numbering` |
-| **CI 变更门控** | `scripts/workflows/classify-changes.mjs` + `.test.mjs` + `images.mjs`                                                                            | 有多镜像时    | build/test 只建受影响组件                               |
-| **分支保护**    | `main-ruleset.json`（本目录）                                                                                                                    | **全仓必备**  | required checks + 禁 force-push + 线性历史              |
+| 类别            | 文件                                                                                                                                                                      | 适用          | 说明                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------- |
+| **密钥扫描**    | `.gitleaks.toml` · `.github/workflows/secret-scan.yml` · `.husky/pre-commit`                                                                                              | **全仓必备**  | gitleaks pinned 二进制                                  |
+| **SCA**         | `.github/workflows/ci.yml` audit job · `.osv-scanner.toml`                                                                                                                | **全仓必备**  | osv-scanner pinned；`--config` 必带                     |
+| **docs 编号**   | `scripts/guardrails/check-docs-numbering.mjs`（纯 node、零依赖）                                                                                                          | **全仓必备**  | `--strict` 接 CI；package.json 加 `lint:docs-numbering` |
+| **CI 变更门控** | `scripts/workflows/classify-changes.mjs` + `.test.mjs` + `images.mjs`                                                                                                     | 有多镜像时    | build/test 只建受影响组件                               |
+| **分支保护**    | `main-ruleset.json`（本目录）                                                                                                                                             | **全仓必备**  | required checks + 禁 force-push + 线性历史              |
 | **CI/CD 模板**  | `.github/workflows/{ci,build,deploy}.yml` + `actions/`（默认 `workflow_call` 串行；owner 明确选择时允许独立 build + 显式 dispatch，按清单/digest 部署；见 governance §4） | 有部署时      | 稳健 CD 构件见 governance §4                            |
-| **数据层护栏**  | `scripts/guardrails/check-{data-architecture,catalog-domains,column-locks,schema-residue,seed-idempotency}.mjs`                                  | **仅自带 DB** | governance §7/§8                                        |
-| **前端护栏**    | `scripts/guardrails/check-design-system.mjs` · `check-i18n-keys.mjs` · `audit-env.mjs`                                                           | 有对应形态    | governance §8                                           |
+| **数据层护栏**  | `scripts/guardrails/check-{data-architecture,catalog-domains,column-locks,schema-residue,seed-idempotency}.mjs`                                                           | **仅自带 DB** | governance §7/§8                                        |
+| **前端护栏**    | `scripts/guardrails/check-design-system.mjs` · `check-i18n-keys.mjs` · `audit-env.mjs`                                                                                    | 有对应形态    | governance §8                                           |
 
 > 复制后按本仓实际改路径/包名/registry；**勿照抄 vxture-platform 专属值**（namespace/host/域码）。
 
