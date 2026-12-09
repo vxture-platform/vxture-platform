@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the real Nginx preflight without writing any host configuration.
+# Exercise Nginx portal validation and rendering without host configuration writes.
 # @package @vxture/repo
 # @layer Infrastructure
 # @category test
@@ -111,3 +111,68 @@ check accept 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work\n' 'managed release with exact 
 [[ "$(cat "$RUNTIME_DIR/customer-portal-releases/current")" == managed-release ]]
 rm "$fixture/nginx/templates/customer-portal.vhost.template"
 check reject 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work\n' 'missing template remains rejected'
+
+# ============================================================================
+# Execute portal rendering after preflight with no retired product map available.
+# ============================================================================
+command -v envsubst >/dev/null || { echo 'FAIL: rendering regression requires envsubst' >&2; exit 1; }
+command mkdir -p "$fixture/nginx/conf.d" "$fixture/nginx/snippets" "$fixture/nginx/sites-enabled" \
+  "$NGINX_CONFIG_DIR/conf.d" "$NGINX_CONFIG_DIR/snippets"
+touch "$fixture/nginx/conf.d/fixture.conf" "$fixture/nginx/snippets/fixture.conf"
+printf 'server {\n    server_name fixture.example.test;\n}\n' > "$fixture/nginx/sites-enabled/fixture.conf"
+cp "$LIB_DIR/../../nginx/templates/"{admin,agents,customer-portal}.vhost.template "$fixture/nginx/templates/"
+printf 'ADMIN_BASE_URL=https://ops.example.test\n' > "$fixture/runtime/.env.admin-bff"
+printf 'WORKBENCH_DESKTOP_ENABLED=0\n' > "$fixture/runtime/.env.workbench-bff"
+printf 'a.ruyin.work off\n' > "$fixture/nginx/site-takeover.defaults"
+export ADMIN_ENV_FILE="$fixture/runtime/.env.admin-bff"
+export OPERA_ENV_FILE="$fixture/runtime/.env.opera-bff"
+export ARCHE_ENV_FILE="$fixture/runtime/.env.arche-bff"
+export TAKEOVER_STATE_FILE="$fixture/runtime/site-takeover.state"
+unset AGENT_MAP
+
+# The daemon-facing alias helper must return so the real rendering path executes.
+cat > "$fixture/scripts/lib/nginx-idp-port.sh" <<'SH'
+idp_alias_sync() { echo IDP_SYNC_ISOLATED; }
+SH
+# Stop only after the real portal loop, before unrelated page copies or reloads.
+cat >> "$fixture/scripts/lib/site-takeover.sh" <<'SH'
+takeover_render_map() { echo PORTAL_RENDERING_COMPLETE; exit 0; }
+SH
+
+render_check() {
+  local label="$1"
+  if ! render_output="$(env -u AGENT_MAP bash "$fixture/scripts/20-sync-nginx-config.sh" 2>&1)"; then
+    echo "FAIL: $label: $render_output" >&2; exit 1
+  fi
+  [[ "$render_output" == *EDGE_VERIFY_ACCEPTED* && "$render_output" == *IDP_SYNC_ISOLATED* &&
+     "$render_output" == *PORTAL_RENDERING_COMPLETE* && "$render_output" != *UNEXPECTED_DOCKER_CALL* ]] || {
+    echo "FAIL: $label did not complete the isolated rendering path" >&2; exit 1;
+  }
+  [ ! -e "$NGINX_CONFIG_DIR/conf.d/agents-upstream.map" ]
+  echo "PASS: $label"
+}
+
+printf 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work\n' > "$CUSTOMER_PORTAL_ENV_FILE"
+printf 'previous-route\n' > "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-a.conf"
+render_check 'installed portal renders without AGENT_MAP or a legacy map'
+grep -Fq 'server_name a.ruyin.work;' "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-a.conf"
+grep -Fq 'return 308 https://a.ruyin.work$request_uri;' "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-a.conf"
+grep -Fq 'server_name *.vxture.com;' "$NGINX_CONFIG_DIR/sites-enabled/agents.conf"
+! grep -Fq '${VX_CUSTOMER_PORTAL_HOST}' "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-a.conf"
+
+printf 'CUSTOMER_PORTAL_HOSTS=a.ruyin.work,studio.ruyin.work\n' > "$CUSTOMER_PORTAL_ENV_FILE"
+render_check 'each configured portal host renders after the dynamic gateway'
+grep -Fq 'server_name a.ruyin.work;' "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-a.conf"
+grep -Fq 'server_name studio.ruyin.work;' "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-studio.conf"
+
+printf 'server {\n    server_name a.ruyin.work;\n    return 410;\n}\n' > "$fixture/nginx/sites-enabled/exact.conf"
+render_check 'an existing exact site keeps precedence without suppressing other portals'
+[[ "$render_output" == *'Skipping customer portal host already routed to a site: a.ruyin.work'* ]]
+[ ! -e "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-a.conf" ]
+cmp "$fixture/nginx/sites-enabled/exact.conf" "$NGINX_CONFIG_DIR/sites-enabled/exact.conf"
+grep -Fq 'server_name studio.ruyin.work;' "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-studio.conf"
+
+rm -f "$RUNTIME_DIR/customer-portal-releases/current" "$NGINX_CONFIG_DIR/sites-enabled/"customer-portal-*.conf
+printf 'CUSTOMER_PORTAL_HOSTS=\n' > "$CUSTOMER_PORTAL_ENV_FILE"
+render_check 'a fresh host with no portal completes rendering'
+! compgen -G "$NGINX_CONFIG_DIR/sites-enabled/customer-portal-*.conf" >/dev/null
