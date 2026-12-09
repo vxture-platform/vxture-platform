@@ -167,7 +167,7 @@ const PLATFORM_LEVEL_S2S_CALLERS: ReadonlyMap<string, PlatformCallerGrant> =
  * says *which* clients may be targets, the DB says *whether one counts right
  * now*. A disabled atlas stops being a valid audience without a code change.
  */
-const PLATFORM_LEVEL_S2S_TARGETS = new Set(["atlas", "runos", "office"]);
+const PLATFORM_LEVEL_S2S_TARGETS = new Set(["atlas", "runos"]);
 
 export interface TokenExchangeCaller {
   /** The authenticated client_id (product_210 §2: caller's existing confidential client). */
@@ -275,6 +275,10 @@ export class TokenExchangeService {
     if (req.scope === PROVISIONING_READ_SCOPE) {
       return this.exchangeProvisioningReader(caller, req);
     }
+    // Office never issues unattended authority, including platform-caller grants.
+    if (req.audience === "office" && !req.subjectToken) {
+      throw new BadRequestException("invalid_request");
+    }
     // Operator-OBO (product_250 M-1, batch B): a workforce-realm RP (admin —
     // and later the capability-console shell) presents its operator's access
     // token to mint a management-plane token for a provider (aud=atlas/...).
@@ -282,6 +286,14 @@ export class TokenExchangeService {
     // are platform-level clients (productCode null) which T1 rightly rejects.
     if (req.subjectToken) {
       const subjClaims = this.tryVerify(req.subjectToken);
+      if (
+        req.audience === "office" &&
+        (subjClaims?.["userType"] === "operator" ||
+          (subjClaims?.["realm"] !== undefined &&
+            subjClaims["realm"] !== "customer"))
+      ) {
+        throw new BadRequestException("invalid_request");
+      }
       if (subjClaims && subjClaims["userType"] === "operator") {
         return this.exchangeOperator(caller, req, subjClaims);
       }
@@ -313,18 +325,13 @@ export class TokenExchangeService {
       throw new BadRequestException("invalid_target");
     }
 
-    // Office session creation has no service-mode or unattended fallback.
-    if (target === "office" && !req.subjectToken) {
-      throw new BadRequestException("invalid_request");
-    }
-
     const context = req.subjectToken
       ? await this.resolveOboContext(req.subjectToken, caller.clientId)
       : await this.resolveServiceContext(caller.productCode, req);
 
     const lifecycleClient =
       target === PLATFORM_S2S_AUDIENCE || target === "office"
-        ? await this.resolveLifecycleClient(caller)
+        ? await this.resolveLifecycleClient(caller, target === "office")
         : undefined;
     // Explicit jti (rather than letting sign() generate one internally) so
     // the audit record below cites the exact id the issued token carries.
@@ -433,11 +440,13 @@ export class TokenExchangeService {
   /**
    * Resolve channel from the authenticated registered client, never from request data.
    * @param caller - The confidential client already authenticated by the token endpoint.
+   * @param customerOnly - Restrict Office admission to the existing customer client.
    * @returns Signed claim fields bound to its current active product registration.
    * @throws {BadRequestException} If the registration is missing or invalid.
    */
   private async resolveLifecycleClient(
     caller: TokenExchangeCaller,
+    customerOnly = false,
   ): Promise<{ client_id: string; release_channel: string }> {
     const result = await this.pool.query<{ release_channel: string }>(
       `select c.release_channel from appoidc.oidc_clients c
@@ -445,6 +454,7 @@ export class TokenExchangeService {
         where c.client_id = $1 and p.product_code = $2
           and c.status = 'active' and c.client_kind = 'product'
           and c.token_endpoint_auth_method <> 'none'
+          ${customerOnly ? "and c.realm = 'customer'" : ""}
           and p.status = 'active' and p.deleted_at is null`,
       [caller.clientId, caller.productCode],
     );
@@ -841,7 +851,9 @@ export class TokenExchangeService {
   }
 
   /**
-   * Three places an audience can be real, checked in this order:
+   * Office is a built-in adapter audience, not a login client or catalog good.
+   * Its caller still passes customer OBO and lifecycle-client checks above.
+   * Other audiences keep their existing resolution order:
    *
    *   1. an active catalog product   — the C1 case: `aud` = 产品码, and the
    *      product row carries the "does it still count" semantics (a
@@ -866,6 +878,7 @@ export class TokenExchangeService {
   private async resolveTargetProductCode(
     audience: string,
   ): Promise<string | null> {
+    if (audience === "office") return "office";
     const res = await this.pool.query<{ product_code: string }>(
       `select product_code from product.products
         where product_code = $1 and status = 'active' and deleted_at is null`,

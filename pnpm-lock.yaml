@@ -606,6 +606,9 @@ importers:
       '@vxture/core-mail':
         specifier: workspace:*
         version: link:../../packages/core/mail
+      '@vxture/core-utils':
+        specifier: workspace:*
+        version: link:../../packages/core/utils
       '@vxture/service-account':
         specifier: workspace:*
         version: link:../../services/identity/account

@@ -41,6 +41,7 @@ const DEFAULTS = {
   OFFICE_DOCUMENT_SERVER_ORIGIN: "",
   OFFICE_CALLBACK_BASE: "",
   OFFICE_JWT_SECRET: "",
+  OFFICE_TRUSTED_FILE_SOURCES: "[]",
 };
 const ENABLED = {
   OFFICE_SESSION_ENABLED: "true",
@@ -180,6 +181,16 @@ test("both audits accept a quoted HTTPS callback and a 32-byte Unicode secret", 
   auditBoth(root, true, [SECRET, secret]);
 });
 
+test("both audits accept shared exact sources without a per-product Office list", (t) => {
+  const root = fixture(t);
+  const sources = JSON.stringify([
+    { origin: "https://files.fixture.invalid", pathPrefix: "/documents/" },
+    { origin: "https://other.fixture.invalid:8443", pathPrefix: "/" },
+  ]);
+  configure(root, { ...ENABLED, OFFICE_TRUSTED_FILE_SOURCES: `'${sources}'` });
+  auditBoth(root, true, [SECRET, sources]);
+});
+
 for (const callback of [
   `http://${TAILNET_FIXTURE_LOW}:8080`,
   `http://${TAILNET_FIXTURE_HIGH}:8080/`,
@@ -244,6 +255,76 @@ test("both audits reject duplicate Office feature flags", (t) => {
   writeFileSync(
     file,
     readFileSync(file, "utf8") + "\nOFFICE_SESSION_ENABLED=false\n",
+  );
+  auditBoth(root, false);
+});
+
+// ============================================================================
+// Shared file sources cannot become wildcard hosts or ambiguous path grants
+// ============================================================================
+const source = (origin, pathPrefix = "/documents/") =>
+  JSON.stringify([{ origin, pathPrefix }]);
+for (const [index, value] of [
+  "",
+  "not-json",
+  "{}",
+  "[null]",
+  JSON.stringify([{ origin: "https://files.fixture.invalid" }]),
+  JSON.stringify([
+    { origin: "https://files.fixture.invalid", pathPrefix: "/", extra: true },
+  ]),
+  source("http://files.fixture.invalid"),
+  source("https://*.fixture.invalid"),
+  source("https://user:password@files.fixture.invalid"),
+  source("https://files.fixture.invalid/path"),
+  source("https://files.fixture.invalid?query=1"),
+  source("https://files.fixture.invalid#fragment"),
+  source("https://127.0.0.1"),
+  source("https://[::1]"),
+  source("https://169.254.169.254"),
+  source("https://localhost"),
+  source("https://service.internal"),
+  source("https://files.fixture.invalid", "documents/"),
+  source("https://files.fixture.invalid", "/documents"),
+  source("https://files.fixture.invalid", "/../"),
+  source("https://files.fixture.invalid", "/documents/./"),
+  source("https://files.fixture.invalid", "/documents//"),
+  source("https://files.fixture.invalid", "/documents/%2e%2e/"),
+  source("https://files.fixture.invalid", "/documents\\private/"),
+  source("https://files.fixture.invalid", "/documents/?query=1"),
+  source("https://files.fixture.invalid", "/documents/#fragment"),
+  JSON.stringify(
+    Array.from({ length: 33 }, (_, n) => ({
+      origin: `https://files-${n}.fixture.invalid`,
+      pathPrefix: "/",
+    })),
+  ),
+  JSON.stringify(
+    Array.from({ length: 2 }, () => ({
+      origin: "https://files.fixture.invalid",
+      pathPrefix: "/documents/",
+    })),
+  ),
+].entries()) {
+  test(`both audits reject malformed shared file sources case ${index + 1}`, (t) => {
+    const root = fixture(t);
+    configure(root, { ...ENABLED, OFFICE_TRUSTED_FILE_SOURCES: value });
+    auditBoth(root, false, [SECRET, value]);
+  });
+}
+
+test("disabled Office still rejects malformed shared file sources", (t) => {
+  const root = fixture(t);
+  configure(root, { OFFICE_TRUSTED_FILE_SOURCES: "not-json" });
+  auditBoth(root, false);
+});
+
+test("both audits reject duplicate shared file source settings", (t) => {
+  const root = fixture(t);
+  const file = join(root, PLATFORM_ENV);
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8") + "\nOFFICE_TRUSTED_FILE_SOURCES=[]\n",
   );
   auditBoth(root, false);
 });

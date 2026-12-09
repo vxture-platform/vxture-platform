@@ -985,18 +985,5 @@
     "fail": "未通过",
     "noObservationTime": "无观测时间",
     "acceptance": "节点应用与上游探测分别核对；公网 DNS、TLS、真实登录及旧域退役另行验收。"
-  },
-  "officeIntegration": {
-    "title": "Office 接入",
-    "channel": "发布渠道",
-    "domain": "文档下载域名",
-    "domainHelp": "须与产品已登记的边缘域名一致；不包含协议或路径。",
-    "enable": "启用此渠道 Office 接入",
-    "readFailed": "Office 登记读取失败",
-    "saveFailed": "Office 登记保存失败",
-    "saved": "登记已保存；实际编辑与保存需完成产品接入验收。",
-    "saving": "保存中…",
-    "save": "保存 Office 登记",
-    "reload": "重新读取"
   }
 }

@@ -16,4 +16,7 @@ export type {
   OfficeEvent,
   OfficeStore,
   OfficeOptions,
+  OfficePermissions,
+  OfficeSaveDelivery,
+  OfficeSaveTransport,
 } from "./office.types";

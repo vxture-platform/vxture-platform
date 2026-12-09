@@ -12,6 +12,7 @@ import {
   OfficeSessionService,
 } from "@vxture/service-office";
 import type { Pool } from "pg";
+import { officeSaveDelivery } from "./office-save-delivery";
 export const officeSessionProvider = {
   provide: OfficeSessionService,
   inject: ["COMMERCE_PG_POOL", VxConfigService],
@@ -21,5 +22,7 @@ export const officeSessionProvider = {
       documentServerOrigin: config.platform.OFFICE_DOCUMENT_SERVER_ORIGIN,
       callbackBase: config.platform.OFFICE_CALLBACK_BASE,
       jwtSecret: config.platform.OFFICE_JWT_SECRET,
+      trustedFileSources: config.platform.OFFICE_TRUSTED_FILE_SOURCES,
+      saveTransport: officeSaveDelivery(pool),
     }),
 };

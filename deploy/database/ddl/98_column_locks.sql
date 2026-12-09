@@ -788,11 +788,10 @@ REVOKE UPDATE ON product.edge_route_control FROM platform_svc;
 REVOKE UPDATE ON product.edge_route_nodes FROM platform_svc;
 GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,probe_ok,probe_at,updated_at) ON product.edge_route_nodes TO svc_product_edge;
 
--- Office session trigger additionally freezes caller, resource and ACL anchors.
-REVOKE UPDATE ON product.office_profiles FROM platform_svc;
-GRANT UPDATE (enabled,download_domain,revision) ON product.office_profiles TO platform_svc;
+-- The Office trigger additionally freezes every document and caller binding.
 REVOKE UPDATE ON product.office_sessions FROM platform_svc;
-GRANT UPDATE (product_id,context,resource_id,resource_version,document_key,expires_at,lease_expires_at,edit_deadline,profile_revision,mode,acl_revision,callback_events) ON product.office_sessions TO platform_svc;
+REVOKE UPDATE(id,created_at) ON product.office_sessions FROM platform_svc;
+GRANT UPDATE (product_id,context,resource_id,resource_version,document_key,mode,save_callback_url,callback_events) ON product.office_sessions TO platform_svc;
 REVOKE DELETE ON product.office_sessions FROM platform_svc,svc_platform_api;
 REVOKE UPDATE ON product.runtime_gateway_profiles FROM platform_svc;
 GRANT UPDATE (product_client_id,endpoint_code,enabled) ON product.runtime_gateway_profiles TO platform_svc;

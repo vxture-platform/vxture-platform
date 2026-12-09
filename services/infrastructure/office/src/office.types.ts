@@ -1,10 +1,10 @@
 /**
- * Product-owned Office session contracts and persistence boundary.
+ * Product-authorized document editing and synchronous save delivery contracts.
  * @package @vxture/service-office
  * @layer Domain
  * @category types
  * @author AI-Generated
- * @date 2026-12-01
+ * @date 2026-12-09
  */
 export interface OfficeCaller {
   userId: string;
@@ -14,6 +14,15 @@ export interface OfficeCaller {
   clientId: string;
   releaseChannel: "stable" | "beta" | "canary";
 }
+
+export interface OfficePermissions {
+  download?: boolean;
+  print?: boolean;
+  copy?: boolean;
+  comment?: boolean;
+  review?: boolean;
+}
+
 export interface OfficeSessionInput {
   resourceId: string;
   version: string;
@@ -21,44 +30,78 @@ export interface OfficeSessionInput {
   fileType: "docx" | "xlsx" | "pptx";
   mode: "view" | "edit";
   downloadUrl: string;
-  aclRevision: string;
+  saveCallbackUrl: string;
+  permissions?: OfficePermissions;
 }
+
 export interface OfficeSession {
   id: string;
+  productId: string;
   caller: OfficeCaller;
   resourceId: string;
   version: string;
   documentKey: string;
-  expiresAt: string;
-  editDeadline: string;
-  leaseExpiresAt: string;
-  profileRevision: string;
   mode: "view" | "edit";
-  aclRevision: string;
+  saveCallbackUrl: string;
   callbackEvents: OfficeEvent[];
 }
+
 export interface OfficeEvent {
   eventId: string;
   status: number;
   saveUrl: string | null;
   receivedAt: string;
 }
+
 export interface OfficeStore {
-  authority(
+  productBinding(
     caller: OfficeCaller,
-  ): Promise<{ productId: string; domain: string; revision: string } | null>;
+  ): Promise<{ productId: string; origins: string[] } | null>;
   insert(session: OfficeSession, productId: string): Promise<void>;
   read(id: string): Promise<OfficeSession | null>;
   append(id: string, event: OfficeEvent): Promise<void>;
-  renew(id: string, leaseExpiresAt: string): Promise<boolean>;
 }
+
+// ============================================================================
+// The host supplies transport; the domain never imports another service package.
+// ============================================================================
+export interface OfficeSaveDelivery {
+  type: "office.document.save";
+  id: string;
+  sessionId: string;
+  documentKey: string;
+  resourceId: string;
+  version: string;
+  status: number;
+  saveUrl: string | null;
+  workspace_id: string;
+  tenant_id: string;
+  product: string;
+  release_channel: OfficeCaller["releaseChannel"];
+  occurred_at: number;
+  forcesavetype: number | null;
+  lastsave: number | null;
+}
+
+export interface OfficeSaveTransport {
+  /** Resolve existing product webhook credentials; never mint an Office secret. */
+  deliver(
+    session: OfficeSession,
+    event: OfficeSaveDelivery,
+    signal?: AbortSignal,
+  ): Promise<void>;
+}
+
 export interface OfficeOptions {
   enabled: boolean;
   documentServerOrigin: string;
   callbackBase: string;
   jwtSecret: string;
+  trustedFileSources: string;
+  saveTransport: OfficeSaveTransport;
   now?: () => number;
 }
+
 export class OfficeError extends Error {
   constructor(
     readonly status: number,
