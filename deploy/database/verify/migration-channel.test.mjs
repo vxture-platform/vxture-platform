@@ -120,6 +120,31 @@ function facts(db) {
 }
 
 // ===========================================================================
+// Only these private legacy fixtures predate the Dec27 settlement dependency.
+// ===========================================================================
+function removeFutureSettlementFixture(db) {
+  assert.ok(["upgraded", "parity_legacy"].includes(db));
+  ok(
+    sql(
+      db,
+      `BEGIN;
+       LOCK TABLE metering.operations_settlements IN ACCESS EXCLUSIVE MODE;
+       DO $$ BEGIN
+         IF EXISTS(SELECT 1 FROM metering.operations_settlements)
+           OR NOT EXISTS(SELECT 1 FROM pg_constraint
+             WHERE conrelid='metering.operations_settlements'::regclass
+               AND contype='f' AND conparentid=0
+               AND confrelid='metering.usage_events'::regclass
+               AND pg_get_constraintdef(oid)='FOREIGN KEY (usage_event_id, usage_event_created_at) REFERENCES metering.usage_events(id, created_at)')
+         THEN RAISE EXCEPTION 'PRIVATE_LEGACY_SETTLEMENT_FIXTURE_DRIFT'; END IF;
+       END $$;
+       DROP TABLE metering.operations_settlements;
+       COMMIT;`,
+    ),
+  );
+}
+
+// ===========================================================================
 // The retired role is cluster-wide; keep old-state fixtures strictly sequential.
 // ===========================================================================
 async function runtimeRetirementRegression(t) {
@@ -1080,6 +1105,9 @@ async function schemaParityRegression(t) {
     },
   );
   ok(sql("postgres", "CREATE DATABASE parity_legacy TEMPLATE upgraded;"));
+  // This clone models Dec14, before the later empty Dec27 settlement table.
+  // The real Dec27 migration restores it after all historical repair checks.
+  removeFutureSettlementFixture("parity_legacy");
   ok(
     sql(
       "parity_legacy",
@@ -1223,7 +1251,7 @@ async function schemaParityRegression(t) {
     },
   );
   await check(
-    "UTC repair preserves exact rows and money and reaches the clean catalog",
+    "UTC repair preserves exact rows and money in the Dec14 legacy fixture",
     () => {
       const result = applyRepair("parity_legacy");
       ok(result);
@@ -1233,10 +1261,6 @@ async function schemaParityRegression(t) {
       );
       assert.deepEqual(rows("parity_legacy"), before);
       assert.deepEqual(facts("parity_legacy"), money);
-      assert.deepEqual(
-        compareSchemaCatalogs(catalog("parity_legacy"), expected).differences,
-        [],
-      );
       assert.equal(
         ok(
           sql(
@@ -1263,6 +1287,24 @@ async function schemaParityRegression(t) {
       ])
         reject(sql("parity_legacy", statement), "append-only");
       assert.deepEqual(rows("parity_legacy"), before);
+    },
+  );
+  await check(
+    "the original Dec27 migration restores the final settlement dependency and catalog",
+    () => {
+      ok(
+        sql(
+          "parity_legacy",
+          read("deploy/database/migrations/2026-12-27-operations-metering.sql"),
+        ),
+      );
+      ok(sql("parity_legacy", read("deploy/database/ddl/98_column_locks.sql")));
+      assert.deepEqual(rows("parity_legacy"), before);
+      assert.deepEqual(facts("parity_legacy"), money);
+      assert.deepEqual(
+        compareSchemaCatalogs(catalog("parity_legacy"), expected).differences,
+        [],
+      );
     },
   );
   await check(
@@ -1294,7 +1336,7 @@ async function schemaParityRegression(t) {
   );
   assert.equal(
     successful,
-    13,
+    14,
     "Every schema-parity subtest must pass before emitting the acceptance receipt",
   );
   t.diagnostic(
@@ -1381,8 +1423,8 @@ if (process.argv[2] === "--seed-catalog") {
           const result = ok(
             command(bash, ["deploy/scripts/lib/migration-plan.test.sh"]),
           );
-          assert.match(result, /S04_GATE_TESTS_PASSED=16/);
-          t.diagnostic("S04_GATE_TESTS_PASSED=16");
+          assert.match(result, /^S04_GATE_TESTS_PASSED=21$/m);
+          t.diagnostic("S04_GATE_TESTS_PASSED=21");
         },
       );
       const workflow = read(".github/workflows/db-init.yml");
@@ -1760,6 +1802,10 @@ if (process.argv[2] === "--seed-catalog") {
         ddl += source + "\n";
       }
       ok(sql("upgraded", ddl));
+      // Modern DDL includes an empty settlement table introduced on Dec27.
+      // Remove it only from this initial historical fixture; the unmodified
+      // full stream must create it at Dec27, after Dec14's strict repair guard.
+      removeFutureSettlementFixture("upgraded");
       // The real legacy database has these explicit names, rather than both the
       // inline clean-install names and a second historical migration constraint.
       ok(
@@ -2084,14 +2130,53 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
           baselineReadonlyRegression,
         );
         await t.test(
-          "full-history repeat preserves money and final wallet guards",
+          "final-state full history refuses its Dec14 prerequisite and retirement replays safely",
           () => {
             const guardSql =
               "SELECT pg_get_functiondef('billing.check_wallet_funding_capacity()'::regprocedure);";
             const guard = ok(sql("upgraded", guardSql));
-            ok(apply("upgraded"));
+            const futureDependencySql = `SELECT pg_get_constraintdef(oid) FROM pg_constraint
+              WHERE conrelid='metering.operations_settlements'::regclass
+                AND contype='f' AND confrelid='metering.usage_events'::regclass
+                AND conparentid=0;`;
+            const futureDependency = ok(sql("upgraded", futureDependencySql));
+            assert.match(
+              futureDependency,
+              /FOREIGN KEY.*usage_event_id.*usage_event_created_at/,
+            );
+            // Dec27 legitimately adds this FK after the strict Dec14 migration.
+            // Preserve it: a final-state full replay is not an authorized upgrade.
+            const repeatedHistory = apply("upgraded");
+            assert.notEqual(repeatedHistory.status, 0);
+            assert.match(
+              repeatedHistory.stderr,
+              /PARTITION_REPAIR_DEPENDENCY_DRIFT/,
+            );
+            assert.match(
+              repeatedHistory.stdout,
+              /MIGRATION_BEGIN=2026-12-14-partition-boundary-utc.sql/,
+            );
+            assert.doesNotMatch(
+              repeatedHistory.stdout,
+              /MIGRATION_DONE=2026-12-14-partition-boundary-utc.sql|MIGRATION_BEGIN=2027-01-14-retire-runtime-gateway.sql|MIGRATION_CHANNEL_COMPLETE=/,
+            );
+            assert.equal(
+              ok(sql("upgraded", futureDependencySql)),
+              futureDependency,
+            );
             assert.deepEqual(facts("upgraded"), before);
             assert.equal(ok(sql("upgraded", guardSql)), guard);
+            const retirement = read(
+              "deploy/database/migrations/2027-01-14-retire-runtime-gateway.sql",
+            );
+            ok(sql("upgraded", retirement));
+            ok(sql("upgraded", retirement));
+            assert.deepEqual(facts("upgraded"), before);
+            assert.equal(ok(sql("upgraded", guardSql)), guard);
+            assert.equal(
+              ok(sql("upgraded", futureDependencySql)),
+              futureDependency,
+            );
             assert.equal(
               ok(
                 sql(
@@ -2106,6 +2191,9 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
                 "upgraded",
                 read("deploy/database/verify/column-locks-drift.sql"),
               ),
+            );
+            t.diagnostic(
+              "FINAL_HISTORY_REPEAT_REJECTED=PARTITION_REPAIR_DEPENDENCY_DRIFT;JAN14_REPLAYS=2",
             );
           },
         );
