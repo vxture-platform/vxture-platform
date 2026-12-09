@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -44,10 +44,28 @@ let networkCreated = false,
   certificate,
   nginxAddress;
 
-/** Synthetic services distinguish proxy destinations; application JWT tests are separate. */
+/** Sign synthetic native receipts without loading a real Document Server key. */
+function receiptToken(payload, wrapped = true) {
+  const header = Buffer.from(
+    JSON.stringify({ alg: "HS256", typ: "JWT" }),
+  ).toString("base64url");
+  const body = Buffer.from(
+    JSON.stringify(wrapped ? { payload } : payload),
+  ).toString("base64url");
+  const signature = createHmac(
+    "sha256",
+    "office-proxy-fixture-only-" + "x".repeat(32),
+  )
+    .update(`${header}.${body}`)
+    .digest("base64url");
+  return `${header}.${body}.${signature}`;
+}
+
+/** Synthetic services verify the native header transport and exact signed body. */
 function fixtureServer() {
   const http = require("node:http");
   const crypto = require("node:crypto");
+  const { isDeepStrictEqual } = require("node:util");
   for (const port of [3130, 8080]) {
     const server = http.createServer((req, res) => {
       const chunks = [];
@@ -55,11 +73,51 @@ function fixtureServer() {
       req.on("end", () => {
         const body = Buffer.concat(chunks);
         if (port === 8080) {
-          let token;
+          let valid = false;
           try {
-            token = JSON.parse(body.toString()).token;
+            const input = JSON.parse(body.toString());
+            const authorization = req.headers.authorization;
+            const fromHeader = authorization !== undefined;
+            if (fromHeader && !authorization.startsWith("Bearer "))
+              throw new Error();
+            if (fromHeader && Object.hasOwn(input, "token")) throw new Error();
+            if (
+              !fromHeader &&
+              Object.keys(input).some((key) => key !== "token")
+            )
+              throw new Error();
+            const token = fromHeader ? authorization.slice(7) : input.token;
+            if (typeof token !== "string") throw new Error();
+            const [header, payload, signature, extra] = token.split(".");
+            if (!header || !payload || !signature || extra !== undefined)
+              throw new Error();
+            const expected = crypto
+              .createHmac(
+                "sha256",
+                "office-proxy-fixture-only-" + "x".repeat(32),
+              )
+              .update(`${header}.${payload}`)
+              .digest();
+            const actual = Buffer.from(signature, "base64url");
+            if (
+              actual.toString("base64url") !== signature ||
+              actual.length !== expected.length ||
+              !crypto.timingSafeEqual(actual, expected)
+            )
+              throw new Error();
+            if (JSON.parse(Buffer.from(header, "base64url")).alg !== "HS256")
+              throw new Error();
+            const claims = JSON.parse(Buffer.from(payload, "base64url"));
+            const signed = fromHeader ? claims.payload : claims;
+            if (!signed || typeof signed !== "object" || Array.isArray(signed))
+              throw new Error();
+            if (fromHeader && !isDeepStrictEqual(signed, input))
+              throw new Error();
+            if (signed.key !== "fixture-document-key" || signed.status !== 2)
+              throw new Error();
+            valid = true;
           } catch {}
-          if (token !== "synthetic-receipt") {
+          if (!valid) {
             res.writeHead(401, {
               "content-type": "application/json",
               "x-fixture": "callback",
@@ -419,14 +477,20 @@ try {
   );
   assert.equal(invalid.status, 401);
   assert.equal(invalid.headers["x-fixture"], "callback");
+  const signedBody = {
+    key: "fixture-document-key",
+    status: 2,
+    url: "https://office.fixture.invalid/cache/files/output.docx",
+  };
+  const authorization = `Bearer ${receiptToken(signedBody)}`;
   const receipt = await call(
     callback + "?native=1",
     "POST",
-    JSON.stringify({ token: "synthetic-receipt" }),
+    JSON.stringify(signedBody),
     {
       "Content-Type": "application/json",
       Cookie: "never_forward=1",
-      Authorization: "Bearer never-forward",
+      Authorization: authorization,
       "X-Vxture-Internal-Auth": "never-forward",
     },
   );
@@ -436,9 +500,43 @@ try {
   assert.equal(seen.path, callback + "?native=1");
   assert.equal(seen.proto, "https");
   assert.equal(seen.cookie, null);
-  assert.equal(seen.authorization, null);
+  assert.equal(seen.authorization, authorization);
   assert.equal(seen.internal, null);
   assert.equal(receipt.headers["set-cookie"], undefined);
+  const bodyReceipt = await call(
+    callback,
+    "POST",
+    JSON.stringify({ token: receiptToken(signedBody, false) }),
+    { "Content-Type": "application/json" },
+  );
+  assert.equal(bodyReceipt.status, 200);
+  assert.equal(JSON.parse(bodyReceipt.body).authorization, null);
+  for (const unsigned of [
+    { ...signedBody, status: 6 },
+    { ...signedBody, url: "https://attacker.fixture.invalid/document.docx" },
+    { ...signedBody, unsigned: true },
+    { ...signedBody, token: receiptToken(signedBody, false) },
+  ]) {
+    const rejected = await call(callback, "POST", JSON.stringify(unsigned), {
+      "Content-Type": "application/json",
+      Authorization: authorization,
+    });
+    assert.equal(
+      rejected.status,
+      401,
+      "Unsigned or mixed callback content must be refused",
+    );
+  }
+  const forgedHeader = await call(
+    callback,
+    "POST",
+    JSON.stringify(signedBody),
+    {
+      "Content-Type": "application/json",
+      Authorization: "Bearer forged",
+    },
+  );
+  assert.equal(forgedHeader.status, 401);
   for (const method of ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"])
     assert.equal((await call(callback, method)).status, 405, method);
   for (const url of [
@@ -461,7 +559,7 @@ try {
     413,
   );
   console.log(
-    "PASS exact callback POST routing, credential stripping, body limit and refusal of public create/read/renew or adjacent paths",
+    "PASS exact callback native JWT header/body verification, unsigned-body refusal, credential isolation, limits and blocked adjacent APIs",
   );
 } catch (error) {
   for (const name of started) {

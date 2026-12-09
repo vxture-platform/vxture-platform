@@ -25,6 +25,7 @@
     "@nestjs/schedule": "^6.1.3",
     "@vxture/core-auth": "workspace:*",
     "@vxture/core-config": "workspace:*",
+    "@vxture/core-utils": "workspace:*",
     "@vxture/core-mail": "workspace:*",
     "@vxture/service-account": "workspace:*",
     "@vxture/service-billing": "workspace:*",

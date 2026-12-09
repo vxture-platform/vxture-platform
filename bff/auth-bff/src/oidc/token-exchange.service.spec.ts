@@ -370,7 +370,7 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
       expect(m.keys.sign).not.toHaveBeenCalled();
     },
   );
-  it("Office requires an active platform target and signs trusted client/channel binding", async () => {
+  it("Office is built in and signs trusted client/channel binding without a target registration", async () => {
     const m = build();
     m.keys.verify.mockReturnValue({
       aud: CALLER_ARDA.clientId,
@@ -379,8 +379,6 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
       active_workspace: "ws-9",
     });
     m.pool.query
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ client_id: "office" }] })
       .mockResolvedValueOnce({ rows: [{ tenant_id: "tenant-9" }] })
       .mockResolvedValueOnce({ rows: [{ release_channel: "stable" }] })
       .mockResolvedValue({ rows: [] });
@@ -399,9 +397,24 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
       }),
       expect.objectContaining({ audience: "office", subject: "usr_123" }),
     );
+    expect(
+      m.pool.query.mock.calls.some((call) =>
+        String(call[0]).includes("where client_id = $1 and status = 'active'"),
+      ),
+    ).toBe(false);
+    expect(
+      m.pool.query.mock.calls.some((call) =>
+        String(call[0]).includes("and c.realm = 'customer'"),
+      ),
+    ).toBe(true);
   });
-  it("Office absent from the platform registration is not a valid target", async () => {
+  it("Office still rejects an unavailable calling product client", async () => {
     const m = build();
+    m.keys.verify.mockReturnValue({
+      aud: CALLER_ARDA.clientId,
+      sub: "usr_123",
+      active_workspace: "ws-9",
+    });
     m.pool.query.mockResolvedValue({ rows: [] });
     await expect(
       m.service.exchange(CALLER_ARDA, {
@@ -410,9 +423,47 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
         workspaceId: undefined,
         orgId: undefined,
       }),
-    ).rejects.toMatchObject({ message: "invalid_target" });
+    ).rejects.toMatchObject({ message: "invalid_client" });
     expect(m.keys.sign).not.toHaveBeenCalled();
   });
+  it.each([CALLER_ARDA, CALLER_PLATFORM])(
+    "Office refuses unattended service mode for %j without commercial coverage queries",
+    async (caller) => {
+      const m = build();
+      await expect(
+        m.service.exchange(caller, {
+          audience: "office",
+          subjectToken: undefined,
+          workspaceId: "ws-9",
+          orgId: undefined,
+        }),
+      ).rejects.toMatchObject({ message: "invalid_request" });
+      expect(m.pool.query).not.toHaveBeenCalled();
+      expect(m.keys.sign).not.toHaveBeenCalled();
+    },
+  );
+  it.each([{ userType: "operator" }, { realm: "workforce" }])(
+    "Office refuses non-customer subjects %j before target resolution",
+    async (claims) => {
+      const m = build();
+      m.keys.verify.mockReturnValue({
+        aud: CALLER_ARDA.clientId,
+        sub: "usr_123",
+        active_workspace: "ws-9",
+        ...claims,
+      });
+      await expect(
+        m.service.exchange(CALLER_ARDA, {
+          audience: "office",
+          subjectToken: "raw.user.token",
+          workspaceId: undefined,
+          orgId: undefined,
+        }),
+      ).rejects.toMatchObject({ message: "invalid_request" });
+      expect(m.pool.query).not.toHaveBeenCalled();
+      expect(m.keys.sign).not.toHaveBeenCalled();
+    },
+  );
   let m: Mocks;
   beforeEach(() => (m = build()));
 

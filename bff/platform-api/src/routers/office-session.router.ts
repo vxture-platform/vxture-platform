@@ -1,15 +1,14 @@
 /**
- * Office editor session and authenticated callback receipt endpoints.
+ * Product-authorized editor creation and native Document Server callback routing.
  * @package @vxture/bff-platform-api
  * @layer Application
  * @category router
  * @author AI-Generated
- * @date 2026-12-01
+ * @date 2026-12-09
  */
 import {
   Body,
   Controller,
-  Get,
   Header,
   HttpCode,
   HttpException,
@@ -29,11 +28,13 @@ import {
   OfficeSessionGuard,
   type OfficeRequest,
 } from "../authn/office-session.guard";
+
 @Controller("platform/office/sessions")
 export class OfficeSessionRouter {
   constructor(
     @Inject(OfficeSessionService) private readonly office: OfficeSessionService,
   ) {}
+
   private async invoke<T>(action: () => Promise<T>): Promise<T> {
     try {
       return await action();
@@ -43,13 +44,14 @@ export class OfficeSessionRouter {
           {
             code: error.code,
             message: error.code,
-            retryable: error.status === 503,
+            retryable: error.status >= 500,
           },
           error.status,
         );
       throw new ServiceUnavailableException("office_unavailable");
     }
   }
+
   @Post()
   @HttpCode(200)
   @Header("Cache-Control", "private, no-store")
@@ -57,27 +59,17 @@ export class OfficeSessionRouter {
   create(@Req() req: OfficeRequest, @Body() body: OfficeSessionInput) {
     return this.invoke(() => this.office.create(req.officeCaller!, body));
   }
-  @Get(":id")
-  @Header("Cache-Control", "private, no-store")
-  @UseGuards(OfficeSessionGuard)
-  read(@Req() req: OfficeRequest, @Param("id") id: string) {
-    return this.invoke(() => this.office.read(req.officeCaller!, id));
-  }
-  @Post(":id/renew")
+
+  @Post(":id/callback")
   @HttpCode(200)
   @Header("Cache-Control", "private, no-store")
-  @UseGuards(OfficeSessionGuard)
-  renew(
+  callback(
     @Req() req: OfficeRequest,
     @Param("id") id: string,
     @Body() body: unknown,
   ) {
-    return this.invoke(() => this.office.renew(req.officeCaller!, id, body));
-  }
-  @Post(":id/callback")
-  @HttpCode(200)
-  @Header("Cache-Control", "private, no-store")
-  callback(@Param("id") id: string, @Body() body: { token?: unknown }) {
-    return this.invoke(() => this.office.callback(id, body?.token));
+    return this.invoke(() =>
+      this.office.callback(id, req.header("authorization"), body),
+    );
   }
 }

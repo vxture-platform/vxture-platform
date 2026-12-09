@@ -1,10 +1,10 @@
 /**
- * Bounded product-owned editor sessions; no provider secret reaches consumers.
+ * Sign product-authorized editor configurations and confirm durable product saves.
  * @package @vxture/service-office
  * @layer Domain
  * @category service
  * @author AI-Generated
- * @date 2026-12-01
+ * @date 2026-12-09
  */
 import {
   createHash,
@@ -12,32 +12,33 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
+import { isIP } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import {
   OfficeError,
   type OfficeCaller,
   type OfficeEvent,
   type OfficeOptions,
+  type OfficeSession,
   type OfficeSessionInput,
   type OfficeStore,
 } from "./office.types";
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ADMISSION_SECONDS = 300;
-const LEASE_MS = 15 * 60 * 1000;
-const EDIT_LIMIT_MS = 8 * 60 * 60 * 1000;
-const SAVE_GRACE_MS = 15 * 60 * 1000;
+const CALLBACK_BUDGET_MS = 28000;
 const fail = (status: number, code: string): never => {
   throw new OfficeError(status, code);
 };
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 function origin(value: string, allowTailnet = false) {
-  const url = new URL(value);
-  const octets = url.hostname.split(".").map(Number);
+  const url = new URL(value),
+    octets = url.hostname.split(".").map(Number);
   const tailnet =
     allowTailnet &&
-    /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname) &&
-    octets.length === 4 &&
-    octets.every(
-      (value) => Number.isInteger(value) && value >= 0 && value <= 255,
-    ) &&
+    isIP(url.hostname) === 4 &&
     octets[0] === 100 &&
     octets[1]! >= 64 &&
     octets[1]! <= 127;
@@ -52,9 +53,9 @@ function origin(value: string, allowTailnet = false) {
     fail(503, "office_configuration_unavailable");
   return url.origin;
 }
-function boundUrl(value: string, expectedOrigin: string): string {
+function remoteFileUrl(value: unknown): URL {
   if (typeof value !== "string" || value.length > 4096)
-    fail(400, "office_url_invalid");
+    return fail(400, "office_url_invalid");
   let url: URL;
   try {
     url = new URL(value);
@@ -62,49 +63,95 @@ function boundUrl(value: string, expectedOrigin: string): string {
     return fail(400, "office_url_invalid");
   }
   if (
-    url.origin !== expectedOrigin ||
     url.protocol !== "https:" ||
     url.username ||
     url.password ||
-    url.hash
+    url.hash ||
+    isIP(url.hostname) !== 0 ||
+    !url.hostname.includes(".") ||
+    /(^|\.)(localhost|local|internal|localdomain|lan|home)$/i.test(
+      url.hostname,
+    ) ||
+    /%(?:2e|2f|5c)/i.test(url.pathname) ||
+    url.pathname.includes("\\")
   )
-    fail(400, "office_url_invalid");
-  return url.href;
-}
-function sameCaller(a: OfficeCaller, b: OfficeCaller) {
-  return (
-    a.userId === b.userId &&
-    a.tenantId === b.tenantId &&
-    a.workspaceId === b.workspaceId &&
-    a.productCode === b.productCode &&
-    a.clientId === b.clientId &&
-    a.releaseChannel === b.releaseChannel
-  );
+    return fail(400, "office_url_invalid");
+  return url;
 }
 
 // ============================================================================
-// JWTs are ONLYOFFICE's existing HS256 native transport, separate from IdP OBO.
+// File sources are transport configuration, not product authorization.
 // ============================================================================
+function fileSources(raw: string): { origin: string; pathPrefix: string }[] {
+  if (Buffer.byteLength(raw) > 16384)
+    return fail(503, "office_file_sources_invalid");
+  let values: unknown;
+  try {
+    values = JSON.parse(raw);
+  } catch {
+    return fail(503, "office_file_sources_invalid");
+  }
+  if (!Array.isArray(values) || values.length > 32)
+    return fail(503, "office_file_sources_invalid");
+  const seen = new Set<string>();
+  return values.map((value: unknown) => {
+    if (
+      !record(value) ||
+      Object.keys(value).some(
+        (key) => !["origin", "pathPrefix"].includes(key),
+      ) ||
+      typeof value["origin"] !== "string" ||
+      typeof value["pathPrefix"] !== "string"
+    )
+      return fail(503, "office_file_sources_invalid");
+    try {
+      const source = remoteFileUrl(value["origin"]),
+        prefix = value["pathPrefix"];
+      if (
+        source.origin !== value["origin"] ||
+        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
+          source.hostname,
+        ) ||
+        source.pathname !== "/" ||
+        source.search ||
+        prefix.length > 1024 ||
+        !/^\/(?:[A-Za-z0-9._~-]+\/)*$/.test(prefix) ||
+        prefix.split("/").some((part) => part === "." || part === "..") ||
+        seen.has(`${source.origin}${prefix}`)
+      )
+        return fail(503, "office_file_sources_invalid");
+      seen.add(`${source.origin}${prefix}`);
+      return { origin: source.origin, pathPrefix: prefix };
+    } catch {
+      return fail(503, "office_file_sources_invalid");
+    }
+  });
+}
+
 export class OfficeSessionService {
+  private readonly sources: { origin: string; pathPrefix: string }[];
   constructor(
     private readonly store: OfficeStore,
     private readonly options: OfficeOptions,
-  ) {}
+  ) {
+    this.sources = fileSources(options.trustedFileSources);
+  }
   private now() {
     return (this.options.now ?? Date.now)();
   }
-  private configuration() {
-    if (!this.options.enabled) fail(503, "office_disabled");
+  private configuration(newEditor: boolean) {
+    // Disabling new editors must not discard already-produced signed saves.
+    if (newEditor && !this.options.enabled) fail(503, "office_disabled");
     if (Buffer.byteLength(this.options.jwtSecret) < 32)
       fail(503, "office_configuration_unavailable");
-    let server: string, callback: string;
     try {
-      server = origin(this.options.documentServerOrigin);
-      callback = origin(this.options.callbackBase, true);
+      return {
+        server: origin(this.options.documentServerOrigin),
+        callback: origin(this.options.callbackBase, true),
+      };
     } catch {
       return fail(503, "office_configuration_unavailable");
     }
-    return { server, callback };
   }
   private sign(payload: Record<string, unknown>) {
     const header = Buffer.from(
@@ -119,11 +166,11 @@ export class OfficeSessionService {
     try {
       const parts = token.split(".");
       if (parts.length !== 3) throw new Error();
-      const [h, p, s] = parts as [string, string, string];
-      const signature = Buffer.from(s, "base64url"),
-        expected = createHmac("sha256", this.options.jwtSecret)
-          .update(`${h}.${p}`)
-          .digest();
+      const [h, p, s] = parts as [string, string, string],
+        signature = Buffer.from(s, "base64url");
+      const expected = createHmac("sha256", this.options.jwtSecret)
+        .update(`${h}.${p}`)
+        .digest();
       if (
         signature.toString("base64url") !== s ||
         signature.length !== expected.length ||
@@ -131,22 +178,15 @@ export class OfficeSessionService {
       )
         throw new Error();
       const header: unknown = JSON.parse(
-        Buffer.from(h, "base64url").toString(),
-      );
-      if (
-        !header ||
-        typeof header !== "object" ||
-        !("alg" in header) ||
-        header.alg !== "HS256"
-      )
+          Buffer.from(h, "base64url").toString(),
+        ),
+        claims: unknown = JSON.parse(Buffer.from(p, "base64url").toString());
+      if (!record(header) || header["alg"] !== "HS256" || !record(claims))
         throw new Error();
-      const value: unknown = JSON.parse(Buffer.from(p, "base64url").toString());
-      if (!value || typeof value !== "object" || Array.isArray(value))
-        throw new Error();
-      const claims = value as Record<string, unknown>;
       if (
         claims["exp"] !== undefined &&
         (typeof claims["exp"] !== "number" ||
+          !Number.isFinite(claims["exp"]) ||
           claims["exp"] <= this.now() / 1000)
       )
         throw new Error();
@@ -157,19 +197,14 @@ export class OfficeSessionService {
   }
 
   // ========================================================================
-  // Product assertions are scoped to a trusted caller, never platform file ACLs.
+  // The product has already decided its entitlement and document permissions.
   // ========================================================================
-  private async authority(caller: OfficeCaller) {
-    const authority = await this.store.authority(caller);
-    if (!authority) return fail(403, "office_context_forbidden");
-    return authority;
-  }
   async create(caller: OfficeCaller, input: OfficeSessionInput) {
-    const config = this.configuration(),
-      authority = await this.authority(caller);
+    const config = this.configuration(true),
+      binding = await this.store.productBinding(caller);
+    if (!binding) return fail(401, "office_product_identity_invalid");
     if (
-      !input ||
-      typeof input !== "object" ||
+      !record(input) ||
       Object.keys(input).some(
         (key) =>
           ![
@@ -179,17 +214,19 @@ export class OfficeSessionService {
             "fileType",
             "mode",
             "downloadUrl",
-            "aclRevision",
+            "saveCallbackUrl",
+            "permissions",
           ].includes(key),
       )
     )
-      fail(400, "office_request_invalid");
-    for (const field of [input.resourceId, input.version, input.aclRevision])
+      return fail(400, "office_request_invalid");
+    for (const value of [input.resourceId, input.version]) {
       if (
-        typeof field !== "string" ||
-        !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(field)
+        typeof value !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value)
       )
         fail(400, "office_resource_invalid");
+    }
     if (
       typeof input.title !== "string" ||
       !input.title.trim() ||
@@ -198,48 +235,55 @@ export class OfficeSessionService {
       !["docx", "xlsx", "pptx"].includes(input.fileType) ||
       !["view", "edit"].includes(input.mode)
     )
-      fail(400, "office_request_invalid");
-    const downloadUrl = boundUrl(
-      input.downloadUrl,
-      origin(`https://${authority.domain}`),
-    );
-    // One clock sample keeps the database's save-grace bound exact across ticks.
-    const createdAt = this.now(),
-      id = randomUUID(),
-      editDeadline = new Date(createdAt + EDIT_LIMIT_MS).toISOString(),
-      leaseExpiresAt = new Date(createdAt + LEASE_MS).toISOString(),
-      expiresAt = new Date(
-        createdAt + EDIT_LIMIT_MS + SAVE_GRACE_MS,
-      ).toISOString();
-    // Product, environment and version prevent accidental cross-document sessions.
-    const key = createHash("sha256")
-      .update(
-        JSON.stringify([
-          authority.productId,
-          caller.releaseChannel,
-          caller.workspaceId,
-          input.resourceId,
-          input.version,
-        ]),
+      return fail(400, "office_request_invalid");
+    const download = remoteFileUrl(input.downloadUrl),
+      callback = remoteFileUrl(input.saveCallbackUrl);
+    if (
+      !binding.origins.includes(download.origin) &&
+      !this.sources.some(
+        (source) =>
+          download.origin === source.origin &&
+          download.pathname.startsWith(source.pathPrefix),
       )
-      .digest("hex");
-    await this.store.insert(
-      {
-        id,
-        caller,
-        resourceId: input.resourceId,
-        version: input.version,
-        documentKey: key,
-        expiresAt,
-        editDeadline,
-        leaseExpiresAt,
-        profileRevision: authority.revision,
-        mode: input.mode,
-        aclRevision: input.aclRevision,
-        callbackEvents: [],
-      },
-      authority.productId,
-    );
+    )
+      return fail(400, "office_file_source_untrusted");
+    if (!binding.origins.includes(callback.origin))
+      return fail(400, "office_save_origin_untrusted");
+    const permissions = input.permissions;
+    if (
+      permissions !== undefined &&
+      (!record(permissions) ||
+        Object.entries(permissions).some(
+          ([key, value]) =>
+            !["download", "print", "copy", "comment", "review"].includes(key) ||
+            typeof value !== "boolean",
+        ))
+    )
+      return fail(400, "office_request_invalid");
+    const id = randomUUID(),
+      key = createHash("sha256")
+        .update(
+          JSON.stringify([
+            binding.productId,
+            caller.releaseChannel,
+            caller.workspaceId,
+            input.resourceId,
+            input.version,
+          ]),
+        )
+        .digest("hex");
+    const session: OfficeSession = {
+      id,
+      productId: binding.productId,
+      caller,
+      resourceId: input.resourceId,
+      version: input.version,
+      documentKey: key,
+      mode: input.mode,
+      saveCallbackUrl: callback.href,
+      callbackEvents: [],
+    };
+    await this.store.insert(session, binding.productId);
     const editorConfig = {
       documentType: ({ docx: "word", xlsx: "cell", pptx: "slide" } as const)[
         input.fileType
@@ -248,18 +292,14 @@ export class OfficeSessionService {
         fileType: input.fileType,
         key,
         title: input.title,
-        url: downloadUrl,
-        permissions: {
-          edit: input.mode === "edit",
-          download: false,
-          print: false,
-          copy: input.mode === "edit",
-        },
+        url: download.href,
+        permissions: { ...permissions, edit: input.mode === "edit" },
       },
       editorConfig: {
         mode: input.mode,
         user: { id: caller.userId },
         callbackUrl: `${config.callback}/platform/office/sessions/${id}/callback`,
+        customization: { autosave: true, forcesave: true },
       },
       exp: Math.floor(this.now() / 1000) + ADMISSION_SECONDS,
     };
@@ -267,111 +307,58 @@ export class OfficeSessionService {
       sessionId: id,
       resourceId: input.resourceId,
       version: input.version,
-      aclRevision: input.aclRevision,
-      expiresAt,
-      admissionExpiresAt: new Date(
-        this.now() + ADMISSION_SECONDS * 1000,
-      ).toISOString(),
-      editDeadline,
-      leaseExpiresAt,
-      renewAfterSeconds: 300,
       documentServerOrigin: config.server,
       editorConfig: { ...editorConfig, token: this.sign(editorConfig) },
-      saveState: "not_saved",
-      authorization: "product_asserted_acl",
+      saveState: "product_save_required",
     };
   }
-  async read(caller: OfficeCaller, id: string) {
-    this.configuration();
-    if (!UUID.test(id)) fail(400, "office_session_invalid");
-    const authority = await this.authority(caller);
+
+  // ========================================================================
+  // Native callbacks are acknowledged only after the product confirms storage.
+  // ========================================================================
+  async callback(id: string, header: string | undefined, body: unknown) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new OfficeError(503, "office_callback_timeout");
+        controller.abort(error);
+        reject(error);
+      }, CALLBACK_BUDGET_MS);
+    });
+    try {
+      return await Promise.race([
+        this.receiveCallback(id, header, body, controller.signal),
+        expired,
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private async receiveCallback(
+    id: string,
+    header: string | undefined,
+    body: unknown,
+    signal: AbortSignal,
+  ) {
+    const config = this.configuration(false);
+    if (!UUID.test(id) || !record(body))
+      return fail(400, "office_callback_invalid");
+    if (
+      header &&
+      (!header.startsWith("Bearer ") || body["token"] !== undefined)
+    )
+      return fail(401, "office_callback_invalid");
+    if (!header && Object.keys(body).some((key) => key !== "token"))
+      return fail(401, "office_callback_invalid");
+    const claims = this.verify(header ? header.slice(7) : body["token"]);
+    const payload = record(claims["payload"]) ? claims["payload"] : claims;
+    if (header && !isDeepStrictEqual(payload, body))
+      return fail(401, "office_callback_body_mismatch");
     const row = await this.store.read(id);
-    if (!row || !sameCaller(row.caller, caller))
-      return fail(404, "office_session_not_found");
-    if (row.profileRevision !== authority.revision)
-      return fail(403, "office_enrollment_changed");
-    if (Date.parse(row.expiresAt) <= this.now())
-      return fail(410, "office_session_expired");
-    return {
-      sessionId: id,
-      resourceId: row.resourceId,
-      version: row.version,
-      aclRevision: row.aclRevision,
-      expiresAt: row.expiresAt,
-      editDeadline: row.editDeadline,
-      leaseExpiresAt: row.leaseExpiresAt,
-      editingLeaseActive: Date.parse(row.leaseExpiresAt) > this.now(),
-      events: row.callbackEvents,
-      saveState: "product_cas_required",
-    };
-  }
-  /**
-   * Extend only an active lease after the product reasserts the same resource ACL.
-   * @param caller - Verified customer OBO principal.
-   * @param id - Existing session UUID.
-   * @param assertion - Fresh product authorization for the immutable version and ACL.
-   * @returns Bounded lease dates; never another provider credential.
-   * @throws OfficeError For expired, revoked or changed authorization.
-   */
-  async renew(caller: OfficeCaller, id: string, assertion: unknown) {
-    this.configuration();
-    if (!UUID.test(id)) fail(400, "office_session_invalid");
-    const authority = await this.authority(caller);
-    const row = await this.store.read(id);
-    if (!row || !sameCaller(row.caller, caller))
-      return fail(404, "office_session_not_found");
-    if (row.profileRevision !== authority.revision)
-      return fail(403, "office_enrollment_changed");
-    if (!assertion || typeof assertion !== "object" || Array.isArray(assertion))
-      return fail(400, "office_request_invalid");
-    const values = assertion as Record<string, unknown>;
-    if (
-      Object.keys(values).some(
-        (key) => !["resourceId", "version", "aclRevision"].includes(key),
-      )
-    )
-      return fail(400, "office_request_invalid");
-    if (
-      values["resourceId"] !== row.resourceId ||
-      values["version"] !== row.version ||
-      values["aclRevision"] !== row.aclRevision
-    )
-      return fail(409, "office_resource_changed");
-    if (
-      Date.parse(row.leaseExpiresAt) <= this.now() ||
-      Date.parse(row.editDeadline) <= this.now()
-    )
-      return fail(410, "office_editing_expired");
-    const leaseExpiresAt = new Date(
-      Math.min(this.now() + LEASE_MS, Date.parse(row.editDeadline)),
-    ).toISOString();
-    if (!(await this.store.renew(id, leaseExpiresAt)))
-      return fail(410, "office_editing_expired");
-    return {
-      sessionId: id,
-      leaseExpiresAt,
-      editDeadline: row.editDeadline,
-      expiresAt: row.expiresAt,
-      renewAfterSeconds: 300,
-    };
-  }
-  async callback(id: string, token: unknown) {
-    const config = this.configuration();
-    if (!UUID.test(id)) fail(400, "office_session_invalid");
-    const claims = this.verify(token),
-      row = await this.store.read(id);
-    if (!row || Date.parse(row.expiresAt) <= this.now())
-      return fail(410, "office_session_expired");
-    const authority = await this.authority(row.caller);
-    if (row.profileRevision !== authority.revision)
-      return fail(403, "office_enrollment_changed");
-    // Only signed payload fields count; unsigned body fields are never merged.
-    const payload =
-      claims["payload"] &&
-      typeof claims["payload"] === "object" &&
-      !Array.isArray(claims["payload"])
-        ? (claims["payload"] as Record<string, unknown>)
-        : claims;
+    signal.throwIfAborted();
+    if (!row) return fail(404, "office_session_not_found");
     const status = payload["status"];
     if (
       payload["key"] !== row.documentKey ||
@@ -379,26 +366,54 @@ export class OfficeSessionService {
       ![1, 2, 3, 4, 6, 7].includes(status)
     )
       return fail(400, "office_callback_scope_invalid");
-    if (row.mode !== "edit" && [2, 6].includes(status))
-      fail(403, "office_read_only_session");
-    // A save grace is not permission to reopen or renew an editor.
-    if (
-      this.now() >= Date.parse(row.leaseExpiresAt) + SAVE_GRACE_MS ||
-      (status === 1 && this.now() >= Date.parse(row.leaseExpiresAt))
-    )
-      return fail(410, "office_editing_expired");
-    const saveUrl = [2, 6].includes(status)
-      ? boundUrl(payload["url"] as string, config.server)
-      : null;
+    const save = status === 2 || status === 6;
+    if (save && row.mode !== "edit")
+      return fail(403, "office_read_only_session");
+    const url = save ? remoteFileUrl(payload["url"]) : null;
+    if (url && url.origin !== config.server)
+      return fail(400, "office_save_origin_untrusted");
     const event: OfficeEvent = {
       eventId: createHash("sha256")
-        .update(JSON.stringify([id, status, saveUrl]))
+        .update(JSON.stringify([id, payload]))
         .digest("hex"),
       status,
-      saveUrl,
+      saveUrl: url?.href ?? null,
       receivedAt: new Date(this.now()).toISOString(),
     };
-    await this.store.append(id, event);
+    if (row.callbackEvents.some((old) => old.eventId === event.eventId))
+      return { error: 0 };
+    await this.options.saveTransport.deliver(
+      row,
+      {
+        type: "office.document.save",
+        id: event.eventId,
+        sessionId: id,
+        documentKey: row.documentKey,
+        resourceId: row.resourceId,
+        version: row.version,
+        status,
+        saveUrl: event.saveUrl,
+        workspace_id: row.caller.workspaceId,
+        tenant_id: row.caller.tenantId,
+        product: row.caller.productCode,
+        release_channel: row.caller.releaseChannel,
+        occurred_at: Math.floor(this.now() / 1000),
+        forcesavetype:
+          typeof payload["forcesavetype"] === "number" &&
+          Number.isInteger(payload["forcesavetype"])
+            ? payload["forcesavetype"]
+            : null,
+        lastsave:
+          typeof payload["lastsave"] === "number" &&
+          Number.isFinite(payload["lastsave"])
+            ? payload["lastsave"]
+            : null,
+      },
+      signal,
+    );
+    signal.throwIfAborted();
+    // The product has saved the bytes; do not retain temporary signed URLs.
+    await this.store.append(id, { ...event, saveUrl: null });
     return { error: 0 };
   }
 }

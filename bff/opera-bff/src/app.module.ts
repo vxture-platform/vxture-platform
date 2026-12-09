@@ -21,7 +21,6 @@ import { MaintenanceWindowsRouter } from "./routers/maintenance-windows.router";
 import { OperatorNoticesRouter } from "./routers/operator-notices.router";
 import { OidcClientRouter } from "./routers/oidc-client.router";
 import { ProductEdgeRouter } from "./routers/product-edge.router";
-import { ProductOfficeRouter } from "./routers/product-office.router";
 import { ProductCatalogRouter } from "./routers/product-catalog.router";
 import { ProductOnboardingRouter } from "./routers/product-onboarding.router";
 import { ProductHealthRouter } from "./routers/product-health.router";
@@ -45,7 +44,6 @@ import { TenancyDirectoryRouter } from "./routers/tenancy-directory.router";
     RunosRouter,
     ProductCatalogRouter,
     ProductEdgeRouter,
-    ProductOfficeRouter,
     ProductOnboardingRouter,
     ProductIntegrationSignalsRouter,
     OidcClientRouter,

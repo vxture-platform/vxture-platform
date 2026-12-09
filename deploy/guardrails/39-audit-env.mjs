@@ -1337,6 +1337,54 @@ function auditRuntimeSecretFiles() {
 }
 
 /**
+ * Validate bounded source configuration without network access or value disclosure.
+ * @param {string} raw Managed JSON source list.
+ * @returns {boolean} Whether every source has an exact origin and directory prefix.
+ */
+function validOfficeFileSources(raw) {
+  if (Buffer.byteLength(raw) > 16384) return false;
+  try {
+    const sources = JSON.parse(raw);
+    if (!Array.isArray(sources) || sources.length > 32) return false;
+    const seen = new Set();
+    return sources.every((source) => {
+      if (
+        !source ||
+        typeof source !== "object" ||
+        Array.isArray(source) ||
+        Object.keys(source).length !== 2 ||
+        typeof source.origin !== "string" ||
+        typeof source.pathPrefix !== "string"
+      )
+        return false;
+      const url = new URL(source.origin);
+      const host = url.hostname;
+      const prefix = source.pathPrefix;
+      const identity = `${source.origin}${prefix}`;
+      if (
+        url.protocol !== "https:" ||
+        source.origin !== url.origin ||
+        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(
+          host,
+        ) ||
+        /(?:^|\.)(?:localhost|local|internal|localdomain|lan|home)$/u.test(
+          host,
+        ) ||
+        prefix.length > 1024 ||
+        !/^\/(?:[A-Za-z0-9._~-]+\/)*$/u.test(prefix) ||
+        prefix.split("/").some((part) => part === "." || part === "..") ||
+        seen.has(identity)
+      )
+        return false;
+      seen.add(identity);
+      return true;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Validate enabled Office settings without exposing provider credentials.
  * @returns {ReturnType<typeof diagnostic>[]} Configuration diagnostics.
  */
@@ -1347,6 +1395,7 @@ function auditOfficeEnvironment() {
     "OFFICE_DOCUMENT_SERVER_ORIGIN",
     "OFFICE_CALLBACK_BASE",
     "OFFICE_JWT_SECRET",
+    "OFFICE_TRUSTED_FILE_SOURCES",
   ];
   for (const file of [
     `${WORKER_DIR}/.env.platform-api.example`,
@@ -1368,6 +1417,12 @@ function auditOfficeEnvironment() {
       else if (env.byKey.get(key).length > 1)
         results.push(fail(`Duplicate Office setting: ${key}.`));
     }
+    if (!validOfficeFileSources(value("OFFICE_TRUSTED_FILE_SOURCES")))
+      results.push(
+        fail(
+          "Office file sources require bounded JSON with exact HTTPS origins and directory pathPrefix values.",
+        ),
+      );
     // Disabled installations need neither provider credentials nor addresses.
     if (value("OFFICE_SESSION_ENABLED") !== "true") continue;
     const validOrigin = (raw, allowTailnet = false) => {
