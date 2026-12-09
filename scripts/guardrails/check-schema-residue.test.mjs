@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -18,13 +18,14 @@ const guard = fileURLToPath(
   new URL("./check-schema-residue.mjs", import.meta.url),
 );
 
-function check(ddl, query) {
+function check(ddl, query, relativePath = "bff/query.ts") {
   const root = mkdtempSync(join(tmpdir(), "schema-residue-"));
   try {
     mkdirSync(join(root, "deploy/database/ddl"), { recursive: true });
-    mkdirSync(join(root, "bff"), { recursive: true });
+    const queryFile = join(root, relativePath);
+    mkdirSync(dirname(queryFile), { recursive: true });
     writeFileSync(join(root, "deploy/database/ddl/10_session.sql"), ddl);
-    writeFileSync(join(root, "bff/query.ts"), query);
+    writeFileSync(queryFile, query);
     return spawnSync(process.execPath, [guard], {
       cwd: root,
       encoding: "utf8",
@@ -68,3 +69,64 @@ test("does not allow verification tables in application code", () => {
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /public\.s05_write_probe/);
 });
+
+// ============================================================================
+// Historical Office references stay limited to their exact file and table pair.
+// ============================================================================
+const officeDdl = "CREATE TABLE product.office_sessions (id text);";
+const officeVerification =
+  "bff/opera-bff/src/routers/product-office.itest.spec.ts";
+const officeMigration =
+  "deploy/database/migrations/2027-01-13-office-product-module.sql";
+
+test("allows the owning Office verification fixture to preserve legacy profile evidence", () => {
+  const result = check(
+    officeDdl,
+    "INSERT INTO product.office_profiles VALUES ('fixture');\nSELECT * FROM product.office_profiles;",
+    officeVerification,
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test("allows only the Office retirement migration's legacy emptiness check", () => {
+  const result = check(
+    officeDdl,
+    "IF EXISTS(SELECT 1 FROM product.office_profiles) THEN RAISE EXCEPTION 'OFFICE_LEGACY_PROFILES_NOT_EMPTY'; END IF;",
+    officeMigration,
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+for (const relativePath of [
+  "services/infrastructure/office/src/office-session.repository.ts",
+  "deploy/database/migrations/2027-01-14-office-other.sql",
+  "bff/opera-bff/src/routers/product-office-other.itest.spec.ts",
+]) {
+  test(`rejects legacy Office table references outside the approved paths: ${relativePath}`, () => {
+    const result = check(
+      officeDdl,
+      "SELECT * FROM product.office_profiles;",
+      relativePath,
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /product\.office_profiles/);
+  });
+}
+
+for (const relativePath of [officeVerification, officeMigration]) {
+  test(`rejects another missing table inside the approved Office path: ${relativePath}`, () => {
+    const result = check(
+      officeDdl,
+      "SELECT * FROM product.office_profiles_typo;",
+      relativePath,
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /product\.office_profiles_typo/);
+  });
+
+  test(`preserves retired schema checks inside the approved Office path: ${relativePath}`, () => {
+    const result = check(officeDdl, "SELECT * FROM iam.roles;", relativePath);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /iam\.roles/);
+  });
+}

@@ -95,6 +95,11 @@ DDL_TABLES.add('public.vx_ddl_baseline');
 const VERIFICATION_TABLES = new Map([
   ['bff/admin-bff/src/routers/order-payment-e2e.itest.spec.ts', new Set(['public.codex_voucher_run'])],
   ['deploy/database/verify/migration-channel.test.mjs', new Set(['public.s05_write_probe'])],
+  ['bff/opera-bff/src/routers/product-office.itest.spec.ts', new Set(['product.office_profiles'])],
+]);
+// Only this retirement migration may inspect the old table before refusing data loss.
+const LEGACY_MIGRATION_TABLES = new Map([
+  ['deploy/database/migrations/2027-01-13-office-product-module.sql', new Set(['product.office_profiles'])],
 ]);
 const reSqlRef = new RegExp(
   `\\b(?:from|join|into|update)\\s+(${[...LIVE_SCHEMAS].join('|')})\\.([a-z_][a-z0-9_]*)\\b`,
@@ -191,6 +196,7 @@ for (const f of files) {
       if (DDL_TABLES.has(key)) continue;
       if (DESIGN_PENDING_TABLES.has(key)) continue;
       if (VERIFICATION_TABLES.get(rel)?.has(key)) continue;
+      if (LEGACY_MIGRATION_TABLES.get(rel)?.has(key)) continue;
       const plural = `${key}s`;
       const to = DDL_TABLES.has(plural) ? plural : '（DDL 中无此表，核对权威 DDL）';
       hits.push({ rel, line: i + 1, kind: 'unknown-table', ref: key, to });
