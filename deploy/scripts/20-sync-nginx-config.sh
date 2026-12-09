@@ -225,7 +225,7 @@ for retired_mode in "$DST/conf.d/"product-edge-mode.*.inc; do
   [ ! -e "$retired_mode" ] || rm -f -- "$retired_mode"
 done
 
-# Render after existing sites and the product map so their hosts take precedence.
+# Exact sites retain precedence; managed products use the dynamic gateway.
 for host in "${customer_portal_hosts[@]}"; do
   if awk -v host="$host" '$1 == "server_name" {
       for (i = 2; i <= NF; i++) {
@@ -233,10 +233,6 @@ for host in "${customer_portal_hosts[@]}"; do
       }
     } END { exit !found }' "$DST/sites-enabled/"*.conf; then
     echo "Skipping customer portal host already routed to a site: $host" >&2
-    continue
-  fi
-  if [ -f "$AGENT_MAP" ] && awk -v host="$host" '$1 == host { found=1 } END { exit !found }' "$AGENT_MAP"; then
-    echo "Skipping customer portal host already routed to a product: $host" >&2
     continue
   fi
   VX_CUSTOMER_PORTAL_HOST="$host" envsubst '${VX_CUSTOMER_PORTAL_HOST}' \
