@@ -71,7 +71,11 @@ function callbackJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(callbackJson).join(",")}]`;
   if (record(value))
     return `{${Object.keys(value)
-      .sort()
+      .sort((left, right) => {
+        // Replay identities require the same code-unit order across host locales.
+        if (left === right) return 0;
+        return left < right ? -1 : 1;
+      })
       .map((key) => `${JSON.stringify(key)}:${callbackJson(value[key])}`)
       .join(",")}}`;
   return JSON.stringify(value) ?? fail(401, "office_callback_invalid");
