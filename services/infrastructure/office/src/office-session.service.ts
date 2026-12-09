@@ -33,6 +33,49 @@ const fail = (status: number, code: string): never => {
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
+/**
+ * Extract the verified native application fields without accepting another envelope.
+ * @throws OfficeError when callback claims contain an invalid wrapper.
+ */
+function callbackApplication(
+  claims: Record<string, unknown>,
+  wrapped: boolean,
+): Record<string, unknown> {
+  if (wrapped) {
+    const payload = claims["payload"];
+    if (
+      !record(payload) ||
+      Object.keys(claims).some(
+        (key) => !["payload", "operation", "iat", "exp"].includes(key),
+      ) ||
+      Object.keys(payload).some((key) =>
+        ["payload", "token", "operation", "iat", "exp"].includes(key),
+      )
+    )
+      return fail(401, "office_callback_invalid");
+    return payload;
+  }
+  if (Object.hasOwn(claims, "payload") || Object.hasOwn(claims, "token"))
+    return fail(401, "office_callback_invalid");
+  return Object.fromEntries(
+    Object.entries(claims).filter(
+      ([key]) => !["operation", "iat", "exp"].includes(key),
+    ),
+  );
+}
+/**
+ * Preserve every business field while removing object-key order from replay identity.
+ * @throws OfficeError when a callback value cannot be represented as JSON.
+ */
+function callbackJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(callbackJson).join(",")}]`;
+  if (record(value))
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${callbackJson(value[key])}`)
+      .join(",")}}`;
+  return JSON.stringify(value) ?? fail(401, "office_callback_invalid");
+}
 function origin(value: string, allowTailnet = false) {
   const url = new URL(value),
     octets = url.hostname.split(".").map(Number);
@@ -183,17 +226,63 @@ export class OfficeSessionService {
         claims: unknown = JSON.parse(Buffer.from(p, "base64url").toString());
       if (!record(header) || header["alg"] !== "HS256" || !record(claims))
         throw new Error();
+      const issuedAt = claims["iat"],
+        expiresAt = claims["exp"],
+        now = this.now() / 1000;
       if (
-        claims["exp"] !== undefined &&
-        (typeof claims["exp"] !== "number" ||
-          !Number.isFinite(claims["exp"]) ||
-          claims["exp"] <= this.now() / 1000)
+        claims["operation"] !== "callback" ||
+        typeof issuedAt !== "number" ||
+        !Number.isInteger(issuedAt) ||
+        issuedAt < 0 ||
+        issuedAt > now ||
+        typeof expiresAt !== "number" ||
+        !Number.isInteger(expiresAt) ||
+        expiresAt <= issuedAt ||
+        expiresAt <= now
       )
         throw new Error();
       return claims;
     } catch {
       return fail(401, "office_callback_invalid");
     }
+  }
+
+  /**
+   * Require every supplied signature and every adjacent application field to agree.
+   * @throws OfficeError when authentication, purpose, lifetime or body binding fails.
+   */
+  private callbackPayload(
+    header: string | undefined,
+    body: Record<string, unknown>,
+  ): Record<string, unknown> {
+    let headerPayload: Record<string, unknown> | undefined;
+    if (header !== undefined) {
+      if (!header.startsWith("Bearer "))
+        return fail(401, "office_callback_invalid");
+      headerPayload = callbackApplication(this.verify(header.slice(7)), true);
+    }
+    const hasBodyToken = Object.hasOwn(body, "token");
+    const bodyPayload = hasBodyToken
+      ? callbackApplication(this.verify(body["token"]), false)
+      : undefined;
+    const payload = bodyPayload ?? headerPayload;
+    if (!payload) return fail(401, "office_callback_invalid");
+    if (
+      headerPayload &&
+      bodyPayload &&
+      !isDeepStrictEqual(headerPayload, bodyPayload)
+    )
+      return fail(401, "office_callback_body_mismatch");
+    const application = Object.fromEntries(
+      Object.entries(body).filter(([key]) => key !== "token"),
+    );
+    // A token-only envelope has no unsigned fields; native adjacent fields must all agree.
+    if (
+      (!hasBodyToken || Object.keys(application).length > 0) &&
+      !isDeepStrictEqual(payload, application)
+    )
+      return fail(401, "office_callback_body_mismatch");
+    return payload;
   }
 
   // ========================================================================
@@ -345,17 +434,7 @@ export class OfficeSessionService {
     const config = this.configuration(false);
     if (!UUID.test(id) || !record(body))
       return fail(400, "office_callback_invalid");
-    if (
-      header &&
-      (!header.startsWith("Bearer ") || body["token"] !== undefined)
-    )
-      return fail(401, "office_callback_invalid");
-    if (!header && Object.keys(body).some((key) => key !== "token"))
-      return fail(401, "office_callback_invalid");
-    const claims = this.verify(header ? header.slice(7) : body["token"]);
-    const payload = record(claims["payload"]) ? claims["payload"] : claims;
-    if (header && !isDeepStrictEqual(payload, body))
-      return fail(401, "office_callback_body_mismatch");
+    const payload = this.callbackPayload(header, body);
     const row = await this.store.read(id);
     signal.throwIfAborted();
     if (!row) return fail(404, "office_session_not_found");
@@ -374,7 +453,7 @@ export class OfficeSessionService {
       return fail(400, "office_save_origin_untrusted");
     const event: OfficeEvent = {
       eventId: createHash("sha256")
-        .update(JSON.stringify([id, payload]))
+        .update(callbackJson([id, payload]))
         .digest("hex"),
       status,
       saveUrl: url?.href ?? null,
