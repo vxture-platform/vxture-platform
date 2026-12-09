@@ -2183,6 +2183,9 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
             const guardSql =
               "SELECT pg_get_functiondef('billing.check_wallet_funding_capacity()'::regprocedure);";
             const guard = ok(sql("upgraded", guardSql));
+            const finalCatalog = JSON.parse(
+              ok(sql("upgraded", schemaCatalogSql)),
+            );
             const futureDependencySql = `SELECT pg_get_constraintdef(oid) FROM pg_constraint
               WHERE conrelid='metering.operations_settlements'::regclass
                 AND contype='f' AND confrelid='metering.usage_events'::regclass
@@ -2192,21 +2195,72 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
               futureDependency,
               /FOREIGN KEY.*usage_event_id.*usage_event_created_at/,
             );
-            // Dec27 legitimately adds this FK after the strict Dec14 migration.
-            // Preserve it: a final-state full replay is not an authorized upgrade.
-            const repeatedHistory = apply("upgraded");
-            assert.notEqual(repeatedHistory.status, 0);
-            assert.match(
-              repeatedHistory.stderr,
-              /PARTITION_REPAIR_DEPENDENCY_DRIFT/,
+            // Earlier files commit separately before Dec14 rejects its future FK.
+            // Keep those expected partial effects inside this disposable clone.
+            const refusalDb = "final_history_refusal";
+            const columnGrantsSql = `SELECT jsonb_agg(jsonb_build_array(n.nspname,c.relname,a.attname,a.attacl)
+              ORDER BY n.nspname,c.relname,a.attnum)
+              FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+              JOIN pg_namespace n ON n.oid=c.relnamespace
+              WHERE a.attnum>0 AND NOT a.attisdropped
+                AND (n.nspname||'.'||c.relname) IN
+                  ('appoidc.oidc_clients','metering.capability_usage_events','product.platform_metrics',
+                   'product.product_metrics','product.products','metering.usage_gauges');`;
+            ok(
+              sql(
+                "postgres",
+                `CREATE DATABASE ${refusalDb} TEMPLATE upgraded;`,
+              ),
             );
-            assert.match(
-              repeatedHistory.stdout,
-              /MIGRATION_BEGIN=2026-12-14-partition-boundary-utc.sql/,
-            );
-            assert.doesNotMatch(
-              repeatedHistory.stdout,
-              /MIGRATION_DONE=2026-12-14-partition-boundary-utc.sql|MIGRATION_BEGIN=2027-01-14-retire-runtime-gateway.sql|MIGRATION_CHANNEL_COMPLETE=/,
+            try {
+              const grantsBefore = ok(sql(refusalDb, columnGrantsSql));
+              const factsBefore = facts(refusalDb);
+              const knownColumnGrantSql =
+                "SELECT has_column_privilege('platform_svc','appoidc.oidc_clients','token_endpoint_auth_method','UPDATE');";
+              assert.equal(ok(sql(refusalDb, knownColumnGrantSql)), "t");
+              assert.equal(
+                ok(
+                  sql(
+                    refusalDb,
+                    "SELECT to_regclass('product.runtime_gateway_profiles') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway');",
+                  ),
+                ),
+                "t",
+              );
+              const repeatedHistory = apply(refusalDb);
+              assert.notEqual(repeatedHistory.status, 0);
+              assert.match(
+                repeatedHistory.stderr,
+                /PARTITION_REPAIR_DEPENDENCY_DRIFT/,
+              );
+              assert.match(
+                repeatedHistory.stdout,
+                /MIGRATION_BEGIN=2026-12-14-partition-boundary-utc.sql/,
+              );
+              assert.doesNotMatch(
+                repeatedHistory.stdout,
+                /MIGRATION_DONE=2026-12-14-partition-boundary-utc.sql|MIGRATION_BEGIN=2027-01-14-retire-runtime-gateway.sql|MIGRATION_CHANNEL_COMPLETE=/,
+              );
+              assert.equal(
+                ok(sql(refusalDb, futureDependencySql)),
+                futureDependency,
+              );
+              assert.deepEqual(facts(refusalDb), factsBefore);
+              assert.notEqual(
+                ok(sql(refusalDb, columnGrantsSql)),
+                grantsBefore,
+              );
+              assert.equal(
+                ok(sql(refusalDb, knownColumnGrantSql)),
+                "f",
+                "Historical files committed their old grants before Dec14 refused the stream",
+              );
+            } finally {
+              ok(sql("postgres", `DROP DATABASE ${refusalDb};`));
+            }
+            assert.deepEqual(
+              JSON.parse(ok(sql("upgraded", schemaCatalogSql))),
+              finalCatalog,
             );
             assert.equal(
               ok(sql("upgraded", futureDependencySql)),
@@ -2225,6 +2279,10 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
               ok(sql("upgraded", futureDependencySql)),
               futureDependency,
             );
+            assert.deepEqual(
+              JSON.parse(ok(sql("upgraded", schemaCatalogSql))),
+              finalCatalog,
+            );
             assert.equal(
               ok(
                 sql(
@@ -2241,7 +2299,7 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
               ),
             );
             t.diagnostic(
-              "FINAL_HISTORY_REPEAT_REJECTED=PARTITION_REPAIR_DEPENDENCY_DRIFT;JAN14_REPLAYS=2",
+              "FINAL_HISTORY_REPEAT_REJECTED=PARTITION_REPAIR_DEPENDENCY_DRIFT;PRIOR_FILES_COMMITTED_IN_PRIVATE_CLONE=true;JAN14_REPLAYS=2",
             );
           },
         );
