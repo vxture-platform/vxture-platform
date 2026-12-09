@@ -144,6 +144,51 @@ function removeFutureSettlementFixture(db) {
   );
 }
 
+// Modern Office bindings cannot model the earlier Jan09 expiring-session table.
+function removeModernOfficeFixture(db) {
+  assert.equal(db, "upgraded");
+  ok(
+    sql(
+      db,
+      `BEGIN;
+       LOCK TABLE product.office_sessions IN ACCESS EXCLUSIVE MODE;
+       DO $$ DECLARE shape jsonb; BEGIN
+         SELECT jsonb_agg(jsonb_build_array(a.attnum,a.attname,
+           format_type(a.atttypid,a.atttypmod),a.attnotnull,
+           pg_get_expr(d.adbin,d.adrelid),a.attidentity,a.attgenerated,a.attisdropped)
+           ORDER BY a.attnum) INTO shape
+         FROM pg_attribute a LEFT JOIN pg_attrdef d
+           ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+         WHERE a.attrelid='product.office_sessions'::regclass AND a.attnum>0;
+         IF shape IS DISTINCT FROM $columns$[
+           [1,"id","uuid",true,null,"","",false],
+           [2,"product_id","uuid",true,null,"","",false],
+           [3,"context","jsonb",true,null,"","",false],
+           [4,"resource_id","character varying(128)",true,null,"","",false],
+           [5,"resource_version","character varying(128)",true,null,"","",false],
+           [6,"document_key","character varying(64)",true,null,"","",false],
+           [7,"mode","character varying(4)",true,null,"","",false],
+           [8,"save_callback_url","character varying(4096)",true,null,"","",false],
+           [9,"callback_events","jsonb",true,"'[]'::jsonb","","",false],
+           [10,"created_at","timestamp with time zone",true,"now()","","",false]
+         ]$columns$::jsonb
+           OR EXISTS(SELECT 1 FROM product.office_sessions)
+           OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='product.office_sessions'::regclass
+             AND relkind='r' AND NOT relispartition AND NOT relrowsecurity AND NOT relforcerowsecurity)
+           OR (SELECT count(*) FROM pg_trigger WHERE tgrelid='product.office_sessions'::regclass
+             AND NOT tgisinternal)<>1
+           OR NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='product.office_sessions'::regclass
+             AND tgname='office_session_immutable' AND tgtype=27 AND tgenabled='O'
+             AND tgfoid='product.guard_office_session()'::regprocedure)
+           OR to_regclass('product.office_profiles') IS NOT NULL
+         THEN RAISE EXCEPTION 'PRIVATE_LEGACY_OFFICE_FIXTURE_DRIFT'; END IF;
+       END $$;
+       DROP TABLE product.office_sessions;
+       COMMIT;`,
+    ),
+  );
+}
+
 // ===========================================================================
 // The retired role is cluster-wide; keep old-state fixtures strictly sequential.
 // ===========================================================================
@@ -1806,6 +1851,9 @@ if (process.argv[2] === "--seed-catalog") {
       // Remove it only from this initial historical fixture; the unmodified
       // full stream must create it at Dec27, after Dec14's strict repair guard.
       removeFutureSettlementFixture("upgraded");
+      // Jan09 must create its original legacy columns, then Jan11/12/13 must
+      // upgrade the proven-empty Office state through the unmodified history.
+      removeModernOfficeFixture("upgraded");
       // The real legacy database has these explicit names, rather than both the
       // inline clean-install names and a second historical migration constraint.
       ok(
