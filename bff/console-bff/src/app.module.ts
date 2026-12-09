@@ -28,7 +28,6 @@ import { AuthMiddleware } from "./middleware/auth.middleware";
 import { PermissionMiddleware } from "./middleware/permission.middleware";
 import { TenantMiddleware } from "./middleware/tenant.middleware";
 import { ApplicationsRouter } from "./routers/applications.router";
-import { NativeAuthRouter } from "./routers/native-auth.router";
 import { AuditRouter } from "./routers/audit.router";
 import { AtlasRouter } from "./routers/atlas.router";
 import { RunosRouter } from "./routers/runos.router";
@@ -69,7 +68,6 @@ import { VerificationRouter } from "./routers/verification.router";
   controllers: [
     CustomerPortalRouter,
     ApplicationsRouter,
-    NativeAuthRouter,
     HealthRouter,
     MeRouter,
     InboxRouter,

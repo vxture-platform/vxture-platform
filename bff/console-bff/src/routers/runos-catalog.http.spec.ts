@@ -1,5 +1,5 @@
 /**
- * Session middleware and upstream HTTP behavior for desktop catalog reads.
+ * Browser session middleware and upstream HTTP behavior for catalog reads.
  * @package @vxture/bff-console
  * @layer Application
  * @category Test
@@ -196,7 +196,7 @@ beforeEach(async () => {
   rawBody = undefined;
   upstreamBody = { items: [metadata], total: 1, nextCursor: null, version };
   for (const [id, accessToken] of [
-    ["native", "current"],
+    ["current", "current"],
     ["browser", "other"],
     ["missing", "missing"],
     ["expired", "expired"],
@@ -218,7 +218,9 @@ beforeEach(async () => {
 });
 async function read(
   query = "",
-  headers: Record<string, string> = { "X-Vxture-Session": "native" },
+  headers: Record<string, string> = {
+    Cookie: `${rpSessionCookieName(true, "console")}=current`,
+  },
 ) {
   return fetch(`${base}/api/runos/capabilities${query}`, { headers });
 }
@@ -248,9 +250,9 @@ describe("Runos session catalog HTTP", () => {
     expect(received[0]!.headers).not.toHaveProperty("cookie");
     expect(received[0]!.headers).not.toHaveProperty("x-vxture-session");
   });
-  it("uses the browser session when cookie and native header coexist", async () => {
+  it("uses only the browser cookie when a retired session header is supplied", async () => {
     const response = await read("", {
-      "X-Vxture-Session": "native",
+      "X-Vxture-Session": "current",
       Cookie: `${rpSessionCookieName(true, "console")}=browser`,
     });
     expect(response.status).toBe(200);
@@ -262,7 +264,13 @@ describe("Runos session catalog HTTP", () => {
   ] as const)(
     "rejects %s session before contacting Runos with status %s",
     async (id, status) => {
-      expect((await read("", { "X-Vxture-Session": id })).status).toBe(status);
+      expect(
+        (
+          await read("", {
+            Cookie: `${rpSessionCookieName(true, "console")}=${id}`,
+          })
+        ).status,
+      ).toBe(status);
       if (id === "expired") expect(await store.get(id)).not.toBeNull();
       expect(received).toEqual([]);
     },
@@ -270,15 +278,27 @@ describe("Runos session catalog HTTP", () => {
   it("rejects absent session", async () => {
     expect((await read("", {})).status).toBe(401);
   });
+  it("rejects a retired header-only session without calling Runos", async () => {
+    expect((await read("", { "X-Vxture-Session": "current" })).status).toBe(
+      401,
+    );
+    expect(client.verifyAccessToken).not.toHaveBeenCalled();
+    expect(exchange.getToken).not.toHaveBeenCalled();
+    expect(received).toEqual([]);
+  });
   it("rejects an inaccessible explicit workspace without falling back", async () => {
     accessible = false;
     expect((await read()).status).toBe(403);
     expect(exchange.getToken).not.toHaveBeenCalled();
   });
   it("rejects a missing active workspace", async () => {
-    expect((await read("", { "X-Vxture-Session": "missing" })).status).toBe(
-      403,
-    );
+    expect(
+      (
+        await read("", {
+          Cookie: `${rpSessionCookieName(true, "console")}=missing`,
+        })
+      ).status,
+    ).toBe(403);
     expect(received).toEqual([]);
   });
   it.each([

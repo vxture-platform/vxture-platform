@@ -1,5 +1,5 @@
 /**
- * native-context.http.spec.ts - Native scope handshake over real Nest HTTP.
+ * native-context.http.spec.ts - Retired desktop entry and browser scope boundaries.
  * @package @vxture/bff-console
  * @layer Application
  * @category Test
@@ -53,7 +53,6 @@ import {
   type RpRuntime,
 } from "../oidc/oidc-rp.tokens";
 import type { RequestContext } from "../types/console.types";
-import { NativeAuthRouter, nativePendingKey } from "./native-auth.router";
 import { OidcAuthRouter, consoleAuthReqKey } from "./oidc-auth.router";
 
 // ============================================================================
@@ -191,7 +190,7 @@ class ContextEndpoint {
 }
 
 @Module({
-  controllers: [OidcAuthRouter, NativeAuthRouter, ContextEndpoint],
+  controllers: [OidcAuthRouter, ContextEndpoint],
   providers: [
     { provide: RP_SESSION_STORE, useValue: store },
     { provide: RP_REDIS, useValue: redis },
@@ -249,11 +248,10 @@ beforeEach(async () => {
   await store.create("old-native", oldSession, 3600);
 });
 
-async function begin(extra = `&tenantId=${TENANT}&workspaceId=${WORKSPACE}`) {
-  const response = await fetch(
-    `${base}/auth/login?surface=native&handle=${HANDLE}${extra}`,
-    { redirect: "manual" },
-  );
+async function begin(query = "") {
+  const response = await fetch(`${base}/auth/login${query}`, {
+    redirect: "manual",
+  });
   expect(response.status).toBe(302);
   return new URL(response.headers.get("location")!);
 }
@@ -263,52 +261,38 @@ async function callback(url: URL) {
     { redirect: "manual", headers: { Cookie: `${COOKIE}=browser` } },
   );
 }
-async function claim() {
-  return fetch(`${base}/auth/native/claim`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ deviceSecret: SECRET }),
-  });
-}
-
 // ============================================================================
-// Successful switching, strict targets, and compatibility
+// Browser authentication and retired desktop rejection
 // ============================================================================
 
-describe("native active context handshake", () => {
-  it("binds the requested scope once and propagates it through header-authenticated APIs", async () => {
+describe("Console browser scope after desktop retirement", () => {
+  it("replaces the browser cookie and propagates only verified workspace claims", async () => {
     const url = await begin();
-    expect(url.searchParams.get("tenant_hint")).toBe(TENANT);
-    expect(url.searchParams.get("workspace_hint")).toBe(WORKSPACE);
-    expect(url.toString()).not.toContain(SECRET);
     const raw = JSON.parse(
       values.get(consoleAuthReqKey(PREFIX, url.searchParams.get("state")!))!,
     );
-    expect(raw).toMatchObject({ tenantId: TENANT, workspaceId: WORKSPACE });
+    expect(raw).not.toHaveProperty("surface");
+    expect(raw).not.toHaveProperty("handle");
     const done = await callback(url);
     expect(done.status).toBe(302);
-    expect(done.headers.get("location")).toBe(
-      "https://console.spec.local/native-done",
-    );
-    expect(done.headers.get("set-cookie")).toBeNull();
+    expect(done.headers.get("location")).toBe(rt.defaultReturnTo);
     expect(client.verifyIdToken).toHaveBeenCalledWith(
       tokens.idToken,
       raw.nonce,
     );
-    const claimed = await claim();
-    expect(claimed.status).toBe(200);
-    const body = (await claimed.json()) as {
-      rpsid: string;
-      expiresInSec: number;
-    };
-    expect(Object.keys(body).sort()).toEqual(["expiresInSec", "rpsid"]);
-    expect(body.rpsid).not.toBe("old-native");
-    expect(await store.get(body.rpsid)).toMatchObject({
+    const rpsid = done.headers
+      .get("set-cookie")
+      ?.match(new RegExp(`${COOKIE}=([^;]+)`))?.[1];
+    expect(rpsid).toBeTruthy();
+    expect(await store.get(rpsid!)).toMatchObject({
       activeOrg: TENANT,
       accessToken: tokens.accessToken,
     });
     const response = await fetch(`${base}/api/context?workspaceId=${OTHER}`, {
-      headers: { "X-Vxture-Session": body.rpsid },
+      headers: {
+        Cookie: `${COOKIE}=${rpsid}`,
+        "X-Vxture-Session": "old-native",
+      },
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
@@ -316,123 +300,76 @@ describe("native active context handshake", () => {
     });
     expect(getTenantContext).toHaveBeenCalledWith("user", TENANT, WORKSPACE);
     expect(capabilitiesFor).toHaveBeenCalledWith("user", TENANT, WORKSPACE);
-    expect((await claim()).status).toBe(404);
     expect((await callback(url)).status).toBe(400);
-    expect(await store.get("browser")).toEqual(oldSession);
+    expect(await store.get("browser")).toBeNull();
     expect(await store.get("old-native")).toEqual(oldSession);
-    await fetch(`${base}/auth/native/logout`, {
-      method: "POST",
-      headers: { "X-Vxture-Session": "old-native" },
-    });
-    expect(await store.get("old-native")).toBeNull();
-    expect(await store.get(body.rpsid)).not.toBeNull();
-    expect(await store.get("browser")).toEqual(oldSession);
     expect(client.buildEndSessionUrl).not.toHaveBeenCalled();
   });
 
-  it.each(["tenant", "workspace", "absent"])(
-    "does not bind a session when the issued %s scope differs",
-    async (axis) => {
-      const url = await begin();
-      issued = {
-        ...claims(),
-        ...(axis === "tenant"
-          ? { active_org: OTHER }
-          : { active_workspace: axis === "absent" ? null : OTHER }),
-      };
-      const done = await callback(url);
-      expect(done.status).toBe(403);
-      expect(done.headers.get("cache-control")).toBe("no-store");
-      expect(await done.json()).toMatchObject({
-        code: "NATIVE_CONTEXT_NOT_APPLIED",
-      });
-      expect(values.has(nativePendingKey(PREFIX, HANDLE))).toBe(false);
-      expect((await claim()).status).toBe(404);
-      expect(
-        await redis.smembers(`${PREFIX}rp:console:sididx:central`),
-      ).toEqual(["browser", "old-native"]);
-      expect(await store.get("browser")).toEqual(oldSession);
-    },
-  );
-
-  it.each([`&tenantId=${TENANT}`, `&workspaceId=${WORKSPACE}`, ""])(
-    "supports a single hint or ordinary native login: %s",
-    async (extra) => {
-      expect((await callback(await begin(extra))).status).toBe(302);
-      expect((await claim()).status).toBe(200);
-    },
-  );
-
-  it("rejects a default-workspace hint whose issued claims carry no workspace membership", async () => {
-    const url = await begin();
-    issued = { ...claims(), roles: ["org:member"] };
-    const done = await callback(url);
-    expect(done.status).toBe(403);
-    expect(await done.json()).toMatchObject({
-      code: "NATIVE_CONTEXT_NOT_APPLIED",
-    });
-    expect((await claim()).status).toBe(404);
-  });
-
   it("rejects revoked scope in the API middleware before permission lookup", async () => {
-    await callback(await begin());
-    const { rpsid } = (await (await claim()).json()) as { rpsid: string };
     accessible = false;
     const response = await fetch(`${base}/api/context`, {
-      headers: { "X-Vxture-Session": rpsid },
+      headers: { Cookie: `${COOKIE}=browser` },
     });
     expect(response.status).toBe(403);
     expect(capabilitiesFor).not.toHaveBeenCalled();
   });
 
-  it("preserves browser cookie priority when both session transports are present", async () => {
-    await callback(await begin());
-    const { rpsid } = (await (await claim()).json()) as { rpsid: string };
+  it("refuses a header-only session before consulting workspace access", async () => {
     const response = await fetch(`${base}/api/context`, {
-      headers: { Cookie: `${COOKIE}=browser`, "X-Vxture-Session": rpsid },
+      headers: { "X-Vxture-Session": "old-native" },
     });
-    expect(await response.json()).toMatchObject({
-      tenant: { workspace: OTHER },
-    });
+    expect(response.status).toBe(401);
+    expect(client.verifyAccessToken).not.toHaveBeenCalled();
+    expect(getTenantContext).not.toHaveBeenCalled();
+    expect(capabilitiesFor).not.toHaveBeenCalled();
+    expect(await store.get("old-native")).toEqual(oldSession);
   });
 
-  it("returns an explicit native OIDC failure without setting browser presence cookies", async () => {
-    const url = await begin("&prompt=none");
+  it("preserves browser silent-login failure handling", async () => {
+    const url = await begin("?prompt=none");
     const response = await fetch(
       `${base}/auth/callback?error=login_required&state=${url.searchParams.get("state")}`,
       { redirect: "manual" },
     );
-    expect(response.status).toBe(401);
-    expect(await response.json()).toMatchObject({ code: "OIDC_ERROR" });
-    expect(response.headers.get("set-cookie")).toBeNull();
-    expect((await claim()).status).toBe(404);
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toContain(rt.defaultReturnTo);
+    expect(response.headers.get("set-cookie")).toBeTruthy();
   });
 
-  it("removes the new session when pending binding storage fails", async () => {
-    const url = await begin();
-    redis.setex.mockRejectedValueOnce(new Error("Pending store unavailable"));
-    expect((await callback(url)).status).toBe(500);
-    expect(await redis.smembers(`${PREFIX}rp:console:sididx:central`)).toEqual([
-      "browser",
-      "old-native",
-    ]);
-    expect((await claim()).status).toBe(404);
-  });
-
-  it("keeps browser callback cookie replacement and old-session cleanup", async () => {
-    const login = await fetch(`${base}/auth/login`, { redirect: "manual" });
-    const url = new URL(login.headers.get("location")!);
-    const done = await callback(url);
-    expect(done.status).toBe(302);
-    expect(done.headers.get("set-cookie")).toContain(COOKIE);
-    expect(await store.get("browser")).toBeNull();
-    expect(await store.get("old-native")).toEqual(oldSession);
-  });
+  it.each([{ surface: "native" }, { handle: HANDLE }])(
+    "rejects a pre-retirement pending request %j before code exchange",
+    async (legacy) => {
+      const state = "legacy-state";
+      values.set(
+        consoleAuthReqKey(PREFIX, state),
+        JSON.stringify({
+          codeVerifier: "legacy-verifier",
+          nonce: "legacy-nonce",
+          returnTo: rt.defaultReturnTo,
+          ...legacy,
+        }),
+      );
+      const response = await callback(
+        new URL(`https://idp.test/?state=${state}`),
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ code: "INVALID_STATE" });
+      expect(client.exchangeCode).not.toHaveBeenCalled();
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(await store.get("browser")).toEqual(oldSession);
+      expect(await store.get("old-native")).toEqual(oldSession);
+    },
+  );
 
   it.each([
     `surface=native`,
+    `surface=native&handle=${HANDLE}&tenantId=${TENANT}&workspaceId=${WORKSPACE}`,
+    `surface=unknown`,
     `surface=native&handle=bad`,
     `handle=${HANDLE}`,
+    `handle[]=${HANDLE}`,
+    `surface=portal&userId=${OTHER}&tenantId=${TENANT}&workspaceId=${WORKSPACE}&handle=${HANDLE}`,
     `tenantId=${TENANT}`,
     `surface=native&handle=${HANDLE}&tenantId=`,
     `surface=native&handle=${HANDLE}&workspaceId=bad`,
@@ -440,14 +377,14 @@ describe("native active context handshake", () => {
     `surface=native&handle=${HANDLE}&tenantId=${TENANT}&tenantId=${TENANT}`,
     `surface=native&surface=native&handle=${HANDLE}`,
     `surface=native&handle=${HANDLE}&handle=${HANDLE}`,
-  ])("rejects malformed or ambiguous native input: %s", async (query) => {
+  ])("rejects retired or ambiguous entry input: %s", async (query) => {
+    const before = [...values.entries()];
     const response = await fetch(`${base}/auth/login?${query}`, {
       redirect: "manual",
     });
     expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({
-      code: "NATIVE_LOGIN_REQUEST_INVALID",
-    });
     expect(client.buildAuthorizeUrl).not.toHaveBeenCalled();
+    expect(client.exchangeCode).not.toHaveBeenCalled();
+    expect([...values.entries()]).toEqual(before);
   });
 });

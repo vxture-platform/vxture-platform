@@ -393,10 +393,3 @@ REVOKE ALL(id,product_id,context,resource_id,resource_version,document_key,mode,
  ON product.office_sessions FROM PUBLIC,svc_auth_bff,svc_admin_bff,svc_opera_bff,svc_console_bff,svc_platform_api;
 GRANT SELECT,INSERT ON product.office_sessions TO svc_platform_api;
 GRANT UPDATE(callback_events) ON product.office_sessions TO svc_platform_api;
-
--- The transitional gateway reads enrollment; credentials never authorize writes.
-DO $runtime$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway') THEN CREATE ROLE svc_runtime_gateway NOLOGIN; END IF; END $runtime$;
-GRANT USAGE ON SCHEMA product TO svc_runtime_gateway;
-GRANT SELECT ON product.runtime_gateway_profiles TO svc_runtime_gateway,svc_auth_bff;
-GRANT SELECT(id,product_code,status,deleted_at) ON product.products TO svc_runtime_gateway;
-REVOKE INSERT,UPDATE,DELETE ON product.runtime_gateway_profiles FROM svc_runtime_gateway,svc_auth_bff,svc_console_bff,svc_platform_api;

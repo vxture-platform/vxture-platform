@@ -793,5 +793,3 @@ REVOKE UPDATE ON product.office_sessions FROM platform_svc;
 REVOKE UPDATE(id,created_at) ON product.office_sessions FROM platform_svc;
 GRANT UPDATE (product_id,context,resource_id,resource_version,document_key,mode,save_callback_url,callback_events) ON product.office_sessions TO platform_svc;
 REVOKE DELETE ON product.office_sessions FROM platform_svc,svc_platform_api;
-REVOKE UPDATE ON product.runtime_gateway_profiles FROM platform_svc;
-GRANT UPDATE (product_client_id,endpoint_code,enabled) ON product.runtime_gateway_profiles TO platform_svc;

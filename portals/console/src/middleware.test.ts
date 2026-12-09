@@ -1,5 +1,5 @@
 /**
- * Locale routing regressions independent of the authentication decision.
+ * Authentication exemptions and locale routing regressions.
  * @package @vxture/console
  * @layer Presentation
  * @category test
@@ -8,15 +8,37 @@
  */
 import { expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
+
+// ============================================================================
+// Shared authentication and locale adapters
+// ============================================================================
+const authOptions = vi.hoisted(() => ({
+  isExempt: undefined as ((pathname: string) => boolean) | undefined,
+}));
 vi.mock("@vxture/core-identity-sdk/edge", () => ({
   createAuthMiddleware: (options: {
     onAllow: (request: NextRequest) => NextResponse;
-  }) => options.onAllow,
+    isExempt: (pathname: string) => boolean;
+  }) => {
+    authOptions.isExempt = options.isExempt;
+    return options.onAllow;
+  },
 }));
 vi.mock("next-intl/middleware", () => ({
   default: () => () => NextResponse.next(),
 }));
 import { middleware } from "./middleware";
+
+// ============================================================================
+// Middleware regressions
+// ============================================================================
+it("only exempts the sign-in bridge, including locale-prefixed links", () => {
+  for (const prefix of ["", "/zh-CN", "/en-US"]) {
+    expect(authOptions.isExempt?.(`${prefix}/signin`)).toBe(true);
+    expect(authOptions.isExempt?.(`${prefix}/native-done`)).toBe(false);
+    expect(authOptions.isExempt?.(`${prefix}/billing`)).toBe(false);
+  }
+});
 
 it("follows the shared preference instead of a stale URL and preserves navigation context", async () => {
   const request = new NextRequest(

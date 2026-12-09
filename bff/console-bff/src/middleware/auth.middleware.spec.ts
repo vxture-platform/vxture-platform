@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "express";
+// ⚠️ 跨层引用: Use the shared RP cookie contract rather than duplicating its name.
+import { rpSessionCookieName } from "@vxture/core-oidc-rp";
 import type { RequestContext } from "../types/console.types";
 import { AuthMiddleware, isDeletionAllowedRoute } from "./auth.middleware";
 
@@ -83,7 +85,7 @@ describe("AuthMiddleware workspace claims", () => {
       );
       const req = {
         headers: { "x-vxture-session": "native" },
-        cookies: {},
+        cookies: { [rpSessionCookieName(false, "console")]: "browser" },
         query: { workspaceId: "attacker-workspace" },
         activeWorkspaceId: "stale",
         method: "GET",
@@ -93,8 +95,28 @@ describe("AuthMiddleware workspace claims", () => {
       await middleware.use(req, {} as Response, next);
       expect(req.auth?.tenantId).toBe("tenant");
       expect(req.activeWorkspaceId).toBe(workspace ?? undefined);
-      expect(resolve).toHaveBeenCalledWith("native");
+      expect(resolve).toHaveBeenCalledWith("browser");
       expect(next).toHaveBeenCalledOnce();
     },
   );
+
+  it("does not resolve a retired session header without the Console cookie", async () => {
+    const resolve = vi.fn();
+    const middleware = new AuthMiddleware(
+      {} as never,
+      { resolve } as never,
+      { cookieSecure: false, config: { clientId: "console" } } as never,
+    );
+    const req = {
+      headers: { "x-vxture-session": "native" },
+      cookies: {},
+    } as unknown as Request;
+    const json = vi.fn();
+    const status = vi.fn(() => ({ json }));
+    const next = vi.fn();
+    await middleware.use(req, { status } as unknown as Response, next);
+    expect(status).toHaveBeenCalledWith(401);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
 });
