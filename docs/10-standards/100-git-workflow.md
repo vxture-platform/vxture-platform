@@ -122,9 +122,9 @@ chore(deps): upgrade pnpm to 10.x
 
 ## 4. 发布与 Tag
 
-### 4.1 部署 tag（触发 CD）
+### 4.1 部署 tag（发布身份与环境）
 
-**部署只由 tag 触发**，前缀决定环境（详见 [`repo-governance-standard.md`](./140-repo-governance-standard.md) §4）：
+**发布以 tag 标识版本**，前缀决定环境（详见 [`repo-governance-standard.md`](./140-repo-governance-standard.md) §4）：
 
 | tag               | 环境       | 门控                       |
 | ----------------- | ---------- | -------------------------- |
@@ -133,8 +133,11 @@ chore(deps): upgrade pnpm to 10.x
 | `vX.Y.Z`          | production | 仅 `v*.*.*` + **必审人门** |
 | `varda-*`         | varda      | 自有发布节奏               |
 
-- 打 tag → `docker-build`（build+push 镜像，带 raw ref tag）→ `deploy`（tag→env，过审批门 →
-  等 docker-build 完成 → 部署）。生产写由 owner 在 GitHub **点击审批**。
+- 默认打 tag → `deploy` 经 `workflow_call` 完成 build+push → 环境审批 → 部署；既有独立 build + deploy
+  轮询须等待精确 tag/SHA 的成功构建。owner 明确要求分离时，也可 tag → **仅构建**，再由
+  `workflow_dispatch` 选择同仓成功 build run/attempt 的发布清单，绑定完整 SHA/tag/环境，
+  校验 artifact 与镜像 digest 后部署，**不重建**。独立构建本身不触发上线，不自动迁移其他仓；
+  两种形态的生产写均由 owner 在 GitHub **点击审批**，清单及审批前后校验要求见 governance §4。
 - 首个生产发布 = `v0.1.0`（vxture-platform，2026-07-15）。
 
 ### 4.2 包发布 tag（@vxture/\* 包发布）

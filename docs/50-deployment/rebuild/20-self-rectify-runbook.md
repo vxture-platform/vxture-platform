@@ -20,7 +20,7 @@
 | **docs 编号**   | `scripts/guardrails/check-docs-numbering.mjs`（纯 node、零依赖）                                                                                 | **全仓必备**  | `--strict` 接 CI；package.json 加 `lint:docs-numbering` |
 | **CI 变更门控** | `scripts/workflows/classify-changes.mjs` + `.test.mjs` + `images.mjs`                                                                            | 有多镜像时    | build/test 只建受影响组件                               |
 | **分支保护**    | `main-ruleset.json`（本目录）                                                                                                                    | **全仓必备**  | required checks + 禁 force-push + 线性历史              |
-| **CI/CD 模板**  | `.github/workflows/{ci,build,deploy}.yml` + `actions/`（`build.yml` = deploy 经 `workflow_call` 调的可复用 build，正典无竞态；见 governance §4） | 有部署时      | 稳健 CD 构件见 governance §4                            |
+| **CI/CD 模板**  | `.github/workflows/{ci,build,deploy}.yml` + `actions/`（默认 `workflow_call` 串行；owner 明确选择时允许独立 build + 显式 dispatch，按清单/digest 部署；见 governance §4） | 有部署时      | 稳健 CD 构件见 governance §4                            |
 | **数据层护栏**  | `scripts/guardrails/check-{data-architecture,catalog-domains,column-locks,schema-residue,seed-idempotency}.mjs`                                  | **仅自带 DB** | governance §7/§8                                        |
 | **前端护栏**    | `scripts/guardrails/check-design-system.mjs` · `check-i18n-keys.mjs` · `audit-env.mjs`                                                           | 有对应形态    | governance §8                                           |
 
@@ -57,9 +57,10 @@
 
 ### 批 E — CD + 环境 bootstrap（governance §4/§5/§6）
 
-- tag→env（**产品仓默认 beta/v 两档**；`dev`/`varda` 为平台仓特有）；稳健 CD 构件（`tailnet-ssh-connect` 复合动作 · `@v4+ping` · 原生 ssh+rsync · sha-tag · login fallback · bootstrap `.env` · VERSION）。
+- tag→env（**产品仓默认 beta/v 两档**；`dev`/`varda` 为平台仓特有）；稳健 CD 构件（`tailnet-ssh-connect` 复合动作 · `@v4+ping` · 原生 ssh+rsync · 按所选拓扑拉 sha-tag 或清单 digest · login fallback · bootstrap `.env` · VERSION）。
 - 每部署目标一个 Environment（自带 `DEPLOY_*` + `DEPLOY_DIR` 精确 + **Required reviewers**）；ACR namespace 从 `vars`。
-- **验收**：真打一个 `beta-*` tag → CI 全绿 + 部署 + 健康校验 200（生产档 `v*.*.*` 另加必审人门）。
+- 同 run 形态保留 `workflow_call`；owner 明确选择独立形态时，tag **仅构建**，`workflow_dispatch` 选择同仓受信成功 build run/attempt，按 governance §4 校验发布清单、完整 SHA/tag/环境、artifact SHA256 和镜像 manifest digest，过环境门后按 digest 部署，禁止重建或自动部署。已有仓不自动迁移。
+- **验收**：真实 `beta-*` tag 构建成功；同 run 形态继续部署，独立形态在显式 dispatch 前须证明未连接主机/未部署。选择精确成功构建并通过校验后，部署 + 健康校验 200，版本/环境/完整 SHA 与清单一致；失败/取消 run、错 workflow/attempt、tag 移动、SHA/环境/digest 错配、清单篡改或缺失均在主机写前拒绝。主机缓存/fallback 须匹配清单，Compose `--no-build`；重试不重建，deploy/env-update/rollback 按实际目标环境互斥。生产档 `v*.*.*` 保留 owner 必审人门且审批后再次核验身份；旧式轮询仍须等待精确 tag/SHA 的构建成功。
 
 ### 批 F —（仅自带 DB）数据层（governance §7）
 
