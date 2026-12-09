@@ -92,7 +92,7 @@ PR 评审比对项，不设新机检）。实例教训：vxtpl 在 `@vxture/shar
 
 ## 4. 部署：tag → 环境 CD
 
-**部署只由 tag 触发**，前缀决定环境：
+**发布以 tag 标识版本**，前缀决定环境；部署触发方式见下方流水线拓扑：
 
 | tag               | 环境              | 门控                        |
 | ----------------- | ----------------- | --------------------------- |
@@ -104,16 +104,41 @@ PR 评审比对项，不设新机检）。实例教训：vxtpl 在 `@vxture/shar
 > **产品仓默认两档**：新建产品仓的 tag→env 集合默认 `beta-*`→beta、`v*.*.*`→production 两档；`dev-*`→develop
 > 与 `varda-*` 是**平台仓特有**行（产品仓不建 develop/varda 环境）。
 
-**CD 流水线拓扑（正典 = 可复用 build workflow）**：`deploy.yml`（tag 触发）经 `workflow_call` 调 `build.yml`
-（`needs: call-build` 取 `outputs.image_tag=sha-<short>`）——build 与 deploy 在**同一 run 内有序**，从根上消除竞态、
-无需轮询（`vxture-arda` 范本即此；caller 须显式给 `security-events: write` 否则整 run startup-fail）。**踩过的坑（必须规避）：**
+**CD 流水线拓扑（两种受支持形态）**：
 
-- **镜像 tag 一致**：deploy 用 `github.ref_name`（如 `v0.1.0`）拉取；build workflow 的 metadata **必须带
+1. **同 run 串行（现有默认）**：`deploy.yml`（tag 触发）经 `workflow_call` 调 `build.yml`，
+   `needs: call-build` 取 `outputs.image_tag=sha-<short>`，构建成功后才进入部署门。
+   `vxture-arda` 范本即此；caller 须显式给 `security-events: write`，否则整 run startup-fail。
+2. **独立构建、显式部署（按 owner 明确指令采用）**：tag 仅触发 build；成功后保留发布清单，
+   `deploy.yml` 由 `workflow_dispatch` 明确选择**同仓、受信 build workflow 的成功 run/attempt**及其清单，
+   校验后进入既有环境审批门，按已构建的**镜像 digest**部署。构建完成不等于授权上线；
+   不以 `workflow_run` 自动部署，不重新构建或重打镜像 tag。已有 `workflow_call` 仓继续受支持，
+   不因本条自动迁移其他仓或发布平台应用。
+
+**独立形态的发布清单与校验契约**：清单须绑定 repository、build workflow 身份、run ID/attempt、
+release tag/ref、**完整 commit SHA**、版本/目标环境及各 registry 的镜像 repository、manifest digest、
+镜像配置身份（版本/环境/SHA）和构建时间；扫描证据须对应同一镜像 digest，不复用其他 SHA/run 的结果。
+清单 artifact 自身 SHA256 与镜像 manifest digest 分别记录，
+不能用短 SHA tag 或 Docker image ID 代替镜像 manifest digest。部署只接受 GitHub API 可验证来源的清单，
+校验结构与输入边界，不执行清单中的脚本或接受任意仓库/下载地址；缺失、过期、重复或不匹配即拒绝，
+不回退到“最新成功构建”。审批前只读核验 producer/run/attempt、tag→完整 SHA、artifact 及 registry 身份，
+审批后写主机前再核验；tag 移动、双 registry 不完整/配置不一致、版本或环境错配均停止，禁止将 dev/beta 镜像重标为 production。
+
+构建作业不得读取部署环境密钥或连接主机；清单解析仅给所需 `actions: read`/`contents: read` 等读权限，
+生产部署密钥仅在 owner 审批后的环境 job 可用。部署与 env-update/rollback 按**实际解析的目标环境**共享互斥组，
+`cancel-in-progress: false`；不同环境互不阻塞。主机按经校验的 `repository@sha256:...` 拉取/启动，
+本地缓存与 fallback registry 仍须符合清单身份，Compose 使用 `--no-build`，不隐式构建；
+保留完整 SHA 的 `VERSION` 及已核验发布清单，健康检查核对版本/环境/SHA。重试复用同一成功构建，
+env-update/rollback 接口改造须兼容既有发布，不得静默退回浮动 tag。
+
+**踩过的坑（必须规避）：**
+
+- **镜像 tag 一致（同 run/旧式按 tag 拉取）**：deploy 用 `github.ref_name`（如 `v0.1.0`）拉取；build workflow 的 metadata **必须带
   `type=raw,value=${{ github.ref_name }}`**——semver 模式会把 `v0.1.0` 剥成 `0.1.0`，且
   `dev-*`/`beta-*`/`varda-*` 非 semver 只产出 `sha-`，没有 raw tag 会 **image not found**。
-- **build 与 deploy 的时序**：正典用 `workflow_call`（上文）在同一 run 内串起 build→deploy，无竞态。**旧式**分离
-  拓扑（独立 tag 触发的 `docker-build.yml` + deploy 轮询）仍可用但需 deploy 过审批门后**轮询等本 tag 的镜像
-  构建成功再拉**（需 `actions: read`），否则拉空——新仓一律用 `workflow_call` 正典，避开此坑。
+- **build 与 deploy 的时序**：同 run 形态用 `workflow_call` 串起 build→deploy；独立形态只选择已成功的精确
+  build run/attempt 并校验上述发布清单。**旧式**独立 tag build + deploy 轮询仍兼容，但须等待**本 tag/SHA**
+  的构建成功再拉（需 `actions: read`），不能套用任意最近成功 run；新建/迁移流水线采用上述两种形态之一。
 - **registry 与部署主机同区域**：云 ACR 的 **VPC 内网端点按区域隔离**，跨区不可达。ACR 必须建在与部署
   ECS **同 region**（否则内网 login 超时，只能走公网、慢且付费）。
 - **内存受限主机（如 2C2G）逐服务替换**：整栈一次性 `compose pull + up -d`（尤其容器改名→全量重建）会
@@ -392,9 +417,9 @@ platform 侧现状（2026-08-22 实测）：8 个持凭据 action 全部 SHA-pin
 
 - [ ] `main` 唯一长期分支；gitflow 三分支 / 晋升 / `PROMOTION_*` / `deploy-production.yml` 已清。
 - [ ] `main-ruleset` 已 apply（required checks + push 前 PR + 禁 force-push + 线性历史）。
-- [ ] `docker-build`/`deploy` = tag→env；raw tag、wait-for-build、registry 同区、逐服务 recreate 全到位。
+- [ ] build/deploy 按 tag→env；同 run 有序或显式选择成功构建并校验清单/digest；旧式等待精确 tag/SHA；registry 同区、逐服务 recreate 全到位。
 - [ ] **稳健 CD 构件**：`tailnet-ssh-connect` 复合动作 · `@v4+ping`（或 v3+retry 退避）· 原生 ssh+rsync staging ·
-      拉 sha-tag · login 多端点 fallback · bootstrap `.env` · VERSION 溯源。
+      按所选拓扑拉 sha-tag 或清单 digest · login 多端点 fallback · bootstrap `.env` · VERSION 溯源。
 - [ ] 敏感信息四层检测（push protection + gitleaks CI + pre-commit + `.gitleaks.toml`）就位；**仓公开（开发阶段）**；无误标开源残留。
 - [ ] 依赖 SCA 门：`audit` = osv-scanner（pinned 二进制 + `--config`）硬阻断 + required；基线已 triage 清零，残留经 `.osv-scanner.toml` 逐版本记名接受。
 - [ ] secret/variable **分类正确**、**层级正确**（org/repo/env）、无死值/重复。
