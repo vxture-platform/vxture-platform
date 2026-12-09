@@ -39,10 +39,18 @@ const input: OfficeSessionInput = {
   permissions: { download: true, print: true, copy: true },
 };
 const secret = "fixture-only-shared-document-server-".repeat(3);
-function token(value: unknown) {
+function token(value: Record<string, unknown>, signingSecret = secret) {
+  const now = Math.floor(Date.now() / 1000);
   const h = Buffer.from(JSON.stringify({ alg: "HS256" })).toString("base64url"),
-    p = Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${h}.${p}.${createHmac("sha256", secret).update(`${h}.${p}`).digest("base64url")}`;
+    p = Buffer.from(
+      JSON.stringify({
+        operation: "callback",
+        iat: now,
+        exp: now + 300,
+        ...value,
+      }),
+    ).toString("base64url");
+  return `${h}.${p}.${createHmac("sha256", signingSecret).update(`${h}.${p}`).digest("base64url")}`;
 }
 function fixture() {
   const rows = new Map<string, OfficeSession>();
@@ -208,6 +216,106 @@ describe("product-authorized Office", () => {
 // Durable acknowledgement belongs to the product, never to a stored URL alone.
 // ============================================================================
 describe("native save confirmation", () => {
+  it("accepts the native status notice with adjacent fields and independently signed header and body tokens", async () => {
+    const f = fixture(),
+      created = await f.service.create(caller, input),
+      now = Math.floor(Date.now() / 1000);
+    const application = {
+      key: created.editorConfig.document.key,
+      status: 1,
+      users: [caller.userId],
+      actions: [{ type: 1, userid: caller.userId }],
+    };
+    const headerToken = token({ payload: application, iat: now - 1 }),
+      bodyToken = token(application);
+    expect(headerToken).not.toBe(bodyToken);
+    await expect(
+      f.service.callback(created.sessionId, `Bearer ${headerToken}`, {
+        ...application,
+        token: bodyToken,
+      }),
+    ).resolves.toEqual({ error: 0 });
+    expect(f.deliver).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 1, saveUrl: null }),
+      expect.any(AbortSignal),
+    );
+    expect(f.rows.get(created.sessionId)?.callbackEvents).toHaveLength(1);
+  });
+
+  it.each([2, 6])(
+    "confirms native status %s body-token saves before recording a receipt",
+    async (status) => {
+      const f = fixture(),
+        created = await f.service.create(caller, input);
+      const application = {
+        key: created.editorConfig.document.key,
+        status,
+        users: [caller.userId],
+        url: "https://office.fixture.invalid/cache/native.docx",
+        forcesavetype: status === 6 ? 0 : null,
+        lastsave: 1234,
+      };
+      let release!: () => void;
+      f.deliver.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const pending = f.service.callback(created.sessionId, undefined, {
+        ...application,
+        token: token(application),
+      });
+      await vi.waitFor(() => expect(f.deliver).toHaveBeenCalledTimes(1));
+      expect(f.rows.get(created.sessionId)?.callbackEvents).toHaveLength(0);
+      release();
+      await expect(pending).resolves.toEqual({ error: 0 });
+      expect(f.deliver.mock.calls[0]?.[1]).toMatchObject({
+        status,
+        lastsave: 1234,
+        forcesavetype: status === 6 ? 0 : null,
+      });
+      expect(f.rows.get(created.sessionId)?.callbackEvents).toEqual([
+        expect.objectContaining({ status, saveUrl: null }),
+      ]);
+    },
+  );
+
+  it("retains replay identity across fresh JWT metadata, envelope and business object key order", async () => {
+    const f = fixture(),
+      created = await f.service.create(caller, input),
+      now = Math.floor(Date.now() / 1000);
+    const application = {
+      key: created.editorConfig.document.key,
+      status: 6,
+      url: "https://office.fixture.invalid/cache/native.docx",
+      actions: [{ type: 1, userid: caller.userId }],
+    };
+    await f.service.callback(created.sessionId, undefined, {
+      ...application,
+      token: token({ ...application, iat: now - 10, exp: now + 60 }),
+    });
+    const reordered = {
+      actions: [{ userid: caller.userId, type: 1 }],
+      url: application.url,
+      status: application.status,
+      key: application.key,
+    };
+    await expect(
+      f.service.callback(
+        created.sessionId,
+        `Bearer ${token({ payload: reordered, iat: now - 1, exp: now + 100 })}`,
+        {
+          ...reordered,
+          token: token({ ...reordered, iat: now, exp: now + 200 }),
+        },
+      ),
+    ).resolves.toEqual({ error: 0 });
+    expect(f.deliver).toHaveBeenCalledTimes(1);
+    expect(f.rows.get(created.sessionId)?.callbackEvents).toHaveLength(1);
+  });
+
   it("forwards only verified signed fields and acknowledges after product persistence", async () => {
     const f = fixture(),
       created = await f.service.create(caller, input);
@@ -295,7 +403,7 @@ describe("native save confirmation", () => {
     });
   });
 
-  it("rejects header/body disagreement, mixed tokens, foreign keys and untrusted save URLs", async () => {
+  it("rejects header/body disagreement, invalid body tokens, foreign keys and untrusted save URLs", async () => {
     const f = fixture(),
       created = await f.service.create(caller, input);
     const body = {
@@ -329,6 +437,119 @@ describe("native save confirmation", () => {
       ).rejects.toMatchObject({ status: 400 });
     }
     expect(f.deliver).not.toHaveBeenCalled();
+  });
+
+  it("rejects every unsigned field and nested disagreement without falling back between signatures", async () => {
+    const f = fixture(),
+      created = await f.service.create(caller, input);
+    const application = {
+      key: created.editorConfig.document.key,
+      status: 1,
+      users: [caller.userId],
+      actions: [{ type: 1, userid: caller.userId }],
+    };
+    const validHeader = `Bearer ${token({ payload: application })}`,
+      validBodyToken = token(application);
+    for (const [header, body] of [
+      [validHeader, { ...application, token: validBodyToken, unsigned: true }],
+      [
+        undefined,
+        { ...application, token: validBodyToken, operation: "download" },
+      ],
+      [
+        validHeader,
+        {
+          ...application,
+          actions: [{ type: 0, userid: caller.userId }],
+          token: validBodyToken,
+        },
+      ],
+      [
+        `Bearer ${token({ payload: { ...application, users: ["other"] } })}`,
+        { ...application, token: validBodyToken },
+      ],
+      [
+        `Bearer ${token({ payload: application }, "wrong-fixture-key")}`,
+        { ...application, token: validBodyToken },
+      ],
+      [
+        validHeader,
+        { ...application, token: token(application, "wrong-fixture-key") },
+      ],
+      ["Basic invalid", { ...application, token: validBodyToken }],
+      ["", { ...application, token: validBodyToken }],
+      [validHeader, { ...application, token: undefined }],
+      [
+        `Bearer ${token({ payload: application, unsigned: true })}`,
+        application,
+      ],
+      [
+        `Bearer ${token({ payload: { ...application, operation: "download" } })}`,
+        { ...application, operation: "download" },
+      ],
+      [
+        `Bearer ${token({ payload: { ...application, iat: 0 } })}`,
+        { ...application, iat: 0 },
+      ],
+      [
+        `Bearer ${token({ payload: { ...application, exp: 1 } })}`,
+        { ...application, exp: 1 },
+      ],
+      [
+        undefined,
+        {
+          ...application,
+          token: token({ ...application, payload: application }),
+        },
+      ],
+    ] as const) {
+      await expect(
+        f.service.callback(created.sessionId, header, body),
+      ).rejects.toMatchObject({ status: 401 });
+    }
+    expect(f.deliver).not.toHaveBeenCalled();
+    expect(f.rows.get(created.sessionId)?.callbackEvents).toHaveLength(0);
+  });
+
+  it("requires the callback operation and finite current issue/expiry metadata in every envelope", async () => {
+    const f = fixture(),
+      created = await f.service.create(caller, input),
+      now = Math.floor(Date.now() / 1000);
+    const application = { key: created.editorConfig.document.key, status: 1 };
+    for (const metadata of [
+      { operation: undefined },
+      { operation: "download" },
+      { operation: "editor-session" },
+      { iat: undefined },
+      { iat: "123" },
+      { iat: null },
+      { iat: -1 },
+      { iat: now - 0.5 },
+      { iat: now + 60 },
+      { iat: Infinity },
+      { exp: undefined },
+      { exp: "123" },
+      { exp: null },
+      { exp: now },
+      { exp: now - 1 },
+      { exp: now + 0.5 },
+      { exp: now, iat: now },
+      { exp: NaN },
+    ]) {
+      const signedFlat = token({ ...application, ...metadata }),
+        signedHeader = `Bearer ${token({ payload: application, ...metadata })}`;
+      for (const [header, body] of [
+        [undefined, { token: signedFlat }],
+        [undefined, { ...application, token: signedFlat }],
+        [signedHeader, application],
+      ] as const) {
+        await expect(
+          f.service.callback(created.sessionId, header, body),
+        ).rejects.toMatchObject({ code: "office_callback_invalid" });
+      }
+    }
+    expect(f.deliver).not.toHaveBeenCalled();
+    expect(f.rows.get(created.sessionId)?.callbackEvents).toHaveLength(0);
   });
 
   it("bounds a stalled receipt read and refuses late delivery after the callback deadline", async () => {
