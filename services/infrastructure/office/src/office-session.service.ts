@@ -203,11 +203,13 @@ export class OfficeSessionService {
       input.downloadUrl,
       origin(`https://${authority.domain}`),
     );
-    const id = randomUUID(),
-      editDeadline = new Date(this.now() + EDIT_LIMIT_MS).toISOString(),
-      leaseExpiresAt = new Date(this.now() + LEASE_MS).toISOString(),
+    // One clock sample keeps the database's save-grace bound exact across ticks.
+    const createdAt = this.now(),
+      id = randomUUID(),
+      editDeadline = new Date(createdAt + EDIT_LIMIT_MS).toISOString(),
+      leaseExpiresAt = new Date(createdAt + LEASE_MS).toISOString(),
       expiresAt = new Date(
-        this.now() + EDIT_LIMIT_MS + SAVE_GRACE_MS,
+        createdAt + EDIT_LIMIT_MS + SAVE_GRACE_MS,
       ).toISOString();
     // Product, environment and version prevent accidental cross-document sessions.
     const key = createHash("sha256")

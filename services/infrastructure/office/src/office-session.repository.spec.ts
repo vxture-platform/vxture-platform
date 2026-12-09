@@ -189,11 +189,13 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
       expect(
         await repo.authority({ ...caller, releaseChannel: "beta" }),
       ).toBeNull();
+      let clock = Date.now();
       const service = new OfficeSessionService(repo, {
         enabled: true,
         documentServerOrigin: "https://office.test",
         callbackBase: "https://platform.test",
         jwtSecret: "fixture-only-secret".repeat(3),
+        now: () => clock++,
       });
       // The runtime must explicitly bind the enrollment generation at creation.
       await expect(
@@ -214,7 +216,16 @@ CREATE TABLE metering.product_seats(subscription_id uuid,workspace_id uuid,produ
         mode: "edit",
         downloadUrl: "https://jadera.test/file",
       });
-      expect((await repo.read(session.sessionId))!.profileRevision).toBe("1");
+      const persisted = (await repo.read(session.sessionId))!;
+      expect(persisted).toMatchObject({
+        profileRevision: "1",
+        leaseExpiresAt: session.leaseExpiresAt,
+        editDeadline: session.editDeadline,
+        expiresAt: session.expiresAt,
+      });
+      expect(
+        Date.parse(persisted.expiresAt) - Date.parse(persisted.editDeadline),
+      ).toBe(15 * 60 * 1000);
       const event = {
         eventId: "event-1",
         status: 4,

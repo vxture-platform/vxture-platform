@@ -141,6 +141,27 @@ describe("Office sessions", () => {
         .digest("base64url"),
     );
   });
+  it("keeps lifecycle deadlines consistent when the clock advances between reads", async () => {
+    const f = fixture(),
+      createdAt = Date.parse("2026-12-09T04:02:35.122Z");
+    let clock = createdAt;
+    f.options.now = () => clock++;
+    const result = await f.service.create(caller, input);
+    expect(result.leaseExpiresAt).toBe(
+      new Date(createdAt + 15 * 60 * 1000).toISOString(),
+    );
+    expect(result.editDeadline).toBe(
+      new Date(createdAt + 8 * 60 * 60 * 1000).toISOString(),
+    );
+    expect(Date.parse(result.expiresAt) - Date.parse(result.editDeadline)).toBe(
+      15 * 60 * 1000,
+    );
+    expect(f.rows.get(result.sessionId)).toMatchObject({
+      leaseExpiresAt: result.leaseExpiresAt,
+      editDeadline: result.editDeadline,
+      expiresAt: result.expiresAt,
+    });
+  });
   it("binds document key across product, workspace, environment and version", async () => {
     const f = fixture(),
       first = await f.service.create(caller, input);
