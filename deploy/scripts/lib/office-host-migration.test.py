@@ -106,6 +106,16 @@ class OfficeMigration(unittest.TestCase):
                 (root / 'escape').symlink_to('/etc/passwd')
                 with self.assertRaises(m.MigrationError): m.tree_digest(root)
 
+    def test_docker_enumeration_order_does_not_change_the_reviewed_plan(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(m, 'SOURCE', Path(temp)):
+            for name in ['compose.yml', 'compose.override.yml', 'office.env', m.CONFIG]:
+                (Path(temp) / name).write_text('synthetic')
+            item = fixture()
+            first = m.source_fingerprint(item)
+            item['Mounts'].reverse()
+            item['Config']['Env'].reverse()
+            self.assertEqual(m.source_fingerprint(item), first)
+
     def test_failed_subprocess_output_never_becomes_an_error_message(self):
         response = types.SimpleNamespace(returncode=1, stdout='private secret', stderr='private secret')
         with patch.object(m.subprocess, 'run', return_value=response):

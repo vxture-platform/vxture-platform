@@ -8,6 +8,7 @@
 @date 2026-12-10
 """
 import argparse
+import copy
 import fcntl
 import hashlib
 import ipaddress
@@ -96,7 +97,10 @@ def validate(source, target_exists=False):
 
 def source_fingerprint(value):
     # Hash secret values in memory; the public plan contains only the fingerprint.
-    result = {k: value[k] for k in ['Id', 'Image', 'Config', 'HostConfig', 'Mounts']}
+    result = copy.deepcopy({k: value[k] for k in ['Id', 'Image', 'Config', 'HostConfig', 'Mounts']})
+    # Docker can enumerate mount maps in a different order on each inspection.
+    result['Mounts'].sort(key=lambda item: item['Destination'])
+    result['Config']['Env'].sort()
     result['sourceFiles'] = {name: hashlib.sha256((SOURCE / name).read_bytes()).hexdigest()
                              for name in ['compose.yml', 'compose.override.yml', 'office.env', CONFIG]}
     return digest(result)
