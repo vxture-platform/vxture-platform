@@ -64,6 +64,8 @@ function fixture(t) {
               OIDC_CLIENT_ID: "platform-api",
               OIDC_CLIENT_SECRET: CLIENT_SECRET,
               OFFICE_TRUSTED_FILE_SOURCES: "[]",
+              AUTH_SHARED_RESOURCE_TARGETS:
+                '[{"audience":"office","scope":"tool:office","mode":"customer-obo"}]',
               WORKBENCH_DESKTOP_ENABLED: "0",
               RUYIN_DESKTOP_OIDC_CLIENT_SECRET: "",
             }[key] ?? `fixture-${key.toLowerCase()}`;

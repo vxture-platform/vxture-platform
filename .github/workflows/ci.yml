@@ -820,7 +820,9 @@ jobs:
           node --test deploy/product-edge/route-snapshot.test.mjs deploy/product-edge/reconcile.test.mjs
           node deploy/product-edge/edge.itest.mjs
           node --test --test-concurrency=1 scripts/guardrails/office-env.test.mjs
+          node --test --test-concurrency=1 scripts/guardrails/resource-targets-env.test.mjs
           node deploy/nginx/office.itest.mjs
+          node deploy/nginx/shared-services.itest.mjs
           node --test --test-concurrency=1 deploy/database/verify/migration-channel.test.mjs
           edge_db="p6_edge_${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
           office_db="p6_office_${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"

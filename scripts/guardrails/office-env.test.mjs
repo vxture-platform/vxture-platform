@@ -81,6 +81,8 @@ function fixture(t) {
               OIDC_CLIENT_SECRET: "fixture-platform-api-client-secret",
               WORKBENCH_DESKTOP_ENABLED: "0",
               RUYIN_DESKTOP_OIDC_CLIENT_SECRET: "",
+              AUTH_SHARED_RESOURCE_TARGETS:
+                '[{"audience":"office","scope":"tool:office","mode":"customer-obo"}]',
               ...DEFAULTS,
             }[key] ?? `fixture-${key.toLowerCase()}`;
           return `${key}=${value}`;

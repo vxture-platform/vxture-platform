@@ -49,6 +49,7 @@ describe.runIf(RUN)("T1 token exchange — D2 coverage gate (live DB)", () => {
   let pool: Pool;
   let clients: PgOidcClientRepository;
   let service: TokenExchangeService;
+  let signingKeys: OidcKeyService;
 
   beforeAll(async () => {
     pool = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -62,6 +63,7 @@ describe.runIf(RUN)("T1 token exchange — D2 coverage gate (live DB)", () => {
       },
     } as unknown as ConstructorParameters<typeof OidcKeyService>[0];
     const keys = new OidcKeyService(config, new JwtService({}));
+    signingKeys = keys;
     service = new TokenExchangeService(pool, keys);
 
     await pool.query(
@@ -129,6 +131,80 @@ describe.runIf(RUN)("T1 token exchange — D2 coverage gate (live DB)", () => {
   it("resolves the seeded arda client's product_code via the product_id join", async () => {
     const client = await clients.findEnabledByClientId("arda");
     expect(client?.productCode).toBe("arda");
+  });
+
+  it("shared resources attest registered origins and product UUID without checking workspace subscriptions", async () => {
+    const connection = await pool.connect();
+    try {
+      await connection.query("begin");
+      await connection.query(
+        `update appoidc.oidc_clients set redirect_uris=$1::text[] where client_id='arda'`,
+        [
+          [
+            "https://shared-resource.itest.example/callback",
+            "https://shared-resource.itest.example/other",
+          ],
+        ],
+      );
+      const txService = new TokenExchangeService(
+        connection as unknown as Pool,
+        signingKeys,
+      );
+      const subjectToken = signingKeys.sign(
+        {
+          active_workspace: WS_UNCOVERED,
+          realm: "customer",
+          trusted_origins: ["https://untrusted-request.example"],
+          product_id: "00000000-0000-4000-8000-000000000099",
+        },
+        { audience: "arda", subject: `usr_${USER}`, expiresInSec: 300 },
+      );
+      const result = await txService.exchange(
+        { clientId: "arda", productCode: "arda" },
+        {
+          audience: "office",
+          subjectToken,
+          workspaceId: undefined,
+          orgId: undefined,
+        },
+      );
+      const registered = await connection.query<{
+        product_id: string;
+        release_channel: string;
+      }>(
+        "select product_id,release_channel from appoidc.oidc_clients where client_id='arda'",
+      );
+      const claims = signingKeys.verify(result.accessToken);
+      expect(claims).toMatchObject({
+        aud: "office",
+        scope: "tool:office",
+        mode: "obo",
+        act: { sub: "arda" },
+        product_id: registered.rows[0]!.product_id,
+        client_id: "arda",
+        release_channel: registered.rows[0]!.release_channel,
+        trusted_origins: ["https://shared-resource.itest.example"],
+        workspace_id: WS_UNCOVERED,
+        tenant_id: TENANT,
+      });
+      await connection.query(
+        "update appoidc.oidc_clients set redirect_uris='{}'::text[] where client_id='arda'",
+      );
+      await expect(
+        txService.exchange(
+          { clientId: "arda", productCode: "arda" },
+          {
+            audience: "office",
+            subjectToken,
+            workspaceId: undefined,
+            orgId: undefined,
+          },
+        ),
+      ).rejects.toMatchObject({ message: "invalid_client" });
+    } finally {
+      await connection.query("rollback");
+      connection.release();
+    }
   });
 
   it("service mode: subscription coverage mints a token", async () => {
