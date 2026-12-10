@@ -7,6 +7,7 @@ import {
   PROVISIONING_READ_SCOPE,
 } from "./token-exchange.service";
 import type { OidcKeyService } from "./oidc-key.service";
+import { authSchema, type VxConfigService } from "@vxture/core-config";
 
 // Unit tests (product_310 D... / product_210 T1): pool + signer are mocked;
 // the subject is the grant's request-shape validation, OBO context
@@ -18,7 +19,7 @@ interface Mocks {
   service: TokenExchangeService;
 }
 
-const build = (): Mocks => {
+const build = (resourceTargets?: string): Mocks => {
   const pool = { query: vi.fn() };
   const keys = {
     sign: vi.fn().mockReturnValue("signed.jwt.token"),
@@ -27,6 +28,17 @@ const build = (): Mocks => {
   const service = new TokenExchangeService(
     pool as unknown as import("pg").Pool,
     keys as unknown as OidcKeyService,
+    undefined,
+    resourceTargets === undefined
+      ? undefined
+      : ({
+          auth: {
+            AUTH_SHARED_RESOURCE_TARGETS:
+              authSchema.shape.AUTH_SHARED_RESOURCE_TARGETS.parse(
+                resourceTargets,
+              ),
+          },
+        } as unknown as VxConfigService),
   );
   return { pool, keys, service };
 };
@@ -370,7 +382,7 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
       expect(m.keys.sign).not.toHaveBeenCalled();
     },
   );
-  it("Office is built in and signs trusted client/channel binding without a target registration", async () => {
+  it("default shared resource signs registered product identity and origins without a second registration", async () => {
     const m = build();
     m.keys.verify.mockReturnValue({
       aud: CALLER_ARDA.clientId,
@@ -380,7 +392,20 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
     });
     m.pool.query
       .mockResolvedValueOnce({ rows: [{ tenant_id: "tenant-9" }] })
-      .mockResolvedValueOnce({ rows: [{ release_channel: "stable" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            release_channel: "stable",
+            product_id: "00000000-0000-4000-8000-000000000091",
+            redirect_uris: [
+              "https://arda.example/callback",
+              "https://arda.example/other",
+              "http://localhost:4070/callback",
+              "arda-desktop://oauth/callback",
+            ],
+          },
+        ],
+      })
       .mockResolvedValue({ rows: [] });
     await m.service.exchange(CALLER_ARDA, {
       audience: "office",
@@ -394,6 +419,8 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
         mode: "obo",
         client_id: "arda",
         release_channel: "stable",
+        product_id: "00000000-0000-4000-8000-000000000091",
+        trusted_origins: ["https://arda.example"],
       }),
       expect.objectContaining({ audience: "office", subject: "usr_123" }),
     );
@@ -407,6 +434,97 @@ describe("TokenExchangeService.exchange — OBO mode", () => {
         String(call[0]).includes("and c.realm = 'customer'"),
       ),
     ).toBe(true);
+  });
+  it("uses the same customer-only flow for an explicitly configured resource without platform code changes", async () => {
+    const m = build(
+      '[{"audience":"spatial","scope":"tool:spatial","mode":"customer-obo"}]',
+    );
+    m.keys.verify.mockReturnValue({
+      aud: "arda",
+      sub: "usr_123",
+      active_workspace: "ws-9",
+    });
+    m.pool.query
+      .mockResolvedValueOnce({ rows: [{ tenant_id: "tenant-9" }] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            release_channel: "beta",
+            product_id: "00000000-0000-4000-8000-000000000091",
+            redirect_uris: ["https://beta.arda.example/callback"],
+          },
+        ],
+      })
+      .mockResolvedValue({ rows: [] });
+    await m.service.exchange(CALLER_ARDA, {
+      audience: "spatial",
+      subjectToken: "raw.user.token",
+      workspaceId: undefined,
+      orgId: undefined,
+    });
+    expect(m.keys.sign.mock.calls[0]?.[0]).toMatchObject({
+      act: { sub: "arda" },
+      scope: "tool:spatial",
+      mode: "obo",
+      release_channel: "beta",
+      trusted_origins: ["https://beta.arda.example"],
+    });
+    expect(m.keys.sign.mock.calls[0]?.[1]).toMatchObject({
+      audience: "spatial",
+    });
+    expect(
+      m.pool.query.mock.calls.some((call) =>
+        String(call[0]).includes(" as covered"),
+      ),
+    ).toBe(false);
+  });
+  it.each([
+    {
+      product_id: "not-a-product-uuid",
+      redirect_uris: ["https://arda.example/callback"],
+    },
+    { product_id: "00000000-0000-4000-8000-000000000091", redirect_uris: [] },
+    {
+      product_id: "00000000-0000-4000-8000-000000000091",
+      redirect_uris: ["http://localhost/callback"],
+    },
+  ])(
+    "rejects unusable registered source metadata without issuing a partially trusted token %j",
+    async (metadata) => {
+      const m = build();
+      m.keys.verify.mockReturnValue({
+        aud: "arda",
+        sub: "usr_123",
+        active_workspace: "ws-9",
+      });
+      m.pool.query
+        .mockResolvedValueOnce({ rows: [{ tenant_id: "tenant-9" }] })
+        .mockResolvedValueOnce({
+          rows: [{ release_channel: "stable", ...metadata }],
+        });
+      await expect(
+        m.service.exchange(CALLER_ARDA, {
+          audience: "office",
+          subjectToken: "raw.user.token",
+          workspaceId: undefined,
+          orgId: undefined,
+        }),
+      ).rejects.toMatchObject({ message: "invalid_client" });
+      expect(m.keys.sign).not.toHaveBeenCalled();
+    },
+  );
+  it("an explicit empty resource policy disables the built-in identity", async () => {
+    const m = build("[]");
+    m.pool.query.mockResolvedValue({ rows: [] });
+    await expect(
+      m.service.exchange(CALLER_ARDA, {
+        audience: "office",
+        subjectToken: "raw.user.token",
+        workspaceId: undefined,
+        orgId: undefined,
+      }),
+    ).rejects.toMatchObject({ message: "invalid_target" });
+    expect(m.keys.sign).not.toHaveBeenCalled();
   });
   it("Office still rejects an unavailable calling product client", async () => {
     const m = build();

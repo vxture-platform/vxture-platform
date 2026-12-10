@@ -49,6 +49,13 @@ import {
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { OidcKeyService } from "./oidc-key.service";
+// ⚠️ Cross-layer reference: shared-resource trust policy is infrastructure configuration.
+import { VxConfigService } from "@vxture/core-config";
+import {
+  defaultResourceTargets,
+  trustedProductOrigins,
+  type SharedResourceTarget,
+} from "./resource-targets";
 import { OPERATIONS_PG_POOL } from "../operations.pool";
 // ⚠️ 跨层引用: IAM persists live product operations authority.
 import {
@@ -203,6 +210,7 @@ export interface TokenExchangeResult {
 @Injectable()
 export class TokenExchangeService {
   private readonly logger = new Logger(TokenExchangeService.name);
+  private readonly resourceTargets: readonly SharedResourceTarget[];
 
   constructor(
     @Inject(COMMERCE_PG_POOL) private readonly pool: Pool,
@@ -210,7 +218,13 @@ export class TokenExchangeService {
     @Optional()
     @Inject(OPERATIONS_PG_POOL)
     private readonly executionPool?: Pool,
-  ) {}
+    @Optional()
+    @Inject(VxConfigService)
+    config?: VxConfigService,
+  ) {
+    this.resourceTargets =
+      config?.auth.AUTH_SHARED_RESOURCE_TARGETS ?? defaultResourceTargets();
+  }
 
   /** @param caller Authenticated product client. @param req Explicit operations fields. @param employee Verified employee/session or null. @param checkSession IdP live session check. @returns Restricted service token. */
   async exchangeOperations(
@@ -275,8 +289,11 @@ export class TokenExchangeService {
     if (req.scope === PROVISIONING_READ_SCOPE) {
       return this.exchangeProvisioningReader(caller, req);
     }
-    // Office never issues unattended authority, including platform-caller grants.
-    if (req.audience === "office" && !req.subjectToken) {
+    const sharedResource = this.resourceTargets.find(
+      (target) => target.audience === req.audience,
+    );
+    // Shared resources never acquire unattended or platform-caller authority.
+    if (sharedResource && !req.subjectToken) {
       throw new BadRequestException("invalid_request");
     }
     // Operator-OBO (product_250 M-1, batch B): a workforce-realm RP (admin —
@@ -287,7 +304,7 @@ export class TokenExchangeService {
     if (req.subjectToken) {
       const subjClaims = this.tryVerify(req.subjectToken);
       if (
-        req.audience === "office" &&
+        sharedResource &&
         (subjClaims?.["userType"] === "operator" ||
           (subjClaims?.["realm"] !== undefined &&
             subjClaims["realm"] !== "customer"))
@@ -320,7 +337,9 @@ export class TokenExchangeService {
     if (!req.audience) {
       throw new BadRequestException("invalid_request");
     }
-    const target = await this.resolveTargetProductCode(req.audience);
+    const target =
+      sharedResource?.audience ??
+      (await this.resolveTargetProductCode(req.audience));
     if (!target) {
       throw new BadRequestException("invalid_target");
     }
@@ -330,8 +349,11 @@ export class TokenExchangeService {
       : await this.resolveServiceContext(caller.productCode, req);
 
     const lifecycleClient =
-      target === PLATFORM_S2S_AUDIENCE || target === "office"
-        ? await this.resolveLifecycleClient(caller, target === "office")
+      target === PLATFORM_S2S_AUDIENCE || sharedResource
+        ? await this.resolveLifecycleClient(
+            caller,
+            sharedResource !== undefined,
+          )
         : undefined;
     // Explicit jti (rather than letting sign() generate one internally) so
     // the audit record below cites the exact id the issued token carries.
@@ -344,7 +366,7 @@ export class TokenExchangeService {
         tenant_id: context.tenantId,
         workspace_id: context.workspaceId,
         mode: context.mode,
-        scope: `tool:${target}`,
+        scope: sharedResource?.scope ?? `tool:${target}`,
       },
       {
         audience: target,
@@ -440,27 +462,54 @@ export class TokenExchangeService {
   /**
    * Resolve channel from the authenticated registered client, never from request data.
    * @param caller - The confidential client already authenticated by the token endpoint.
-   * @param customerOnly - Restrict Office admission to the existing customer client.
+   * @param sharedResource - Bind shared-service admission to trusted customer metadata.
    * @returns Signed claim fields bound to its current active product registration.
    * @throws {BadRequestException} If the registration is missing or invalid.
    */
   private async resolveLifecycleClient(
     caller: TokenExchangeCaller,
-    customerOnly = false,
-  ): Promise<{ client_id: string; release_channel: string }> {
-    const result = await this.pool.query<{ release_channel: string }>(
-      `select c.release_channel from appoidc.oidc_clients c
+    sharedResource = false,
+  ): Promise<{
+    client_id: string;
+    release_channel: string;
+    product_id?: string;
+    trusted_origins?: string[];
+  }> {
+    const result = await this.pool.query<{
+      release_channel: string;
+      product_id?: string;
+      redirect_uris?: string[];
+    }>(
+      `select c.release_channel${sharedResource ? ",p.id as product_id,c.redirect_uris" : ""} from appoidc.oidc_clients c
         join product.products p on p.id = c.product_id
         where c.client_id = $1 and p.product_code = $2
           and c.status = 'active' and c.client_kind = 'product'
           and c.token_endpoint_auth_method <> 'none'
-          ${customerOnly ? "and c.realm = 'customer'" : ""}
+          ${sharedResource ? "and c.realm = 'customer'" : ""}
           and p.status = 'active' and p.deleted_at is null`,
       [caller.clientId, caller.productCode],
     );
     const channel = result.rows[0]?.release_channel;
     if (!channel || !["stable", "beta", "canary"].includes(channel))
       throw new BadRequestException("invalid_client");
+    if (sharedResource) {
+      const productId = result.rows[0]?.product_id;
+      const origins = trustedProductOrigins(result.rows[0]?.redirect_uris);
+      if (
+        !productId ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+          productId,
+        ) ||
+        !origins
+      )
+        throw new BadRequestException("invalid_client");
+      return {
+        client_id: caller.clientId,
+        release_channel: channel,
+        product_id: productId,
+        trusted_origins: origins,
+      };
+    }
     return { client_id: caller.clientId, release_channel: channel };
   }
 
@@ -851,9 +900,8 @@ export class TokenExchangeService {
   }
 
   /**
-   * Office is a built-in adapter audience, not a login client or catalog good.
-   * Its caller still passes customer OBO and lifecycle-client checks above.
-   * Other audiences keep their existing resolution order:
+   * Shared-resource supply identities are resolved separately by configuration.
+   * Existing commercial and management audiences retain their resolution order:
    *
    *   1. an active catalog product   — the C1 case: `aud` = 产品码, and the
    *      product row carries the "does it still count" semantics (a
@@ -878,7 +926,6 @@ export class TokenExchangeService {
   private async resolveTargetProductCode(
     audience: string,
   ): Promise<string | null> {
-    if (audience === "office") return "office";
     const res = await this.pool.query<{ product_code: string }>(
       `select product_code from product.products
         where product_code = $1 and status = 'active' and deleted_at is null`,

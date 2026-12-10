@@ -1710,11 +1710,101 @@ function auditWorkbenchDesktop() {
   return issues;
 }
 
+/**
+ * Check bounded shared-resource identity configuration without logging its value.
+ * @returns {ReturnType<typeof diagnostic>[]} Configuration diagnostics.
+ */
+function auditSharedResourceTargets() {
+  const results = [];
+  const reserved = new Set([
+    "vxture",
+    "atlas",
+    "runos",
+    "accounts",
+    "auth",
+    "website",
+    "console",
+    "admin",
+    "opera",
+    "arche",
+    "gateway",
+    "platform-api",
+    "ruyin-desktop",
+  ]);
+  const key = "AUTH_SHARED_RESOURCE_TARGETS";
+  for (const file of [
+    `${WORKER_DIR}/.env.auth-bff.example`,
+    `${RUNTIME_DIR}/.env.auth-bff`,
+  ]) {
+    const env = parseEnvFile(file);
+    if (!env.exists) continue;
+    const entries = env.byKey.get(key);
+    // Older deployments keep the exact already-deployed Office default until configured.
+    if (!entries && file.endsWith(".example")) {
+      results.push(
+        diagnostic(
+          "error",
+          "env/shared-resource-targets",
+          `${key} must be declared in the managed template.`,
+          file,
+        ),
+      );
+      continue;
+    }
+    if (!entries) continue;
+    let valid = entries.length === 1;
+    if (valid) {
+      try {
+        const raw = entries[0].value
+          .trim()
+          .replace(/^(?:"(.*)"|'(.*)')$/u, "$1$2");
+        const targets = JSON.parse(raw);
+        valid =
+          raw.length <= 8192 && Array.isArray(targets) && targets.length <= 32;
+        const seen = new Set();
+        if (valid)
+          for (const target of targets) {
+            if (
+              !target ||
+              typeof target !== "object" ||
+              Array.isArray(target) ||
+              Object.keys(target).sort().join(",") !== "audience,mode,scope" ||
+              typeof target.audience !== "string" ||
+              !/^[a-z][a-z0-9-]{0,63}$/u.test(target.audience) ||
+              target.mode !== "customer-obo" ||
+              target.scope !== `tool:${target.audience}` ||
+              reserved.has(target.audience) ||
+              seen.has(target.audience)
+            ) {
+              valid = false;
+              break;
+            }
+            seen.add(target.audience);
+          }
+      } catch {
+        valid = false;
+      }
+    }
+    if (!valid)
+      results.push(
+        diagnostic(
+          "error",
+          "env/shared-resource-targets",
+          `${key} requires unique, bounded customer OBO resource identities with exact scopes.`,
+          file,
+        ),
+      );
+  }
+  return results;
+}
+
+/** Collect all environment ownership and trust-policy diagnostics. */
 function audit() {
   return [
     ...ENV_FILE_RULES.flatMap(auditEnvFileRule),
     ...auditRuntimeSecretFiles(),
     ...auditOfficeEnvironment(),
+    ...auditSharedResourceTargets(),
     ...auditDeployBundleRealRuntimeFiles(),
     ...auditCompose(),
     ...auditWorkbenchDesktop(),

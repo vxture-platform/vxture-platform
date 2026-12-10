@@ -11,10 +11,73 @@
 import { z } from "zod";
 
 // ============================================================================
+// Resource identities are trust configuration, never product entitlements.
+// ============================================================================
+const reservedResourceAudiences = new Set([
+  "vxture",
+  "atlas",
+  "runos",
+  "accounts",
+  "auth",
+  "website",
+  "console",
+  "admin",
+  "opera",
+  "arche",
+  "gateway",
+  "platform-api",
+  "ruyin-desktop",
+]);
+const resourceTargetSchema = z
+  .object({
+    audience: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u),
+    scope: z.string().regex(/^tool:[a-z][a-z0-9-]{0,63}$/u),
+    mode: z.literal("customer-obo"),
+  })
+  .strict();
+const sharedResourceTargetsSchema = z
+  .string()
+  .max(8192)
+  .default(
+    '[{"audience":"office","scope":"tool:office","mode":"customer-obo"}]',
+  )
+  .transform((raw, context): unknown => {
+    try {
+      return JSON.parse(raw) as unknown;
+    } catch {
+      context.addIssue({
+        code: "custom",
+        message: "Shared resource targets require valid JSON",
+      });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.array(resourceTargetSchema).max(32))
+  .superRefine((targets, context) => {
+    const seen = new Set<string>();
+    for (const [index, target] of targets.entries()) {
+      if (
+        seen.has(target.audience) ||
+        reservedResourceAudiences.has(target.audience) ||
+        target.scope !== `tool:${target.audience}`
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: [index],
+          message: "Duplicate, reserved, or mismatched resource target",
+        });
+      }
+      seen.add(target.audience);
+    }
+  });
+
+// ============================================================================
 // Auth Schema  (JWT + Session)
 // ============================================================================
 
 export const authSchema = z.object({
+  /** Bounded target identities; no per-product capability grants or service mode. */
+  AUTH_SHARED_RESOURCE_TARGETS: sharedResourceTargetsSchema,
   /** Access token signing secret, must be ≥ 32 random characters in production */
   JWT_SECRET: z
     .string()

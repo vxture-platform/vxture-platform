@@ -13,6 +13,34 @@ const BASE = {
 };
 
 describe("authSchema · 两把内部口令各自穿过域 parse", () => {
+  it("retains the existing shared resource identity default without introducing capability grants", () => {
+    expect(authSchema.parse(BASE).AUTH_SHARED_RESOURCE_TARGETS).toEqual([
+      { audience: "office", scope: "tool:office", mode: "customer-obo" },
+    ]);
+    expect(
+      authSchema.parse({ ...BASE, AUTH_SHARED_RESOURCE_TARGETS: "[]" })
+        .AUTH_SHARED_RESOURCE_TARGETS,
+    ).toEqual([]);
+  });
+  it.each([
+    "not-json",
+    "{}",
+    "null",
+    "",
+    '[{"audience":"*","scope":"tool:*","mode":"customer-obo"}]',
+    '[{"audience":"office","scope":"tool:spatial","mode":"customer-obo"}]',
+    '[{"audience":"office","scope":"tool:office","mode":"service"}]',
+    '[{"audience":"atlas","scope":"tool:atlas","mode":"customer-obo"}]',
+    '[{"audience":"office","scope":"tool:office","mode":"customer-obo","products":["arda"]}]',
+    '[{"audience":"office","scope":"tool:office","mode":"customer-obo"},{"audience":"office","scope":"tool:office","mode":"customer-obo"}]',
+  ])(
+    "rejects expanded or ambiguous shared resource configuration %s",
+    (raw) => {
+      expect(() =>
+        authSchema.parse({ ...BASE, AUTH_SHARED_RESOURCE_TARGETS: raw }),
+      ).toThrow();
+    },
+  );
   it("preserves optional voucher claim keys without deriving them from JWT secrets", () => {
     const input = {
       VOUCHER_CLAIM_ACTIVE_KEY: "k1",
