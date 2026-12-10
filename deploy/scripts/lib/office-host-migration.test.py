@@ -33,7 +33,7 @@ def fixture():
                        'Healthcheck': {'Test': ['CMD', 'health'], 'Interval': 30000000000, 'Timeout': 5000000000, 'StartPeriod': 60000000000, 'Retries': 5}},
             'HostConfig': {'Privileged': False, 'Devices': [], 'Links': [], 'Memory': 6442450944,
                            'NanoCpus': 2000000000, 'ShmSize': 1073741824,
-                           'PortBindings': {'80/tcp': [{'HostIp': '100.76.219.48', 'HostPort': '3130'}]},
+                           'PortBindings': {'80/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '3130'}]},
                            'RestartPolicy': {'Name': 'unless-stopped'}},
             'NetworkSettings': {'Networks': {'jadera-office-validation': {}}},
             'Mounts': [{'Type': 'bind', 'Source': str(m.SOURCE / name), 'Destination': target, 'RW': True}
@@ -62,7 +62,7 @@ class OfficeMigration(unittest.TestCase):
         for change in ['image', 'port', 'privilege', 'bind', 'secret']:
             item = fixture()
             if change == 'image': item['Config']['Image'] = 'other-image'
-            if change == 'port': item['HostConfig']['PortBindings']['80/tcp'][0]['HostPort'] = '3131'
+            if change == 'port': item['HostConfig']['PortBindings']['80/tcp'][0]['HostPort'] = '0'
             if change == 'privilege': item['HostConfig']['Privileged'] = True
             if change == 'bind': item['Mounts'][0]['Source'] = '/other/data'
             if change == 'secret': item['Config']['Env'].append('JWT_SECRET=bad\nvalue')
@@ -79,7 +79,7 @@ class OfficeMigration(unittest.TestCase):
         self.assertEqual(service['hostname'], item['Config']['Hostname'])
         self.assertEqual(service['mem_limit'], item['HostConfig']['Memory'])
         self.assertEqual(service['cpus'], 2)
-        self.assertEqual(service['ports'], ['100.76.219.48:3130:80'])
+        self.assertEqual(service['ports'], [{'target': 80, 'published': '3130', 'host_ip': '127.0.0.1', 'protocol': 'tcp'}])
         self.assertEqual(config['volumes']['office-fonts'], {'external': True, 'name': 'existing-font-volume'})
         self.assertTrue(all('/srv/md0/bidproposal' not in str(v) for v in service['volumes']))
         self.assertNotIn('synthetic-private', json.dumps(config))

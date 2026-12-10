@@ -10,6 +10,7 @@
 import argparse
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -72,7 +73,13 @@ def validate(source, target_exists=False):
     require(not host['Privileged'] and not host.get('Devices') and not host.get('Links'), 'UNREVIEWED_HOST_OPTIONS')
     require(host['RestartPolicy']['Name'] == 'unless-stopped', 'RESTART_POLICY_DRIFT')
     require(set(host['PortBindings']) == {'80/tcp'}, 'PORT_DRIFT')
-    require(host['PortBindings']['80/tcp'] == [{'HostIp': '100.76.219.48', 'HostPort': '3130'}], 'PORT_DRIFT')
+    bindings = host['PortBindings']['80/tcp']
+    require(isinstance(bindings, list) and len(bindings) == 1, 'PORT_DRIFT')
+    try:
+        ipaddress.ip_address(bindings[0]['HostIp'])
+        require(str(int(bindings[0]['HostPort'])) == bindings[0]['HostPort'] and 1 <= int(bindings[0]['HostPort']) <= 65535, 'PORT_DRIFT')
+    except (ValueError, KeyError):
+        raise MigrationError('PORT_DRIFT') from None
     require(set(source['NetworkSettings']['Networks']) == {'jadera-office-validation'}, 'NETWORK_DRIFT')
     mounts = {m['Destination']: m for m in source['Mounts']}
     require(set(mounts) == set(BINDS.values()) | {CONFIG_TARGET, FONT_TARGET}, 'MOUNT_DRIFT')
@@ -103,7 +110,9 @@ def compose(source, fonts):
                 {'type': 'volume', 'source': 'office-fonts', 'target': FONT_TARGET}]
     service = {'image': IMAGE, 'container_name': NEW, 'hostname': source['Config']['Hostname'],
                'restart': 'unless-stopped', 'env_file': [{'path': str(TARGET / 'etc' / 'engine.env'), 'format': 'raw'}],
-               'ports': ['100.76.219.48:3130:80'], 'volumes': volumes, 'networks': ['office'],
+               'ports': [{'target': 80, 'published': host['PortBindings']['80/tcp'][0]['HostPort'],
+                          'host_ip': host['PortBindings']['80/tcp'][0]['HostIp'], 'protocol': 'tcp'}],
+               'volumes': volumes, 'networks': ['office'],
                'mem_limit': host['Memory'], 'shm_size': host['ShmSize'], 'cpus': host['NanoCpus'] / 1e9,
                'entrypoint': source['Config'].get('Entrypoint'), 'command': source['Config'].get('Cmd')}
     health = source['Config'].get('Healthcheck')
@@ -156,8 +165,11 @@ def prepare(expected):
         require(item.is_file() and not item.is_symlink(), 'SOURCE_CONFIG_MISSING')
         shutil.copyfile(item, TARGET / 'backups' / filename)
         os.chmod(TARGET / 'backups' / filename, 0o600)
-    shutil.copyfile(SOURCE / CONFIG, TARGET / 'etc' / CONFIG)
-    os.chmod(TARGET / 'etc' / CONFIG, 0o600)
+    # Preserve the original read permissions: docservice workers must still read
+    # this existing non-secret configuration after the root entrypoint exits.
+    shutil.copy2(SOURCE / CONFIG, TARGET / 'etc' / CONFIG)
+    config_owner = (SOURCE / CONFIG).stat()
+    os.chown(TARGET / 'etc' / CONFIG, config_owner.st_uid, config_owner.st_gid)
     descriptor = os.open(TARGET / 'etc' / 'engine.env', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, 'w') as output:
         output.write('\n'.join(source['Config']['Env']) + '\n')
