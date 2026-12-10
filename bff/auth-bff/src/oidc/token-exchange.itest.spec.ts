@@ -23,10 +23,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { JwtService } from "@nestjs/jwt";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { PgOidcClientRepository } from "@vxture/service-iam";
 import { OidcKeyService } from "./oidc-key.service";
-import { TokenExchangeService } from "./token-exchange.service";
+import {
+  TokenExchangeService,
+  type TokenExchangeRequest,
+} from "./token-exchange.service";
 
 const RUN = process.env.AUTH_ITEST === "1";
 
@@ -336,3 +339,322 @@ describe.runIf(RUN)("T1 token exchange — D2 coverage gate (live DB)", () => {
     ).rejects.toMatchObject({ message: "invalid_target" });
   });
 });
+
+// ============================================================================
+// Shared-resource identity runs against a disposable CI database, without seeds.
+// ============================================================================
+const SHARED_RESOURCE_URL = process.env.SHARED_RESOURCE_PG_ITEST_URL;
+if (SHARED_RESOURCE_URL) {
+  const adminUrl = new URL(SHARED_RESOURCE_URL);
+  if (
+    process.env.CI !== "true" ||
+    !["postgres:", "postgresql:"].includes(adminUrl.protocol) ||
+    !["localhost", "127.0.0.1", "[::1]"].includes(adminUrl.hostname) ||
+    adminUrl.pathname !== "/postgres" ||
+    adminUrl.hash
+  )
+    throw new Error(
+      "Shared-resource integration requires CI loopback PostgreSQL",
+    );
+}
+
+describe.runIf(Boolean(SHARED_RESOURCE_URL))(
+  "shared-resource registered identity (isolated real PostgreSQL)",
+  () => {
+    const database = `auth_shared_${randomUUID().replaceAll("-", "")}`;
+    const productId = "00000000-0000-4000-8000-0000000a0001";
+    const foreignProductId = "00000000-0000-4000-8000-0000000a0002";
+    const tenantId = "00000000-0000-4000-8000-0000000a0003";
+    const workspaceId = "00000000-0000-4000-8000-0000000a0004";
+    const userId = "00000000-0000-4000-8000-0000000a0005";
+    let admin: Pool | undefined;
+    let databaseCreated = false;
+    let pool: Pool | undefined;
+    let keys: OidcKeyService;
+
+    beforeAll(async () => {
+      admin = new Pool({
+        connectionString: SHARED_RESOURCE_URL,
+        max: 2,
+        connectionTimeoutMillis: 3000,
+      });
+      await admin.query(`CREATE DATABASE "${database}"`);
+      databaseCreated = true;
+      const target = new URL(SHARED_RESOURCE_URL!);
+      target.pathname = `/${database}`;
+      pool = new Pool({
+        connectionString: target.href,
+        max: 2,
+        connectionTimeoutMillis: 3000,
+      });
+      const config = {
+        auth: {
+          OIDC_ALGORITHM: "RS256" as const,
+          OIDC_ISSUER: "https://shared-resource.itest.invalid",
+          OIDC_ACTIVE_KID: "shared-resource-ci-key",
+          OIDC_SIGNING_PRIVATE_KEY: rsaPrivatePem(),
+        },
+      } as unknown as ConstructorParameters<typeof OidcKeyService>[0];
+      keys = new OidcKeyService(config, new JwtService({}));
+      expect(keys.isReady()).toBe(true);
+      await pool.query(`
+        CREATE SCHEMA product;
+        CREATE SCHEMA appoidc;
+        CREATE SCHEMA tenancy;
+        CREATE SCHEMA support;
+        CREATE TABLE product.products (
+          id uuid PRIMARY KEY, product_code text NOT NULL UNIQUE,
+          status text NOT NULL, deleted_at timestamptz
+        );
+        CREATE TABLE appoidc.oidc_clients (
+          client_id text PRIMARY KEY, product_id uuid NOT NULL REFERENCES product.products(id),
+          status text NOT NULL, client_kind text NOT NULL, realm text NOT NULL,
+          release_channel text NOT NULL, token_endpoint_auth_method text NOT NULL,
+          redirect_uris text[] NOT NULL
+        );
+        CREATE TABLE tenancy.workspaces (
+          id uuid PRIMARY KEY, tenant_id uuid NOT NULL, deleted_at timestamptz
+        );
+        CREATE TABLE support.audit_logs (
+          actor_type text NOT NULL, actor_id uuid NOT NULL, action text NOT NULL,
+          result text NOT NULL, resource_type text NOT NULL, resource_id text NOT NULL,
+          after jsonb NOT NULL, created_at timestamptz NOT NULL
+        );
+      `);
+      await pool.query(
+        "INSERT INTO product.products(id,product_code,status) VALUES($1,'arda','active'),($2,'foreign','active')",
+        [productId, foreignProductId],
+      );
+      await pool.query(
+        "INSERT INTO tenancy.workspaces(id,tenant_id) VALUES($1,$2)",
+        [workspaceId, tenantId],
+      );
+      for (const [client, product, channel, realm, status, origins] of [
+        [
+          "arda",
+          productId,
+          "stable",
+          "customer",
+          "active",
+          [
+            "https://stable.itest.example/callback",
+            "https://stable.itest.example/other",
+            "http://localhost/callback",
+            "arda-desktop://callback",
+          ],
+        ],
+        [
+          "arda-beta",
+          productId,
+          "beta",
+          "customer",
+          "active",
+          ["https://beta.itest.example/callback"],
+        ],
+        [
+          "arda-disabled",
+          productId,
+          "stable",
+          "customer",
+          "inactive",
+          ["https://disabled.itest.example/callback"],
+        ],
+        [
+          "arda-workforce",
+          productId,
+          "stable",
+          "workforce",
+          "active",
+          ["https://workforce.itest.example/callback"],
+        ],
+        [
+          "arda-foreign",
+          foreignProductId,
+          "stable",
+          "customer",
+          "active",
+          ["https://foreign.itest.example/callback"],
+        ],
+      ] as const)
+        await pool.query(
+          `INSERT INTO appoidc.oidc_clients
+            (client_id,product_id,release_channel,realm,status,client_kind,token_endpoint_auth_method,redirect_uris)
+           VALUES($1,$2,$3,$4,$5,'product','client_secret_basic',$6::text[])`,
+          [client, product, channel, realm, status, [...origins]],
+        );
+    }, 30000);
+
+    afterAll(async () => {
+      try {
+        await pool?.end();
+        if (databaseCreated && admin) {
+          if (!/^auth_shared_[a-f0-9]{32}$/u.test(database))
+            throw new Error("Unexpected shared-resource database boundary");
+          await admin.query(`DROP DATABASE "${database}"`);
+          databaseCreated = false;
+          const remaining = await admin.query<{ present: boolean }>(
+            "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname=$1) AS present",
+            [database],
+          );
+          expect(remaining.rows[0]?.present).toBe(false);
+          console.info("Shared-resource isolated database cleaned", database);
+        }
+      } finally {
+        await admin?.end();
+      }
+    }, 30000);
+
+    function subject(
+      client = "arda",
+      claims: Record<string, unknown> = {},
+      ttl = 300,
+    ) {
+      return keys.sign(
+        {
+          realm: "customer",
+          active_workspace: workspaceId,
+          active_org: tenantId,
+          trusted_origins: ["https://self-reported.invalid"],
+          product_id: foreignProductId,
+          release_channel: "canary",
+          ...claims,
+        },
+        { audience: client, subject: `usr_${userId}`, expiresInSec: ttl },
+      );
+    }
+    function request(subjectToken: string | undefined): TokenExchangeRequest {
+      return {
+        audience: "office",
+        subjectToken,
+        workspaceId: undefined,
+        orgId: undefined,
+      };
+    }
+
+    it("mints registered product metadata without any commercial schema or coverage", async () => {
+      const service = new TokenExchangeService(pool!, keys);
+      const result = await service.exchange(
+        { clientId: "arda", productCode: "arda" },
+        request(subject()),
+      );
+      const claims = keys.verify(result.accessToken);
+      expect(claims).toMatchObject({
+        aud: "office",
+        scope: "tool:office",
+        mode: "obo",
+        sub: `usr_${userId}`,
+        act: { sub: "arda" },
+        product_id: productId,
+        client_id: "arda",
+        release_channel: "stable",
+        trusted_origins: ["https://stable.itest.example"],
+        workspace_id: workspaceId,
+        tenant_id: tenantId,
+      });
+      expect(Number(claims["exp"]) - Number(claims["iat"])).toBe(300);
+      const commercial = await pool!.query<{ absent: boolean }>(
+        "SELECT to_regnamespace('metering') IS NULL AND to_regnamespace('provisioning') IS NULL AS absent",
+      );
+      expect(commercial.rows[0]?.absent).toBe(true);
+      const audit = await pool!.query<{ after: Record<string, unknown> }>(
+        "SELECT after FROM support.audit_logs WHERE resource_id=$1",
+        [claims["jti"]],
+      );
+      expect(audit.rows).toHaveLength(1);
+      expect(audit.rows[0]?.after).toMatchObject({
+        caller_product: "arda",
+        target_product: "office",
+        mode: "obo",
+      });
+    });
+
+    it("uses only the authenticated beta client's registered origins and channel", async () => {
+      const result = await new TokenExchangeService(pool!, keys).exchange(
+        { clientId: "arda-beta", productCode: "arda" },
+        request(subject("arda-beta")),
+      );
+      expect(keys.verify(result.accessToken)).toMatchObject({
+        product_id: productId,
+        client_id: "arda-beta",
+        release_channel: "beta",
+        trusted_origins: ["https://beta.itest.example"],
+      });
+    });
+
+    it("rejects registration with no trusted HTTPS source without changing other fixtures", async () => {
+      const connection = await pool!.connect();
+      try {
+        await connection.query("BEGIN");
+        await connection.query(
+          "UPDATE appoidc.oidc_clients SET redirect_uris=$1::text[] WHERE client_id='arda'",
+          [["http://localhost/callback", "arda-desktop://callback"]],
+        );
+        const service = new TokenExchangeService(
+          connection as unknown as Pool,
+          keys,
+        );
+        await expect(
+          service.exchange(
+            { clientId: "arda", productCode: "arda" },
+            request(subject()),
+          ),
+        ).rejects.toMatchObject({ message: "invalid_client" });
+      } finally {
+        await connection.query("ROLLBACK");
+        connection.release();
+      }
+    });
+
+    it.each([
+      ["arda-disabled", "invalid_client"],
+      ["arda-foreign", "invalid_client"],
+      ["arda-workforce", "invalid_client"],
+    ])(
+      "rejects disabled, foreign-product or workforce client %s",
+      async (clientId, message) => {
+        await expect(
+          new TokenExchangeService(pool!, keys).exchange(
+            { clientId, productCode: "arda" },
+            request(subject(clientId)),
+          ),
+        ).rejects.toMatchObject({ message });
+      },
+    );
+
+    it("rejects a subject issued for another client", async () => {
+      await expect(
+        new TokenExchangeService(pool!, keys).exchange(
+          { clientId: "arda", productCode: "arda" },
+          request(subject("arda-beta")),
+        ),
+      ).rejects.toMatchObject({ message: "invalid_request" });
+    });
+
+    it("rejects a workforce subject even when the registered product client is customer", async () => {
+      await expect(
+        new TokenExchangeService(pool!, keys).exchange(
+          { clientId: "arda", productCode: "arda" },
+          request(subject("arda", { realm: "workforce" })),
+        ),
+      ).rejects.toMatchObject({ message: "invalid_request" });
+    });
+
+    it("rejects an expired subject token signed by the real identity key", async () => {
+      await expect(
+        new TokenExchangeService(pool!, keys).exchange(
+          { clientId: "arda", productCode: "arda" },
+          request(subject("arda", {}, -60)),
+        ),
+      ).rejects.toMatchObject({ message: "invalid_request" });
+    });
+
+    it("never issues unattended shared-service authority without a subject token", async () => {
+      await expect(
+        new TokenExchangeService(pool!, keys).exchange(
+          { clientId: "arda", productCode: "arda" },
+          request(undefined),
+        ),
+      ).rejects.toMatchObject({ message: "invalid_request" });
+    });
+  },
+);

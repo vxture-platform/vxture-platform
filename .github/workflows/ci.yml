@@ -803,6 +803,7 @@ jobs:
           bash deploy/scripts/lib/migration-plan.test.sh
           bash deploy/scripts/lib/customer-portal-deploy.test.sh
           node --test scripts/identity/inspect-sync.test.mjs scripts/identity/collect-sync.test.mjs
+          SHARED_RESOURCE_PG_ITEST_URL=postgresql://postgres@127.0.0.1:5432/postgres pnpm --filter @vxture/bff-auth exec vitest run src/oidc/token-exchange.itest.spec.ts --maxWorkers=1 --no-file-parallelism
 
       # Generic onboarding: all containers and databases are CI-owned and serial.
       - name: Product edge and Office isolated integration
