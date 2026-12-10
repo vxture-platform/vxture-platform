@@ -19,6 +19,8 @@ DECLARE
  database_oid oid := (SELECT oid FROM pg_database WHERE datname=current_database());
  runtime_oid oid;
  role_row record;
+ executor_oid oid := (SELECT oid FROM pg_roles WHERE rolname=current_user);
+ manager_memberships jsonb;
  columns_found jsonb;
  constraint_count integer;
  product_columns smallint[];
@@ -131,8 +133,24 @@ BEGIN
    OR NOT role_row.rolinherit OR role_row.rolconnlimit<>-1
    OR role_row.rolvaliduntil IS NOT NULL OR role_row.rolconfig IS NOT NULL
   THEN RAISE EXCEPTION 'RUNTIME_RETIRE_ROLE_ATTRIBUTES'; END IF;
-  IF EXISTS(SELECT 1 FROM pg_auth_members
-    WHERE roleid=runtime_oid OR member=runtime_oid OR grantor=runtime_oid)
+  SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.roleid,m.member,m.grantor),'[]'::jsonb)
+    INTO manager_memberships FROM pg_auth_members m
+    WHERE m.roleid=runtime_oid OR m.member=runtime_oid OR m.grantor=runtime_oid;
+  -- PG18 gives a non-superuser creator ADMIN, without inheritance or SET ROLE.
+  -- Keep that exact owner-management row until DROP ROLE; revoking it first
+  -- would remove the executor's authority to retire its own unused role.
+  IF jsonb_array_length(manager_memberships)>1 OR EXISTS(
+    SELECT 1 FROM pg_auth_members m
+    WHERE (m.roleid=runtime_oid OR m.member=runtime_oid OR m.grantor=runtime_oid)
+      AND NOT (m.roleid=runtime_oid AND m.member=executor_oid AND m.grantor=10
+        AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+        AND EXISTS(SELECT 1 FROM pg_roles WHERE oid=10 AND rolsuper)
+        AND EXISTS(SELECT 1 FROM pg_roles WHERE oid=executor_oid
+          AND rolcreaterole AND NOT rolsuper)
+        AND EXISTS(SELECT 1 FROM pg_namespace WHERE oid=schema_oid AND nspowner=executor_oid)
+        AND EXISTS(SELECT 1 FROM pg_class WHERE oid=product_oid AND relowner=executor_oid)
+        AND (profile_oid IS NULL OR EXISTS(
+          SELECT 1 FROM pg_class WHERE oid=profile_oid AND relowner=executor_oid))))
    OR EXISTS(SELECT 1 FROM pg_db_role_setting WHERE setrole=runtime_oid)
   THEN RAISE EXCEPTION 'RUNTIME_RETIRE_ROLE_MEMBERSHIP_OR_SETTINGS'; END IF;
   IF EXISTS(SELECT 1 FROM pg_stat_activity WHERE usesysid=runtime_oid)
@@ -177,8 +195,9 @@ BEGIN
   THEN RAISE EXCEPTION 'RUNTIME_RETIRE_ROLE_IDENTITY_CHANGED'; END IF;
   IF NOT EXISTS(SELECT 1 FROM pg_roles r WHERE r.oid=runtime_oid
       AND to_jsonb(r)=to_jsonb(role_row))
-    OR EXISTS(SELECT 1 FROM pg_auth_members
-      WHERE roleid=runtime_oid OR member=runtime_oid OR grantor=runtime_oid)
+    OR (SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.roleid,m.member,m.grantor),'[]'::jsonb)
+      FROM pg_auth_members m WHERE m.roleid=runtime_oid OR m.member=runtime_oid OR m.grantor=runtime_oid)
+      IS DISTINCT FROM manager_memberships
     OR EXISTS(SELECT 1 FROM pg_db_role_setting WHERE setrole=runtime_oid)
   THEN RAISE EXCEPTION 'RUNTIME_RETIRE_ROLE_CHANGED'; END IF;
   IF EXISTS(SELECT 1 FROM pg_shdepend WHERE refclassid='pg_authid'::regclass AND refobjid=runtime_oid)

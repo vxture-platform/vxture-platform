@@ -206,6 +206,26 @@ async function runtimeRetirementRegression(t) {
   );
   const db = "runtime_retirement";
   const peer = "runtime_retirement_peer";
+  const executor = "runtime_retirement_owner";
+  const alternateGrantor = "runtime_retirement_grantor";
+  const sqlAs = (user, input) =>
+    docker(
+      [
+        "exec",
+        "-i",
+        container,
+        "psql",
+        "-X",
+        "-qAt",
+        "-U",
+        user,
+        "-d",
+        db,
+        "-v",
+        "ON_ERROR_STOP=1",
+      ],
+      input,
+    );
   const absent = (name) =>
     assert.equal(
       ok(
@@ -217,36 +237,53 @@ async function runtimeRetirementRegression(t) {
       ),
       "t",
     );
-  const snapshot = () =>
-    ok(
+  const snapshot = () => {
+    const profilePresent =
+      ok(
+        sql(
+          db,
+          "SELECT to_regclass('product.runtime_gateway_profiles') IS NOT NULL;",
+        ),
+      ) === "t";
+    return ok(
       sql(
         db,
         `SELECT jsonb_build_object(
-          'rows',(SELECT coalesce(jsonb_agg(to_jsonb(p)),'[]') FROM product.runtime_gateway_profiles p),
+          'rows',${profilePresent ? "(SELECT coalesce(jsonb_agg(to_jsonb(p)),'[]') FROM product.runtime_gateway_profiles p)" : "NULL"},
+          'profile',(SELECT jsonb_build_array(oid,relowner) FROM pg_class
+            WHERE oid=to_regclass('product.runtime_gateway_profiles')),
+          'schemaOwner',(SELECT nspowner FROM pg_namespace WHERE nspname='product'),
+          'productsOwner',(SELECT relowner FROM pg_class WHERE oid='product.products'::regclass),
           'products',(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM product.products p),
           'columns',(SELECT jsonb_agg(to_jsonb(a) ORDER BY attnum) FROM pg_attribute a
-            WHERE attrelid='product.runtime_gateway_profiles'::regclass AND attnum>0),
+            WHERE attrelid=to_regclass('product.runtime_gateway_profiles') AND attnum>0),
           'constraints',(SELECT jsonb_agg(to_jsonb(c) ORDER BY oid) FROM pg_constraint c
-            WHERE conrelid='product.runtime_gateway_profiles'::regclass),
+            WHERE conrelid=to_regclass('product.runtime_gateway_profiles')),
           'indexes',(SELECT jsonb_agg(to_jsonb(i) ORDER BY indexrelid) FROM pg_index i
-            WHERE indrelid='product.runtime_gateway_profiles'::regclass),
-          'tableAcl',(SELECT relacl FROM pg_class WHERE oid='product.runtime_gateway_profiles'::regclass),
+            WHERE indrelid=to_regclass('product.runtime_gateway_profiles')),
+          'tableAcl',(SELECT relacl FROM pg_class WHERE oid=to_regclass('product.runtime_gateway_profiles')),
           'schemaAcl',(SELECT nspacl FROM pg_namespace WHERE nspname='product'),
           'productAcl',(SELECT relacl FROM pg_class WHERE oid='product.products'::regclass),
           'productColumns',(SELECT jsonb_agg(jsonb_build_array(attname,attacl) ORDER BY attnum)
             FROM pg_attribute WHERE attrelid='product.products'::regclass AND attnum>0),
           'role',(SELECT to_jsonb(r) FROM pg_roles r WHERE rolname='svc_runtime_gateway'),
-          'members',(SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY roleid,member),'[]')
+          'testRoles',(SELECT jsonb_agg(to_jsonb(r) ORDER BY rolname) FROM pg_roles r
+            WHERE rolname IN ('${executor}','${alternateGrantor}')),
+          'settings',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY setdatabase,setrole),'[]')
+            FROM pg_db_role_setting s WHERE setrole=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')),
+          'members',(SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY roleid,member,grantor),'[]')
             FROM pg_auth_members m WHERE roleid=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')
-              OR member=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')),
+              OR member=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')
+              OR grantor=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')),
           'dependencies',(SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY dbid,classid,objid,objsubid),'[]')
             FROM pg_shdepend d WHERE refclassid='pg_authid'::regclass
               AND refobjid=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')));`,
       ),
     );
-  const reject = (source, reason) => {
+  };
+  const reject = (source, reason, execute = (input) => sql(db, input)) => {
     const before = snapshot();
-    const result = sql(db, source);
+    const result = execute(source);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr + result.stdout, new RegExp(reason));
     assert.equal(
@@ -316,6 +353,229 @@ async function runtimeRetirementRegression(t) {
         absent(db);
       }),
     );
+
+  // Use an actual non-superuser login to verify creator management grants.
+  const withCreatorFixture = async (profilePresent, work) => {
+    assert.equal(
+      ok(
+        sql(
+          "postgres",
+          `SELECT NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN
+            ('svc_runtime_gateway','${executor}','${alternateGrantor}'));`,
+        ),
+      ),
+      "t",
+    );
+    ok(
+      sql(
+        "postgres",
+        `CREATE ROLE ${executor} LOGIN NOSUPERUSER NOCREATEDB CREATEROLE
+          NOREPLICATION NOBYPASSRLS;`,
+      ),
+    );
+    try {
+      ok(sql("postgres", `CREATE DATABASE ${db} OWNER ${executor};`));
+      ok(
+        sqlAs(
+          executor,
+          `CREATE SCHEMA product;
+           CREATE TABLE product.products(id uuid PRIMARY KEY,product_code varchar(64),status text,deleted_at timestamptz);
+           INSERT INTO product.products(id,product_code,status) VALUES('${id(198001)}','retirement-fixture','active');`,
+        ),
+      );
+      ok(sqlAs(executor, historical));
+      if (!profilePresent)
+        ok(sqlAs(executor, "DROP TABLE product.runtime_gateway_profiles;"));
+      const { runtimeOid, ...shape } = JSON.parse(
+        ok(
+          sqlAs(
+            executor,
+            `SELECT jsonb_build_object(
+              'currentUser',current_user,'sessionUser',session_user,
+              'major',current_setting('server_version_num')::integer/10000,
+              'superuser',(SELECT rolsuper FROM pg_roles WHERE rolname=current_user),
+              'createRole',(SELECT rolcreaterole FROM pg_roles WHERE rolname=current_user),
+              'schemaOwned',(SELECT nspowner=current_user::regrole FROM pg_namespace WHERE nspname='product'),
+              'productsOwned',(SELECT relowner=current_user::regrole FROM pg_class WHERE oid='product.products'::regclass),
+              'profileOwned',${profilePresent ? "(SELECT relowner=current_user::regrole FROM pg_class WHERE oid='product.runtime_gateway_profiles'::regclass)" : "to_regclass('product.runtime_gateway_profiles') IS NULL"},
+              'runtimeOid',(SELECT oid::bigint FROM pg_roles WHERE rolname='svc_runtime_gateway'),
+              'members',(SELECT jsonb_agg(jsonb_build_object(
+                'roleIsRuntime',m.roleid=r.oid,'memberIsExecutor',m.member=current_user::regrole,
+                'grantor',m.grantor::bigint,'bootstrapSuperuser',EXISTS(SELECT 1 FROM pg_roles WHERE oid=m.grantor AND oid=10 AND rolsuper),
+                'admin',m.admin_option,'inherit',m.inherit_option,'set',m.set_option)
+                ORDER BY m.roleid,m.member,m.grantor)
+                FROM pg_auth_members m JOIN pg_roles r ON r.rolname='svc_runtime_gateway'
+                WHERE m.roleid=r.oid OR m.member=r.oid OR m.grantor=r.oid));`,
+          ),
+        ),
+      );
+      assert.ok(Number.isInteger(runtimeOid) && runtimeOid > 0);
+      assert.deepEqual(shape, {
+        currentUser: executor,
+        sessionUser: executor,
+        major: 18,
+        superuser: false,
+        createRole: true,
+        schemaOwned: true,
+        productsOwned: true,
+        profileOwned: true,
+        members: [
+          {
+            roleIsRuntime: true,
+            memberIsExecutor: true,
+            grantor: 10,
+            bootstrapSuperuser: true,
+            admin: true,
+            inherit: false,
+            set: false,
+          },
+        ],
+      });
+      await work({ execute: (source) => sqlAs(executor, source), runtimeOid });
+    } finally {
+      // Keep the creator's ADMIN until DROP ROLE; postgres owns fixture cleanup.
+      ok(sql("postgres", `DROP DATABASE IF EXISTS ${db};`));
+      ok(
+        sql(
+          "postgres",
+          `DROP ROLE IF EXISTS svc_runtime_gateway;
+           DROP ROLE IF EXISTS ${alternateGrantor};
+           DROP ROLE ${executor};`,
+        ),
+      );
+    }
+  };
+  const creatorDrifts = [
+    [
+      "ADMIN disabled",
+      `GRANT svc_runtime_gateway TO ${executor} WITH ADMIN FALSE, INHERIT FALSE, SET FALSE;`,
+    ],
+    [
+      "INHERIT enabled",
+      `GRANT svc_runtime_gateway TO ${executor} WITH ADMIN TRUE, INHERIT TRUE, SET FALSE;`,
+    ],
+    [
+      "SET enabled",
+      `GRANT svc_runtime_gateway TO ${executor} WITH ADMIN TRUE, INHERIT FALSE, SET TRUE;`,
+    ],
+    [
+      "different member",
+      `REVOKE svc_runtime_gateway FROM ${executor} GRANTED BY postgres;
+       GRANT svc_runtime_gateway TO platform_svc WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;`,
+    ],
+    [
+      "multiple members",
+      "GRANT svc_runtime_gateway TO platform_svc WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+    ],
+    [
+      "different schema owner",
+      `ALTER SCHEMA product OWNER TO platform_svc;
+       GRANT platform_svc TO ${executor} WITH INHERIT TRUE, SET FALSE;`,
+    ],
+    [
+      "different product owner",
+      "ALTER TABLE product.products OWNER TO postgres;",
+    ],
+    ["executor without CREATEROLE", `ALTER ROLE ${executor} NOCREATEROLE;`],
+    ["superuser executor", `ALTER ROLE ${executor} SUPERUSER;`],
+  ];
+  for (const profilePresent of [true, false]) {
+    const state = profilePresent ? "present" : "absent";
+    await t.test(
+      `a real PG18 non-superuser creator retires with profile ${state}`,
+      () =>
+        withCreatorFixture(profilePresent, ({ execute, runtimeOid }) => {
+          const products = ok(sql(db, "TABLE product.products;"));
+          ok(execute(retirement));
+          absent(db);
+          assert.equal(
+            ok(
+              sql(
+                db,
+                `SELECT NOT EXISTS(SELECT 1 FROM pg_auth_members
+                  WHERE roleid=${runtimeOid} OR member=${runtimeOid} OR grantor=${runtimeOid});`,
+              ),
+            ),
+            "t",
+            "DROP ROLE must remove its creator ADMIN relationship",
+          );
+          ok(execute(retirement));
+          ok(execute(retirement));
+          absent(db);
+          assert.equal(ok(sql(db, "TABLE product.products;")), products);
+        }),
+    );
+    for (const [name, source] of creatorDrifts)
+      await t.test(`refuses PG18 creator ${name} with profile ${state}`, () =>
+        withCreatorFixture(profilePresent, ({ execute }) => {
+          ok(sql(db, source));
+          reject(retirement, "ROLE_MEMBERSHIP_OR_SETTINGS", execute);
+        }),
+      );
+    await t.test(
+      `refuses a different executor for the PG18 creator with profile ${state}`,
+      () =>
+        withCreatorFixture(profilePresent, () => {
+          reject(retirement, "ROLE_MEMBERSHIP_OR_SETTINGS");
+        }),
+    );
+    await t.test(
+      `refuses a non-bootstrap creator grantor with profile ${state}`,
+      () =>
+        withCreatorFixture(profilePresent, ({ execute }) => {
+          ok(
+            sql(
+              db,
+              `CREATE ROLE ${alternateGrantor} LOGIN SUPERUSER;
+               GRANT svc_runtime_gateway TO ${alternateGrantor} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+               REVOKE svc_runtime_gateway FROM ${executor} GRANTED BY postgres;`,
+            ),
+          );
+          ok(
+            sqlAs(
+              alternateGrantor,
+              `GRANT svc_runtime_gateway TO ${executor} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE
+                GRANTED BY ${alternateGrantor};`,
+            ),
+          );
+          assert.equal(
+            ok(
+              sql(
+                db,
+                `SELECT count(*)=2 AND bool_and(admin_option AND NOT inherit_option AND NOT set_option AND (
+                    (member='${alternateGrantor}'::regrole AND grantor=10)
+                    OR (member='${executor}'::regrole AND grantor='${alternateGrantor}'::regrole)))
+                  FROM pg_auth_members WHERE roleid='svc_runtime_gateway'::regrole;`,
+              ),
+            ),
+            "t",
+            "A real non-bootstrap GRANT retains its required ADMIN chain",
+          );
+          reject(retirement, "ROLE_MEMBERSHIP_OR_SETTINGS", execute);
+        }),
+    );
+  }
+  await t.test("refuses a different profile owner for the PG18 creator", () =>
+    withCreatorFixture(true, ({ execute }) => {
+      // Inherited ownership reaches the guard without an earlier LOCK denial.
+      ok(
+        sql(
+          db,
+          `ALTER TABLE product.runtime_gateway_profiles OWNER TO platform_svc;
+           GRANT platform_svc TO ${executor} WITH INHERIT TRUE, SET FALSE;`,
+        ),
+      );
+      reject(retirement, "ROLE_MEMBERSHIP_OR_SETTINGS", execute);
+    }),
+  );
+  await t.test(
+    "SET ROLE retains the matching creator's effective ownership",
+    () =>
+      withCreatorFixture(true, () => {
+        ok(sql(db, `SET ROLE ${executor};\n${retirement}`));
+        absent(db);
+      }),
+  );
   // Fixed old grants are permitted; new use blocks retirement even without its role.
   const profileAclDrifts = [
     [
