@@ -130,3 +130,54 @@ for (const relativePath of [officeVerification, officeMigration]) {
     assert.match(result.stdout, /iam\.roles/);
   });
 }
+
+// ============================================================================
+// Runtime retirement references stay limited to the migration and its verifier.
+// ============================================================================
+const runtimeDdl = "CREATE TABLE product.products (id text);";
+const runtimeVerification = "deploy/database/verify/migration-channel.test.mjs";
+const runtimeMigration =
+  "deploy/database/migrations/2027-01-14-retire-runtime-gateway.sql";
+
+for (const relativePath of [runtimeVerification, runtimeMigration]) {
+  test(`allows the exact Runtime retirement reference: ${relativePath}`, () => {
+    const result = check(
+      runtimeDdl,
+      "SELECT 1 FROM product.runtime_gateway_profiles;",
+      relativePath,
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+
+  test(`rejects another missing table in the Runtime retirement path: ${relativePath}`, () => {
+    const result = check(
+      runtimeDdl,
+      "SELECT * FROM product.runtime_gateway_profiles_typo;",
+      relativePath,
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /product\.runtime_gateway_profiles_typo/);
+  });
+
+  test(`preserves retired schema checks in the Runtime retirement path: ${relativePath}`, () => {
+    const result = check(runtimeDdl, "SELECT * FROM iam.roles;", relativePath);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /iam\.roles/);
+  });
+}
+
+for (const relativePath of [
+  "bff/workbench-bff/src/routers/runtime.router.ts",
+  "deploy/database/migrations/2027-01-15-retire-runtime-gateway.sql",
+  "deploy/database/verify/migration-channel-other.test.mjs",
+]) {
+  test(`rejects Runtime legacy reads outside the approved paths: ${relativePath}`, () => {
+    const result = check(
+      runtimeDdl,
+      "SELECT * FROM product.runtime_gateway_profiles;",
+      relativePath,
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /product\.runtime_gateway_profiles/);
+  });
+}

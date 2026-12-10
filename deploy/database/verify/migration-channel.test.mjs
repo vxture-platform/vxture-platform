@@ -120,6 +120,480 @@ function facts(db) {
 }
 
 // ===========================================================================
+// Only these private legacy fixtures predate the Dec27 settlement dependency.
+// ===========================================================================
+function removeFutureSettlementFixture(db) {
+  assert.ok(["upgraded", "parity_legacy"].includes(db));
+  ok(
+    sql(
+      db,
+      `BEGIN;
+       LOCK TABLE metering.operations_settlements IN ACCESS EXCLUSIVE MODE;
+       DO $$ BEGIN
+         IF EXISTS(SELECT 1 FROM metering.operations_settlements)
+           OR NOT EXISTS(SELECT 1 FROM pg_constraint
+             WHERE conrelid='metering.operations_settlements'::regclass
+               AND contype='f' AND conparentid=0
+               AND confrelid='metering.usage_events'::regclass
+               AND pg_get_constraintdef(oid)='FOREIGN KEY (usage_event_id, usage_event_created_at) REFERENCES metering.usage_events(id, created_at)')
+         THEN RAISE EXCEPTION 'PRIVATE_LEGACY_SETTLEMENT_FIXTURE_DRIFT'; END IF;
+       END $$;
+       DROP TABLE metering.operations_settlements;
+       COMMIT;`,
+    ),
+  );
+}
+
+// Modern Office bindings cannot model the earlier Jan09 expiring-session table.
+function removeModernOfficeFixture(db) {
+  assert.equal(db, "upgraded");
+  ok(
+    sql(
+      db,
+      `BEGIN;
+       LOCK TABLE product.office_sessions IN ACCESS EXCLUSIVE MODE;
+       DO $$ DECLARE shape jsonb; BEGIN
+         SELECT jsonb_agg(jsonb_build_array(a.attnum,a.attname,
+           format_type(a.atttypid,a.atttypmod),a.attnotnull,
+           pg_get_expr(d.adbin,d.adrelid),a.attidentity,a.attgenerated,a.attisdropped)
+           ORDER BY a.attnum) INTO shape
+         FROM pg_attribute a LEFT JOIN pg_attrdef d
+           ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+         WHERE a.attrelid='product.office_sessions'::regclass AND a.attnum>0;
+         IF shape IS DISTINCT FROM $columns$[
+           [1,"id","uuid",true,null,"","",false],
+           [2,"product_id","uuid",true,null,"","",false],
+           [3,"context","jsonb",true,null,"","",false],
+           [4,"resource_id","character varying(128)",true,null,"","",false],
+           [5,"resource_version","character varying(128)",true,null,"","",false],
+           [6,"document_key","character varying(64)",true,null,"","",false],
+           [7,"mode","character varying(4)",true,null,"","",false],
+           [8,"save_callback_url","character varying(4096)",true,null,"","",false],
+           [9,"callback_events","jsonb",true,"'[]'::jsonb","","",false],
+           [10,"created_at","timestamp with time zone",true,"now()","","",false]
+         ]$columns$::jsonb
+           OR EXISTS(SELECT 1 FROM product.office_sessions)
+           OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='product.office_sessions'::regclass
+             AND relkind='r' AND NOT relispartition AND NOT relrowsecurity AND NOT relforcerowsecurity)
+           OR (SELECT count(*) FROM pg_trigger WHERE tgrelid='product.office_sessions'::regclass
+             AND NOT tgisinternal)<>1
+           OR NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='product.office_sessions'::regclass
+             AND tgname='office_session_immutable' AND tgtype=27 AND tgenabled='O'
+             AND tgfoid='product.guard_office_session()'::regprocedure)
+           OR to_regclass('product.office_profiles') IS NOT NULL
+         THEN RAISE EXCEPTION 'PRIVATE_LEGACY_OFFICE_FIXTURE_DRIFT'; END IF;
+       END $$;
+       DROP TABLE product.office_sessions;
+       COMMIT;`,
+    ),
+  );
+}
+
+// ===========================================================================
+// The retired role is cluster-wide; keep old-state fixtures strictly sequential.
+// ===========================================================================
+async function runtimeRetirementRegression(t) {
+  const historical = read(
+    "deploy/database/migrations/2027-01-10-runtime-gateway.sql",
+  );
+  assert.equal(
+    createHash("sha256").update(historical).digest("hex"),
+    "3f2ab98ee16223c83fc06c08f1ab4ec5f1b5a9d680fb65351662290a2158625e",
+    "The historical runtime migration must remain unchanged",
+  );
+  const retirement = read(
+    "deploy/database/migrations/2027-01-14-retire-runtime-gateway.sql",
+  );
+  const db = "runtime_retirement";
+  const peer = "runtime_retirement_peer";
+  const absent = (name) =>
+    assert.equal(
+      ok(
+        sql(
+          name,
+          "SELECT to_regclass('product.runtime_gateway_profiles') IS NULL " +
+            "AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway');",
+        ),
+      ),
+      "t",
+    );
+  const snapshot = () =>
+    ok(
+      sql(
+        db,
+        `SELECT jsonb_build_object(
+          'rows',(SELECT coalesce(jsonb_agg(to_jsonb(p)),'[]') FROM product.runtime_gateway_profiles p),
+          'products',(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM product.products p),
+          'columns',(SELECT jsonb_agg(to_jsonb(a) ORDER BY attnum) FROM pg_attribute a
+            WHERE attrelid='product.runtime_gateway_profiles'::regclass AND attnum>0),
+          'constraints',(SELECT jsonb_agg(to_jsonb(c) ORDER BY oid) FROM pg_constraint c
+            WHERE conrelid='product.runtime_gateway_profiles'::regclass),
+          'indexes',(SELECT jsonb_agg(to_jsonb(i) ORDER BY indexrelid) FROM pg_index i
+            WHERE indrelid='product.runtime_gateway_profiles'::regclass),
+          'tableAcl',(SELECT relacl FROM pg_class WHERE oid='product.runtime_gateway_profiles'::regclass),
+          'schemaAcl',(SELECT nspacl FROM pg_namespace WHERE nspname='product'),
+          'productAcl',(SELECT relacl FROM pg_class WHERE oid='product.products'::regclass),
+          'productColumns',(SELECT jsonb_agg(jsonb_build_array(attname,attacl) ORDER BY attnum)
+            FROM pg_attribute WHERE attrelid='product.products'::regclass AND attnum>0),
+          'role',(SELECT to_jsonb(r) FROM pg_roles r WHERE rolname='svc_runtime_gateway'),
+          'members',(SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY roleid,member),'[]')
+            FROM pg_auth_members m WHERE roleid=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')
+              OR member=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')),
+          'dependencies',(SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY dbid,classid,objid,objsubid),'[]')
+            FROM pg_shdepend d WHERE refclassid='pg_authid'::regclass
+              AND refobjid=(SELECT oid FROM pg_roles WHERE rolname='svc_runtime_gateway')));`,
+      ),
+    );
+  const reject = (source, reason) => {
+    const before = snapshot();
+    const result = sql(db, source);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr + result.stdout, new RegExp(reason));
+    assert.equal(
+      snapshot(),
+      before,
+      "A refusal must preserve rows, roles and ACLs",
+    );
+  };
+  const withFixture = async (work) => {
+    assert.equal(
+      ok(
+        sql(
+          "postgres",
+          "SELECT NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway');",
+        ),
+      ),
+      "t",
+    );
+    ok(sql("postgres", `CREATE DATABASE ${db};`));
+    try {
+      ok(
+        sql(
+          db,
+          `CREATE SCHEMA product;
+           CREATE TABLE product.products(id uuid PRIMARY KEY,product_code varchar(64),status text,deleted_at timestamptz);
+           INSERT INTO product.products(id,product_code,status) VALUES('${id(198001)}','retirement-fixture','active');`,
+        ),
+      );
+      ok(sql(db, historical));
+      await work();
+    } finally {
+      // Drop only this test's database before retiring its cluster role.
+      ok(sql("postgres", `DROP DATABASE ${db};`));
+      ok(sql("postgres", "DROP ROLE IF EXISTS svc_runtime_gateway;"));
+    }
+  };
+  const removeRuntimeRole = () =>
+    ok(
+      sql(
+        db,
+        `REVOKE SELECT ON product.runtime_gateway_profiles FROM svc_runtime_gateway;
+         REVOKE SELECT(id,product_code,status,deleted_at) ON product.products FROM svc_runtime_gateway;
+         REVOKE USAGE ON SCHEMA product FROM svc_runtime_gateway;
+         DROP ROLE svc_runtime_gateway;`,
+      ),
+    );
+  await t.test(
+    "original empty enrollment retires and two no-op replays agree",
+    () =>
+      withFixture(() => {
+        const products = ok(sql(db, "TABLE product.products;"));
+        ok(sql(db, retirement));
+        absent(db);
+        ok(sql(db, retirement));
+        ok(sql(db, retirement));
+        absent(db);
+        assert.equal(ok(sql(db, "TABLE product.products;")), products);
+      }),
+  );
+  for (const missing of ["role", "table"])
+    await t.test(`retirement tolerates an already absent ${missing}`, () =>
+      withFixture(() => {
+        if (missing === "table")
+          ok(sql(db, "DROP TABLE product.runtime_gateway_profiles;"));
+        else removeRuntimeRole();
+        ok(sql(db, retirement));
+        absent(db);
+      }),
+    );
+  // Fixed old grants are permitted; new use blocks retirement even without its role.
+  const profileAclDrifts = [
+    [
+      "extra service role",
+      "GRANT SELECT ON product.runtime_gateway_profiles TO svc_website_bff;",
+    ],
+    [
+      "PUBLIC table access",
+      "GRANT SELECT ON product.runtime_gateway_profiles TO PUBLIC;",
+    ],
+    [
+      "PUBLIC column access",
+      "GRANT SELECT(enabled) ON product.runtime_gateway_profiles TO PUBLIC;",
+    ],
+    [
+      "unexpected service column",
+      "GRANT SELECT(enabled) ON product.runtime_gateway_profiles TO svc_auth_bff;",
+    ],
+    [
+      "grant option",
+      "GRANT SELECT ON product.runtime_gateway_profiles TO svc_admin_bff WITH GRANT OPTION;",
+    ],
+    [
+      "non-owner grantor",
+      "GRANT USAGE ON SCHEMA product TO svc_admin_bff; GRANT SELECT ON product.runtime_gateway_profiles TO svc_admin_bff WITH GRANT OPTION; SET ROLE svc_admin_bff; GRANT SELECT ON product.runtime_gateway_profiles TO reporting_ro; RESET ROLE;",
+    ],
+  ];
+  for (const runtimePresent of [true, false]) {
+    await t.test(
+      `accepts only the historical profile ACLs with role ${runtimePresent ? "present" : "absent"}`,
+      () =>
+        withFixture(() => {
+          if (!runtimePresent) removeRuntimeRole();
+          ok(
+            sql(
+              db,
+              `GRANT SELECT,INSERT,DELETE ON product.runtime_gateway_profiles TO platform_svc;
+          GRANT SELECT,INSERT,UPDATE,DELETE ON product.runtime_gateway_profiles TO svc_admin_bff;
+          GRANT SELECT ON product.runtime_gateway_profiles TO reporting_ro,svc_auth_bff,svc_console_bff,svc_platform_api;`,
+            ),
+          );
+          ok(sql(db, retirement));
+          absent(db);
+        }),
+    );
+    for (const [name, source] of profileAclDrifts)
+      await t.test(
+        `refuses profile ${name} with role ${runtimePresent ? "present" : "absent"}`,
+        () =>
+          withFixture(() => {
+            if (!runtimePresent) removeRuntimeRole();
+            ok(sql(db, source));
+            reject(retirement, "RUNTIME_RETIRE_PROFILE_ACL_DRIFT");
+          }),
+      );
+  }
+  for (const enabled of [false, true])
+    await t.test(
+      `a populated ${enabled ? "enabled" : "disabled"} profile blocks retirement`,
+      () =>
+        withFixture(() => {
+          ok(
+            sql(
+              db,
+              `INSERT INTO product.runtime_gateway_profiles VALUES
+             ('${id(198001)}','stable','chat','fixture-client','fixture-endpoint',${enabled});`,
+            ),
+          );
+          reject(retirement, "RUNTIME_RETIRE_PROFILES_NOT_EMPTY");
+        }),
+    );
+  const drifts = [
+    [
+      "extra column",
+      "ALTER TABLE product.runtime_gateway_profiles ADD COLUMN drift text;",
+      "COLUMN_DRIFT",
+    ],
+    [
+      "changed default",
+      "ALTER TABLE product.runtime_gateway_profiles ALTER COLUMN enabled SET DEFAULT true;",
+      "COLUMN_DRIFT",
+    ],
+    [
+      "changed check",
+      "ALTER TABLE product.runtime_gateway_profiles DROP CONSTRAINT runtime_gateway_profiles_release_channel_check;",
+      "CONSTRAINT_DRIFT",
+    ],
+    [
+      "extra index",
+      "CREATE INDEX runtime_drift_idx ON product.runtime_gateway_profiles(enabled);",
+      "INDEX_DRIFT",
+    ],
+    [
+      "user trigger",
+      "CREATE FUNCTION product.runtime_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER runtime_drift BEFORE INSERT ON product.runtime_gateway_profiles FOR EACH ROW EXECUTE FUNCTION product.runtime_trigger();",
+      "TABLE_DEPENDENCY",
+    ],
+    [
+      "dependent view",
+      "CREATE VIEW product.runtime_drift_view AS SELECT * FROM product.runtime_gateway_profiles;",
+      "depend",
+    ],
+    [
+      "dependent FK",
+      "CREATE TABLE product.runtime_drift_fk (product_id uuid,release_channel varchar(8),capability varchar(128),FOREIGN KEY(product_id,release_channel,capability) REFERENCES product.runtime_gateway_profiles);",
+      "TABLE_DEPENDENCY",
+    ],
+    ["login role", "ALTER ROLE svc_runtime_gateway LOGIN;", "ROLE_ATTRIBUTES"],
+    [
+      "elevated role",
+      "ALTER ROLE svc_runtime_gateway CREATEDB;",
+      "ROLE_ATTRIBUTES",
+    ],
+    [
+      "role membership",
+      "GRANT svc_runtime_gateway TO platform_svc;",
+      "ROLE_MEMBERSHIP_OR_SETTINGS",
+    ],
+    [
+      "inherited membership",
+      "GRANT reporting_ro TO svc_runtime_gateway;",
+      "ROLE_MEMBERSHIP_OR_SETTINGS",
+    ],
+    [
+      "role setting",
+      "ALTER ROLE svc_runtime_gateway SET statement_timeout='1s';",
+      "ROLE_ATTRIBUTES",
+    ],
+    [
+      "local owned object",
+      "CREATE TABLE product.runtime_owned(id int); ALTER TABLE product.runtime_owned OWNER TO svc_runtime_gateway;",
+      "ROLE_UNEXPECTED_DEPENDENCY",
+    ],
+    [
+      "table-wide product grant",
+      "GRANT SELECT ON product.products TO svc_runtime_gateway;",
+      "ROLE_UNEXPECTED_DEPENDENCY",
+    ],
+    [
+      "extra schema grant",
+      "GRANT CREATE ON SCHEMA product TO svc_runtime_gateway;",
+      "ROLE_ACL_DRIFT",
+    ],
+    [
+      "grant option",
+      "GRANT SELECT(id) ON product.products TO svc_runtime_gateway WITH GRANT OPTION;",
+      "ROLE_ACL_DRIFT",
+    ],
+    [
+      "role as grantor",
+      "GRANT SELECT(id) ON product.products TO svc_runtime_gateway WITH GRANT OPTION; SET ROLE svc_runtime_gateway; GRANT SELECT(id) ON product.products TO reporting_ro; RESET ROLE;",
+      "ROLE_ACL_DRIFT",
+    ],
+    [
+      "default privilege",
+      "ALTER DEFAULT PRIVILEGES IN SCHEMA product GRANT SELECT ON TABLES TO svc_runtime_gateway;",
+      "ROLE_UNEXPECTED_DEPENDENCY",
+    ],
+  ];
+  for (const [name, source, reason] of drifts)
+    await t.test(`refuses ${name} without partial cleanup`, () =>
+      withFixture(() => {
+        ok(sql(db, source));
+        try {
+          reject(retirement, reason);
+        } finally {
+          if (name === "role membership")
+            ok(sql(db, "REVOKE svc_runtime_gateway FROM platform_svc;"));
+          if (name === "inherited membership")
+            ok(sql(db, "REVOKE reporting_ro FROM svc_runtime_gateway;"));
+          if (name === "role setting")
+            ok(sql(db, "ALTER ROLE svc_runtime_gateway RESET ALL;"));
+        }
+      }),
+    );
+  await t.test(
+    "a competing table lock fails within the bounded migration timeout",
+    () =>
+      withFixture(async () => {
+        const application = `runtime-retirement-${runId}`;
+        const child = spawn(
+          "docker",
+          [
+            "exec",
+            "-i",
+            container,
+            "psql",
+            "-X",
+            "-qAt",
+            "-U",
+            "postgres",
+            "-d",
+            db,
+            "-v",
+            "ON_ERROR_STOP=1",
+          ],
+          {
+            cwd: root,
+            env,
+            windowsHide: true,
+            stdio: ["pipe", "ignore", "ignore"],
+          },
+        );
+        const closed = new Promise((done) => {
+          child.once("error", done);
+          child.once("close", done);
+        });
+        child.stdin.on("error", () => {});
+        child.stdin.end(`SET application_name='${application}'; BEGIN;
+        LOCK TABLE product.runtime_gateway_profiles IN ACCESS SHARE MODE;
+        SELECT pg_sleep(20); ROLLBACK;`);
+        try {
+          let ready = false;
+          for (let attempt = 0; attempt < 40; attempt++) {
+            if (
+              ok(
+                sql(
+                  db,
+                  `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='${application}' AND wait_event='PgSleep');`,
+                ),
+              ) === "t"
+            ) {
+              ready = true;
+              break;
+            }
+            await setTimeout(100);
+          }
+          assert.ok(ready, "The private lock fixture did not become ready");
+          reject(retirement, "lock timeout");
+        } finally {
+          ok(
+            sql(
+              db,
+              `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='${application}' AND datname=current_database();`,
+            ),
+          );
+          await closed;
+        }
+      }),
+  );
+  await t.test(
+    "another database dependency aborts before any local cleanup",
+    () =>
+      withFixture(() => {
+        ok(sql("postgres", `CREATE DATABASE ${peer};`));
+        try {
+          ok(
+            sql(
+              peer,
+              "CREATE TABLE public.runtime_peer(id int); GRANT SELECT ON public.runtime_peer TO svc_runtime_gateway;",
+            ),
+          );
+          const peerBefore = ok(
+            sql(
+              peer,
+              "SELECT relacl FROM pg_class WHERE oid='public.runtime_peer'::regclass;",
+            ),
+          );
+          reject(retirement, "ROLE_CROSS_DATABASE_DEPENDENCY");
+          assert.equal(
+            ok(
+              sql(
+                peer,
+                "SELECT relacl FROM pg_class WHERE oid='public.runtime_peer'::regclass;",
+              ),
+            ),
+            peerBefore,
+          );
+        } finally {
+          ok(sql("postgres", `DROP DATABASE ${peer};`));
+        }
+        ok(sql(db, retirement));
+        absent(db);
+      }),
+  );
+}
+
+// ===========================================================================
 // Exercise the invitation upgrade on clones inside this run's private container.
 // ===========================================================================
 async function invitationMigrationRegression(t) {
@@ -556,6 +1030,15 @@ async function schemaParityRegression(t) {
     .filter((n) => /^\d+_.*\.sql$/.test(n))
     .sort())
     ok(sql("parity_fresh", read(`deploy/database/ddl/${file}`)));
+  assert.equal(
+    ok(
+      sql(
+        "parity_fresh",
+        "SELECT to_regclass('product.runtime_gateway_profiles') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway');",
+      ),
+    ),
+    "t",
+  );
   const expected = catalog("parity_fresh");
   await check(
     "fresh installation and full-history upgrade have equivalent actual catalogs",
@@ -667,6 +1150,9 @@ async function schemaParityRegression(t) {
     },
   );
   ok(sql("postgres", "CREATE DATABASE parity_legacy TEMPLATE upgraded;"));
+  // This clone models Dec14, before the later empty Dec27 settlement table.
+  // The real Dec27 migration restores it after all historical repair checks.
+  removeFutureSettlementFixture("parity_legacy");
   ok(
     sql(
       "parity_legacy",
@@ -810,7 +1296,7 @@ async function schemaParityRegression(t) {
     },
   );
   await check(
-    "UTC repair preserves exact rows and money and reaches the clean catalog",
+    "UTC repair preserves exact rows and money in the Dec14 legacy fixture",
     () => {
       const result = applyRepair("parity_legacy");
       ok(result);
@@ -820,10 +1306,6 @@ async function schemaParityRegression(t) {
       );
       assert.deepEqual(rows("parity_legacy"), before);
       assert.deepEqual(facts("parity_legacy"), money);
-      assert.deepEqual(
-        compareSchemaCatalogs(catalog("parity_legacy"), expected).differences,
-        [],
-      );
       assert.equal(
         ok(
           sql(
@@ -850,6 +1332,24 @@ async function schemaParityRegression(t) {
       ])
         reject(sql("parity_legacy", statement), "append-only");
       assert.deepEqual(rows("parity_legacy"), before);
+    },
+  );
+  await check(
+    "the original Dec27 migration restores the final settlement dependency and catalog",
+    () => {
+      ok(
+        sql(
+          "parity_legacy",
+          read("deploy/database/migrations/2026-12-27-operations-metering.sql"),
+        ),
+      );
+      ok(sql("parity_legacy", read("deploy/database/ddl/98_column_locks.sql")));
+      assert.deepEqual(rows("parity_legacy"), before);
+      assert.deepEqual(facts("parity_legacy"), money);
+      assert.deepEqual(
+        compareSchemaCatalogs(catalog("parity_legacy"), expected).differences,
+        [],
+      );
     },
   );
   await check(
@@ -881,7 +1381,7 @@ async function schemaParityRegression(t) {
   );
   assert.equal(
     successful,
-    13,
+    14,
     "Every schema-parity subtest must pass before emitting the acceptance receipt",
   );
   t.diagnostic(
@@ -968,8 +1468,8 @@ if (process.argv[2] === "--seed-catalog") {
           const result = ok(
             command(bash, ["deploy/scripts/lib/migration-plan.test.sh"]),
           );
-          assert.match(result, /S04_GATE_TESTS_PASSED=16/);
-          t.diagnostic("S04_GATE_TESTS_PASSED=16");
+          assert.match(result, /^S04_GATE_TESTS_PASSED=21$/m);
+          t.diagnostic("S04_GATE_TESTS_PASSED=21");
         },
       );
       const workflow = read(".github/workflows/db-init.yml");
@@ -1347,6 +1847,13 @@ if (process.argv[2] === "--seed-catalog") {
         ddl += source + "\n";
       }
       ok(sql("upgraded", ddl));
+      // Modern DDL includes an empty settlement table introduced on Dec27.
+      // Remove it only from this initial historical fixture; the unmodified
+      // full stream must create it at Dec27, after Dec14's strict repair guard.
+      removeFutureSettlementFixture("upgraded");
+      // Jan09 must create its original legacy columns, then Jan11/12/13 must
+      // upgrade the proven-empty Office state through the unmodified history.
+      removeModernOfficeFixture("upgraded");
       // The real legacy database has these explicit names, rather than both the
       // inline clean-install names and a second historical migration constraint.
       ok(
@@ -1409,6 +1916,10 @@ if (process.argv[2] === "--seed-catalog") {
         ),
       );
       const before = facts("upgraded");
+      await t.test(
+        "retired runtime enrollment and cluster-role migration safety",
+        runtimeRetirementRegression,
+      );
       await t.test(
         "S07-R1a invitation migration safety",
         invitationMigrationRegression,
@@ -1645,6 +2156,15 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
           assert.match(result.stdout, /COLUMN_LOCKS_DONE/);
           assert.match(result.stdout, /MIGRATION_CHANNEL_COMPLETE=/);
           assert.deepEqual(facts("upgraded"), before);
+          assert.equal(
+            ok(
+              sql(
+                "upgraded",
+                "SELECT to_regclass('product.runtime_gateway_profiles') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway');",
+              ),
+            ),
+            "t",
+          );
           fullPassed = true;
         },
       );
@@ -1658,19 +2178,128 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
           baselineReadonlyRegression,
         );
         await t.test(
-          "full-history repeat preserves money and final wallet guards",
+          "final-state full history refuses its Dec14 prerequisite and retirement replays safely",
           () => {
             const guardSql =
               "SELECT pg_get_functiondef('billing.check_wallet_funding_capacity()'::regprocedure);";
             const guard = ok(sql("upgraded", guardSql));
-            ok(apply("upgraded"));
+            const finalCatalog = JSON.parse(
+              ok(sql("upgraded", schemaCatalogSql)),
+            );
+            const futureDependencySql = `SELECT pg_get_constraintdef(oid) FROM pg_constraint
+              WHERE conrelid='metering.operations_settlements'::regclass
+                AND contype='f' AND confrelid='metering.usage_events'::regclass
+                AND conparentid=0;`;
+            const futureDependency = ok(sql("upgraded", futureDependencySql));
+            assert.match(
+              futureDependency,
+              /FOREIGN KEY.*usage_event_id.*usage_event_created_at/,
+            );
+            // Earlier files commit separately before Dec14 rejects its future FK.
+            // Keep those expected partial effects inside this disposable clone.
+            const refusalDb = "final_history_refusal";
+            const columnGrantsSql = `SELECT jsonb_agg(jsonb_build_array(n.nspname,c.relname,a.attname,a.attacl)
+              ORDER BY n.nspname,c.relname,a.attnum)
+              FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+              JOIN pg_namespace n ON n.oid=c.relnamespace
+              WHERE a.attnum>0 AND NOT a.attisdropped
+                AND (n.nspname||'.'||c.relname) IN
+                  ('appoidc.oidc_clients','metering.capability_usage_events','product.platform_metrics',
+                   'product.product_metrics','product.products','metering.usage_gauges');`;
+            ok(
+              sql(
+                "postgres",
+                `CREATE DATABASE ${refusalDb} TEMPLATE upgraded;`,
+              ),
+            );
+            try {
+              const grantsBefore = ok(sql(refusalDb, columnGrantsSql));
+              const factsBefore = facts(refusalDb);
+              const knownColumnGrantSql =
+                "SELECT has_column_privilege('platform_svc','appoidc.oidc_clients','token_endpoint_auth_method','UPDATE');";
+              assert.equal(ok(sql(refusalDb, knownColumnGrantSql)), "t");
+              assert.equal(
+                ok(
+                  sql(
+                    refusalDb,
+                    "SELECT to_regclass('product.runtime_gateway_profiles') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway');",
+                  ),
+                ),
+                "t",
+              );
+              const repeatedHistory = apply(refusalDb);
+              assert.notEqual(repeatedHistory.status, 0);
+              assert.match(
+                repeatedHistory.stderr,
+                /PARTITION_REPAIR_DEPENDENCY_DRIFT/,
+              );
+              assert.match(
+                repeatedHistory.stdout,
+                /MIGRATION_BEGIN=2026-12-14-partition-boundary-utc.sql/,
+              );
+              assert.doesNotMatch(
+                repeatedHistory.stdout,
+                /MIGRATION_DONE=2026-12-14-partition-boundary-utc.sql|MIGRATION_BEGIN=2027-01-14-retire-runtime-gateway.sql|MIGRATION_CHANNEL_COMPLETE=/,
+              );
+              assert.equal(
+                ok(sql(refusalDb, futureDependencySql)),
+                futureDependency,
+              );
+              assert.deepEqual(facts(refusalDb), factsBefore);
+              assert.notEqual(
+                ok(sql(refusalDb, columnGrantsSql)),
+                grantsBefore,
+              );
+              assert.equal(
+                ok(sql(refusalDb, knownColumnGrantSql)),
+                "f",
+                "Historical files committed their old grants before Dec14 refused the stream",
+              );
+            } finally {
+              ok(sql("postgres", `DROP DATABASE ${refusalDb};`));
+            }
+            assert.deepEqual(
+              JSON.parse(ok(sql("upgraded", schemaCatalogSql))),
+              finalCatalog,
+            );
+            assert.equal(
+              ok(sql("upgraded", futureDependencySql)),
+              futureDependency,
+            );
             assert.deepEqual(facts("upgraded"), before);
             assert.equal(ok(sql("upgraded", guardSql)), guard);
+            const retirement = read(
+              "deploy/database/migrations/2027-01-14-retire-runtime-gateway.sql",
+            );
+            ok(sql("upgraded", retirement));
+            ok(sql("upgraded", retirement));
+            assert.deepEqual(facts("upgraded"), before);
+            assert.equal(ok(sql("upgraded", guardSql)), guard);
+            assert.equal(
+              ok(sql("upgraded", futureDependencySql)),
+              futureDependency,
+            );
+            assert.deepEqual(
+              JSON.parse(ok(sql("upgraded", schemaCatalogSql))),
+              finalCatalog,
+            );
+            assert.equal(
+              ok(
+                sql(
+                  "upgraded",
+                  "SELECT to_regclass('product.runtime_gateway_profiles') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='svc_runtime_gateway');",
+                ),
+              ),
+              "t",
+            );
             ok(
               sql(
                 "upgraded",
                 read("deploy/database/verify/column-locks-drift.sql"),
               ),
+            );
+            t.diagnostic(
+              "FINAL_HISTORY_REPEAT_REJECTED=PARTITION_REPAIR_DEPENDENCY_DRIFT;PRIOR_FILES_COMMITTED_IN_PRIVATE_CLONE=true;JAN14_REPLAYS=2",
             );
           },
         );

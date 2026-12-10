@@ -1,7 +1,7 @@
 {
   "note": "本文件由 scan-ownership-entrypoints.mjs 生成，是 A2 的**入口**分母（收了外部归属值的 HTTP 入口）。不是快照、不参与门禁。gateHints/gateHintsVia 只是线索——有线索不等于拦得住（assertSession 只答「有没有人登录」，@RequireCapability 对路径参数一个字都不说）；unresolved 非空表示门可能在跨包import 后面而扫描器跟不过去，那是「看不见」不是「没门」。查询点那一份在 read-scope-sites.todo.json，两份互补。",
-  "totalEntrypoints": 576,
-  "total": 378,
+  "totalEntrypoints": 574,
+  "total": 377,
   "sites": [
     {
       "at": "bff/admin-bff/src/routers/accounts.router.ts:126",
@@ -3664,22 +3664,7 @@
       "unresolved": ""
     },
     {
-      "at": "bff/console-bff/src/routers/native-auth.router.ts:132",
-      "face": "customer",
-      "verb": "Post",
-      "route": "claim",
-      "method": "claim",
-      "cls": "external-id",
-      "externalParams": "@Body()",
-      "takesSession": false,
-      "idInGate": false,
-      "idNames": "",
-      "gateHints": "@Public(类级)",
-      "gateHintsVia": "",
-      "unresolved": "createHash@node:crypto redis.getdel@Redis（类不在 bff/** 里）"
-    },
-    {
-      "at": "bff/console-bff/src/routers/oidc-auth.router.ts:366",
+      "at": "bff/console-bff/src/routers/oidc-auth.router.ts:578",
       "face": "customer",
       "verb": "Post",
       "route": "backchannel-logout",

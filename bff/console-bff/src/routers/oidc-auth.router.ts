@@ -4,7 +4,7 @@
  * @description
  *   /auth/* RP endpoints (outside api/*, so the legacy AuthMiddleware is not
  *   involved): login → IdP authorize, callback → token exchange + RP session,
- *   session lookup, native local logout, and browser global logout. Tokens stay
+ *   session lookup and browser global logout. Tokens stay
  *   server-side; the browser holds only the opaque __Host-vx_rp_session cookie.
  *   See identity-platform-rp-integration.md §2/§4.
  */
@@ -65,7 +65,6 @@ import {
   type RpRuntime,
 } from "../oidc/oidc-rp.tokens";
 import { Public } from "../auth/capability";
-import { bindNativePending } from "./native-auth.router";
 import type { IdentityChangesAuthority } from "../oidc/identity-changes.authority";
 
 /** A pending authorize request, stashed under `state` until /auth/callback. */
@@ -74,12 +73,10 @@ export interface AuthReq {
   nonce: string;
   returnTo: string;
   prompt?: string;
-  /** Native approval and browser portal entry retain distinct session behavior. */
-  surface?: "native" | "portal";
+  /** Portal entry retains its one-time browser binding. */
+  surface?: "portal";
   binding?: string;
   userId?: string;
-  /** Native SHA-256 device handle. */
-  handle?: string;
   /** Requested scope; verified against issued claims before creating a session. */
   tenantId?: string;
   workspaceId?: string;
@@ -110,22 +107,6 @@ export class OidcAuthRouter {
     @Inject(RP_CHANGES)
     private readonly changes?: IdentityChangesAuthority | null,
   ) {}
-
-  /**
-   * 桌面端登录完成后停的那个页面。
-   *
-   * 落回 console 自己的域名：用户是在 console 的登录流程里，跳到别处会让人以为出错。
-   * `ok=0` 时页面提示「应用没接住，请回到应用重试」，而不是假装成功。
-   */
-  private nativeDonePage(ok: boolean): string {
-    /* **不要放回 `/auth/` 下。** nginx 把 `/auth/` 整段代理给 console-bff，
-       而 console 的 i18n middleware 又在 matcher 里排除了 `auth`——两边合起来的结果是
-       这个路径到不了页面层，登录成功的用户看到一个 404。页面落在 `/native-done`，
-       走 `/` 那条 location 到 Next，语言前缀由 middleware 补。 */
-    const u = new URL("/native-done", this.rt.defaultReturnTo);
-    if (!ok) u.searchParams.set("ok", "0");
-    return u.toString();
-  }
 
   private authReqKey(state: string): string {
     return consoleAuthReqKey(this.rt.keyPrefix, state);
@@ -186,6 +167,12 @@ export class OidcAuthRouter {
     const raw = await this.redis.get(this.authReqKey(state));
     if (!raw) return null;
     const pending = JSON.parse(raw) as AuthReq;
+    // Requests created by the retired desktop flow must never become browser sessions.
+    if (
+      (pending.surface !== undefined && pending.surface !== "portal") ||
+      "handle" in pending
+    )
+      return null;
     if (pending.surface === "portal") {
       const cookie: unknown = req.cookies?.[this.bindingCookie(state)];
       if (typeof cookie !== "string" || !pending.binding) return null;
@@ -214,14 +201,12 @@ export class OidcAuthRouter {
     @Query("returnTo") returnTo: string | undefined,
     @Query("prompt") prompt: string | undefined,
     @Query("surface") surface: string | undefined,
-    @Query("handle") handle: string | undefined,
     @Query("tenantId") tenantId: unknown,
     @Query("workspaceId") workspaceId: unknown,
     @Query("userId") userId: unknown,
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
-    const isNative = surface === "native";
     const isPortal = surface === "portal";
     const hasTarget = tenantId !== undefined || workspaceId !== undefined;
     const query = new URL(req.originalUrl, this.rt.defaultReturnTo)
@@ -241,15 +226,11 @@ export class OidcAuthRouter {
           key,
         ),
       ) ||
-      (isNative &&
-        (typeof handle !== "string" || !/^[0-9a-f]{64}$/.test(handle))) ||
-      (!isNative &&
-        !isPortal &&
-        (handle !== undefined || hasTarget || userId !== undefined)) ||
-      (isNative && userId !== undefined) ||
+      (surface !== undefined && !isPortal) ||
+      query.has("handle") ||
+      (!isPortal && (hasTarget || userId !== undefined)) ||
       (isPortal &&
-        (handle !== undefined ||
-          prompt !== undefined ||
+        (prompt !== undefined ||
           typeof userId !== "string" ||
           !UUID_RE.test(userId) ||
           tenantId === undefined ||
@@ -262,10 +243,10 @@ export class OidcAuthRouter {
       throw new BadRequestException({
         code: isPortal
           ? "PORTAL_LOGIN_REQUEST_INVALID"
-          : "NATIVE_LOGIN_REQUEST_INVALID",
+          : "LOGIN_REQUEST_INVALID",
         message: isPortal
           ? "Portal entry requires one account and exact UUID workspace context"
-          : "Native login requires a SHA-256 handle and unambiguous UUID scope hints",
+          : "Console login accepts only browser entry parameters",
       });
     }
     if (isPortal)
@@ -303,9 +284,6 @@ export class OidcAuthRouter {
             userId: String(userId).toLowerCase(),
             binding: createHash("sha256").update(binding).digest("hex"),
           }
-        : {}),
-      ...(isNative && typeof handle === "string"
-        ? { surface: "native" as const, handle }
         : {}),
       ...(targetTenant ? { tenantId: targetTenant } : {}),
       ...(targetWorkspace ? { workspaceId: targetWorkspace } : {}),
@@ -375,7 +353,7 @@ export class OidcAuthRouter {
       ) {
         const authReq = await this.consumeRequest(state, req, res);
         if (authReq) {
-          if (authReq.prompt === "none" && authReq.surface !== "native") {
+          if (authReq.prompt === "none") {
             // 记住这次静默失败，下一次 /auth/login?prompt=none 直接转交互式。
             this.markAnonymous(res);
             res.redirect(silentFailureReturnTo(authReq.returnTo));
@@ -406,23 +384,6 @@ export class OidcAuthRouter {
     );
 
     const scope = mapAccessClaims(accessClaims);
-    // IdP hints may fall back to defaults. Never hand the desktop a session for
-    // a different scope while reporting its requested switch as successful.
-    if (
-      authReq.surface === "native" &&
-      ((authReq.tenantId && scope.activeOrg !== authReq.tenantId) ||
-        (authReq.workspaceId &&
-          (scope.activeWorkspace !== authReq.workspaceId ||
-            !scope.roles.some((role) => role.startsWith("workspace:")))))
-    ) {
-      res.status(403).json({
-        code: "NATIVE_CONTEXT_NOT_APPLIED",
-        message:
-          "The requested tenant or workspace is not accessible; no session was bound",
-      });
-      return;
-    }
-
     if (authReq.surface === "portal") {
       if (
         id.sub !== `usr_${authReq.userId}` ||
@@ -464,32 +425,7 @@ export class OidcAuthRouter {
     const rpsid = randomToken();
     await this.store.create(rpsid, session, this.rt.config.sessionTtlSec);
 
-    /* ── 桌面端：绑定待领，不种 cookie ──────────────────────────────────
-       浏览器这一侧完成的是「批准」，不是「持有」。给它种 cookie 意味着系统浏览器里
-       凭空多出一个没人会用的登录态——用户在浏览器里并没有要求登录 console。
-       会话归应用，应用用自己那个从未外露的 deviceSecret 去领。 */
-    if (authReq.surface === "native" && authReq.handle) {
-      let bound: boolean;
-      try {
-        bound = await bindNativePending(
-          this.redis,
-          this.rt.keyPrefix,
-          authReq.handle,
-          rpsid,
-        );
-      } catch (error) {
-        await this.store.destroy(rpsid);
-        throw error;
-      }
-      if (!bound) await this.store.destroy(rpsid);
-      /* 停在一个纯提示页。**URL 里不带任何凭据**——回跳地址会进浏览器历史。
-         绑定失败（handle 形状不合法）也要让用户看见，否则他会一直等着应用变化。 */
-      res.redirect(this.nativeDonePage(bound));
-      return;
-    }
-
-    // Only browser flows replace their cookie session. Native approval must
-    // preserve the system browser's existing RP session and presence state.
+    // Replace only this browser's previous RP session.
     const previous = req.cookies?.[this.cookieName] as string | undefined;
     if (previous && previous !== rpsid) {
       await this.store.destroy(previous).catch(() => undefined);
@@ -621,51 +557,6 @@ export class OidcAuthRouter {
   @Get("logout")
   async logout(@Req() req: Request, @Res() res: Response): Promise<void> {
     await this.endCentralSession(req, res, "signout");
-  }
-
-  /**
-   * Destroy only the explicitly supplied RP session, without ending IdP SSO.
-   * The legacy POST path serves desktop clients already using /auth/logout.
-   * Cookies are deliberately ignored: ambient browser credentials must not
-   * select a session for this native-only operation.
-   *
-   * @throws {BadRequestException} The session header is missing or ambiguous.
-   * @throws {ServiceUnavailableException} Session storage cannot complete logout.
-   */
-  @Post(["native/logout", "logout"])
-  @HttpCode(HttpStatus.NO_CONTENT)
-  @Header("Cache-Control", "no-store")
-  async nativeLogout(@Req() req: Request): Promise<void> {
-    const rpsid = req.headers["x-vxture-session"];
-    const headerCount = req.rawHeaders.filter(
-      (value, index) =>
-        index % 2 === 0 && value.toLowerCase() === "x-vxture-session",
-    ).length;
-    // Node joins duplicate custom headers; reject them even when values match.
-    // Keep the handle opaque rather than tying the API to a generated length.
-    if (
-      headerCount !== 1 ||
-      typeof rpsid !== "string" ||
-      rpsid.length === 0 ||
-      /[\s,]/.test(rpsid)
-    ) {
-      throw new BadRequestException({
-        code: "NATIVE_SESSION_HEADER_INVALID",
-        message: "A single non-empty X-Vxture-Session header is required",
-        retryable: false,
-      });
-    }
-
-    try {
-      // Do not resolve or refresh tokens just to destroy an expired RP session.
-      await this.store.destroy(rpsid);
-    } catch {
-      throw new ServiceUnavailableException({
-        code: "NATIVE_LOGOUT_UNAVAILABLE",
-        message: "Session logout could not be completed; retry the request",
-        retryable: true,
-      });
-    }
   }
 
   /**

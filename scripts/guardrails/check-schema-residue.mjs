@@ -94,12 +94,13 @@ DDL_TABLES.add('public.vx_ddl_baseline');
 // Disposable verification tables are valid only in their owning test fixture.
 const VERIFICATION_TABLES = new Map([
   ['bff/admin-bff/src/routers/order-payment-e2e.itest.spec.ts', new Set(['public.codex_voucher_run'])],
-  ['deploy/database/verify/migration-channel.test.mjs', new Set(['public.s05_write_probe'])],
+  ['deploy/database/verify/migration-channel.test.mjs', new Set(['public.s05_write_probe', 'product.runtime_gateway_profiles'])],
   ['bff/opera-bff/src/routers/product-office.itest.spec.ts', new Set(['product.office_profiles'])],
 ]);
-// Only this retirement migration may inspect the old table before refusing data loss.
+// Each retirement migration may inspect only its own legacy table before refusing data loss.
 const LEGACY_MIGRATION_TABLES = new Map([
   ['deploy/database/migrations/2027-01-13-office-product-module.sql', new Set(['product.office_profiles'])],
+  ['deploy/database/migrations/2027-01-14-retire-runtime-gateway.sql', new Set(['product.runtime_gateway_profiles'])],
 ]);
 const reSqlRef = new RegExp(
   `\\b(?:from|join|into|update)\\s+(${[...LIVE_SCHEMAS].join('|')})\\.([a-z_][a-z0-9_]*)\\b`,

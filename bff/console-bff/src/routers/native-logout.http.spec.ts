@@ -1,5 +1,5 @@
 /**
- * native-logout.http.spec.ts - Native RP logout contracts over real HTTP.
+ * native-logout.http.spec.ts - Retired desktop routes and browser logout contracts.
  * @package @vxture/bff-console
  * @layer Application
  * @category Test
@@ -22,7 +22,6 @@ import {
   type RpSession,
 } from "@vxture/core-oidc-rp";
 import cookieParser from "cookie-parser";
-import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   afterAll,
@@ -42,7 +41,6 @@ import {
   RP_SESSION_STORE,
   type RpRuntime,
 } from "../oidc/oidc-rp.tokens";
-import { NativeAuthRouter } from "./native-auth.router";
 import { OidcAuthRouter } from "./oidc-auth.router";
 
 // ============================================================================
@@ -126,15 +124,19 @@ const buildEndSessionUrl = vi.fn(
   (_input: { postLogoutRedirectUri: string; state: string }) =>
     "https://accounts.spec.local/end-session",
 );
+const verifyLogoutToken = vi.fn(async () => ({ sid: SID }));
 
 @Module({
-  controllers: [OidcAuthRouter, NativeAuthRouter],
+  controllers: [OidcAuthRouter],
   providers: [
     { provide: RP_SESSION_STORE, useValue: store },
     { provide: RP_REDIS, useValue: redis },
     { provide: RP_RUNTIME, useValue: rt },
     { provide: RP_AUTH_SERVICE, useValue: { resolve } },
-    { provide: RP_OIDC_CLIENT, useValue: { buildEndSessionUrl } },
+    {
+      provide: RP_OIDC_CLIENT,
+      useValue: { buildEndSessionUrl, verifyLogoutToken },
+    },
     { provide: APP_GUARD, useClass: CapabilityGuard },
   ],
 })
@@ -166,51 +168,14 @@ beforeEach(async () => {
 });
 
 // ============================================================================
-// Native logout and legacy POST compatibility
+// Retired routes never read or mutate a session
 // ============================================================================
 
-describe.each(PATHS)("POST %s", (path) => {
-  it("destroys the header session and its tokens while preserving other sessions", async () => {
-    const response = await fetch(`${base}${path}`, {
-      method: "POST",
-      headers: {
-        "X-Vxture-Session": NATIVE,
-        Cookie: `${COOKIE}=${BROWSER}`,
-      },
-    });
-    expect(response.status).toBe(204);
-    expect(await response.text()).toBe("");
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("location")).toBeNull();
-    expect(response.headers.get("set-cookie")).toBeNull();
-    expect(await store.get(NATIVE)).toBeNull();
-    expect(await store.get(BROWSER)).toEqual(session);
-    expect(await store.get(OTHER_NATIVE)).toEqual(session);
-    expect(await websiteStore.get(NATIVE)).toEqual(session);
-    expect(await redis.smembers(`${PREFIX}rp:console:sididx:${SID}`)).toEqual([
-      BROWSER,
-      OTHER_NATIVE,
-    ]);
-    expect(resolve).not.toHaveBeenCalled();
-    expect(buildEndSessionUrl).not.toHaveBeenCalled();
-  });
-
-  it("is idempotent for repeated, unknown, or already expired RP sessions", async () => {
-    for (const id of [NATIVE, NATIVE, randomToken()]) {
-      const response = await fetch(`${base}${path}`, {
-        method: "POST",
-        headers: { "X-Vxture-Session": id },
-      });
-      expect(response.status).toBe(204);
-      expect(await response.text()).toBe("");
-    }
-    expect(resolve).not.toHaveBeenCalled();
-    expect(buildEndSessionUrl).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, "", "   ", `${NATIVE},${BROWSER}`, `${NATIVE} extra`])(
-    "rejects missing, empty, or ambiguous header %s without touching storage",
+describe.each(PATHS)("retired POST %s", (path) => {
+  it.each([undefined, "", NATIVE, `${NATIVE},${BROWSER}`])(
+    "returns 404 for session header %s without accessing storage",
     async (header) => {
+      const before = [...values.entries()];
       const response = await fetch(`${base}${path}?rpsid=${NATIVE}`, {
         method: "POST",
         headers: {
@@ -220,70 +185,54 @@ describe.each(PATHS)("POST %s", (path) => {
         },
         body: JSON.stringify({ rpsid: NATIVE }),
       });
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({
-        code: "NATIVE_SESSION_HEADER_INVALID",
-        retryable: false,
-      });
+      expect(response.status).toBe(404);
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("set-cookie")).toBeNull();
       expect(redis.get).not.toHaveBeenCalled();
       expect(redis.del).not.toHaveBeenCalled();
-      expect(await store.get(NATIVE)).toEqual(session);
-      expect(await store.get(BROWSER)).toEqual(session);
+      expect(redis.getdel).not.toHaveBeenCalled();
+      expect([...values.entries()]).toEqual(before);
       expect(resolve).not.toHaveBeenCalled();
       expect(buildEndSessionUrl).not.toHaveBeenCalled();
-    },
-  );
-
-  it("rejects duplicate physical headers even when both identify the same session", async () => {
-    const status = await new Promise<number>((accept, reject) => {
-      const outgoing = request(
-        `${base}${path}`,
-        { method: "POST", headers: { "X-Vxture-Session": [NATIVE, NATIVE] } },
-        (response) => {
-          response.resume();
-          response.on("end", () => accept(response.statusCode ?? 0));
-          response.on("error", reject);
-        },
-      );
-      outgoing.on("error", reject);
-      outgoing.end();
-    });
-    expect(status).toBe(400);
-    expect(redis.get).not.toHaveBeenCalled();
-    expect(redis.del).not.toHaveBeenCalled();
-  });
-
-  it.each(["get", "del", "srem"] as const)(
-    "returns a retryable failure when storage %s fails, then permits retry",
-    async (operation) => {
-      redis[operation].mockRejectedValueOnce(new Error("Storage unavailable"));
-      const response = await fetch(`${base}${path}`, {
-        method: "POST",
-        headers: { "X-Vxture-Session": NATIVE },
-      });
-      expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({
-        code: "NATIVE_LOGOUT_UNAVAILABLE",
-        retryable: true,
-      });
-      expect(buildEndSessionUrl).not.toHaveBeenCalled();
-      expect(resolve).not.toHaveBeenCalled();
-      const retry = await fetch(`${base}${path}`, {
-        method: "POST",
-        headers: { "X-Vxture-Session": NATIVE },
-      });
-      expect(retry.status).toBe(204);
-      expect(await store.get(NATIVE)).toBeNull();
-      expect(await store.get(BROWSER)).toEqual(session);
     },
   );
 });
 
 // ============================================================================
-// Browser logout and existing native claim boundaries
+// Browser logout and signed back-channel logout remain active
 // ============================================================================
 
-describe("Browser and native route boundaries", () => {
+describe("Console browser route boundaries", () => {
+  it("keeps verified back-channel logout limited to this RP's central session", async () => {
+    const response = await fetch(`${base}/auth/backchannel-logout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ logout_token: "signed-logout" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(verifyLogoutToken).toHaveBeenCalledWith("signed-logout");
+    expect(await store.get(BROWSER)).toBeNull();
+    expect(await store.get(NATIVE)).toBeNull();
+    expect(await store.get(OTHER_NATIVE)).toBeNull();
+    expect(await websiteStore.get(NATIVE)).toEqual(session);
+    expect(buildEndSessionUrl).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid back-channel signature without ending a session", async () => {
+    verifyLogoutToken.mockRejectedValueOnce(new Error("Invalid signature"));
+    const before = [...values.entries()];
+    const response = await fetch(`${base}/auth/backchannel-logout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ logout_token: "invalid-logout" }),
+    });
+    expect(response.status).toBe(400);
+    expect([...values.entries()]).toEqual(before);
+    expect(redis.del).not.toHaveBeenCalled();
+  });
+
   it.each(["logout", "switch"])(
     "keeps GET /auth/%s on the cookie-based central logout flow",
     async (path) => {
@@ -298,6 +247,9 @@ describe("Browser and native route boundaries", () => {
       expect(response.headers.get("set-cookie")).toContain(`${COOKIE}=;`);
       expect(await store.get(BROWSER)).toBeNull();
       expect(await store.get(NATIVE)).toEqual(session);
+      expect(await store.get(OTHER_NATIVE)).toEqual(session);
+      expect(await websiteStore.get(NATIVE)).toEqual(session);
+      expect(resolve).not.toHaveBeenCalled();
       expect(buildEndSessionUrl).toHaveBeenCalledTimes(1);
       const target = new URL(
         buildEndSessionUrl.mock.calls[0]?.[0]?.postLogoutRedirectUri ?? "",
@@ -308,23 +260,40 @@ describe("Browser and native route boundaries", () => {
     },
   );
 
-  it("does not expose a GET native logout or an unprefixed native claim", async () => {
-    expect((await fetch(`${base}/auth/native/logout`)).status).toBe(404);
-    expect((await fetch(`${base}/auth/claim`, { method: "POST" })).status).toBe(
-      404,
-    );
-    expect(await store.get(NATIVE)).toEqual(session);
-    expect(redis.del).not.toHaveBeenCalled();
-  });
+  it.each(["logout", "switch"])(
+    "never uses a retired header to select a session for GET /auth/%s",
+    async (path) => {
+      const response = await fetch(`${base}/auth/${path}`, {
+        redirect: "manual",
+        headers: { "X-Vxture-Session": NATIVE },
+      });
+      expect(response.status).toBe(302);
+      expect(await store.get(NATIVE)).toEqual(session);
+      expect(await store.get(BROWSER)).toEqual(session);
+      expect(resolve).not.toHaveBeenCalled();
+    },
+  );
 
-  it("keeps native claim reachable through the global capability guard", async () => {
-    const response = await fetch(`${base}/auth/native/claim`, {
-      method: "POST",
+  it.each([
+    ["GET", "/auth/native/logout"],
+    ["POST", "/auth/claim"],
+    ["POST", "/auth/native/claim"],
+  ])("does not expose %s %s", async (method, path) => {
+    const before = [...values.entries()];
+    const response = await fetch(`${base}${path}`, {
+      method,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deviceSecret: "a".repeat(64) }),
+      ...(method === "POST"
+        ? { body: JSON.stringify({ deviceSecret: "a".repeat(64) }) }
+        : {}),
     });
     expect(response.status).toBe(404);
-    expect(await response.json()).toMatchObject({ code: "NATIVE_NOT_READY" });
-    expect(redis.getdel).toHaveBeenCalledTimes(1);
+    expect(await response.json()).not.toHaveProperty(
+      "code",
+      "NATIVE_NOT_READY",
+    );
+    expect(redis.getdel).not.toHaveBeenCalled();
+    expect(redis.del).not.toHaveBeenCalled();
+    expect([...values.entries()]).toEqual(before);
   });
 });

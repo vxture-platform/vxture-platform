@@ -85,11 +85,6 @@ export const platformSchema = z.object({
    * Example production value: ".vxture.com"
    */
   COOKIE_DOMAIN_PLATFORM: z.string().min(1).optional(),
-  /**
-   * Cookie domain for the Ruyin agent product surface.
-   * Omit for localhost development.
-   */
-  COOKIE_DOMAIN_RUYIN: z.string().min(1).optional(),
 });
 
 export type PlatformConfig = z.infer<typeof platformSchema>;

@@ -268,13 +268,9 @@ it.runIf(
         serviceRoles.indexOf(
           "-- Office stores immutable product document bindings",
         ),
-        serviceRoles.indexOf("-- The transitional gateway reads enrollment"),
       );
       const officeLocks = columnLocks.slice(
         columnLocks.indexOf("-- The Office trigger additionally freezes"),
-        columnLocks.indexOf(
-          "REVOKE UPDATE ON product.runtime_gateway_profiles",
-        ),
       );
       expect(officeRoles).toContain("GRANT UPDATE(callback_events)");
       expect(officeLocks).toContain("REVOKE UPDATE(id,created_at)");
