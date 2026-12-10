@@ -105,6 +105,17 @@ function setConfig(root, value, duplicate = false) {
     source.replace(new RegExp(`^${KEY}=.*\\r?\\n`, "mu"), line) +
       (duplicate ? `${KEY}='${DEFAULT}'\n` : ""),
   );
+  if (value === undefined) {
+    // Model the previous deployment bundle, not drift against a new required template.
+    const examplePath = join(root, "deploy/.env.auth-bff.example");
+    writeFileSync(
+      examplePath,
+      readFileSync(examplePath, "utf8").replace(
+        new RegExp(`^${KEY}=.*\\r?\\n`, "mu"),
+        "",
+      ),
+    );
+  }
 }
 
 /** Check full CLI success/failure and diagnostic values remain private. */
