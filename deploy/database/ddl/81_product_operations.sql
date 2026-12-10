@@ -199,7 +199,7 @@ ALTER TABLE metering.usage_events ALTER COLUMN workspace_id DROP NOT NULL;
 DO $$ BEGIN
  ALTER TABLE metering.usage_events ADD CONSTRAINT chk_usage_cost_identity CHECK(
   (workspace_id IS NOT NULL AND cost_subject_id IS NULL AND amount_scale=0)
-  OR (workspace_id IS NULL AND cost_subject_id IS NOT NULL AND amount_scale IN (0,6))) NOT VALID;
+  OR (workspace_id IS NULL AND cost_subject_id IS NOT NULL AND amount_scale IN (0,6)));
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS metering.operations_quota_periods (
