@@ -94,6 +94,14 @@ class OfficeMigration(unittest.TestCase):
             self.assertNotEqual(original, m.source_fingerprint(fixture()))
             self.assertEqual(len(original), 64)
 
+    def test_health_shell_variables_are_preserved_for_the_engine(self):
+        item = fixture()
+        item['Config']['Healthcheck']['Test'] = ['CMD-SHELL', 'test "$ONLYOFFICE_DATA_CONTAINER" != true']
+        config = m.compose(item, m.validate(item))
+        self.assertEqual(config['services']['documentserver']['healthcheck']['test'],
+                         ['CMD-SHELL', 'test "$$ONLYOFFICE_DATA_CONTAINER" != true'])
+        self.assertEqual(item['Config']['Healthcheck']['Test'][1], 'test "$ONLYOFFICE_DATA_CONTAINER" != true')
+
     def test_data_hash_detects_loss_and_rejects_external_links(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

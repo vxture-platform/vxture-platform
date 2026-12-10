@@ -121,7 +121,9 @@ def compose(source, fonts):
                'entrypoint': source['Config'].get('Entrypoint'), 'command': source['Config'].get('Cmd')}
     health = source['Config'].get('Healthcheck')
     if health:
-        service['healthcheck'] = {'test': health['Test'], **{name: str(health[key]) + 'ns'
+        # Compose must pass shell variables through to Docker, not interpolate
+        # them from the maintenance host's unrelated environment.
+        service['healthcheck'] = {'test': [part.replace('$', '$$') for part in health['Test']], **{name: str(health[key]) + 'ns'
             for name, key in [('interval', 'Interval'), ('timeout', 'Timeout'), ('start_period', 'StartPeriod')] if key in health},
             'retries': health['Retries']}
     return {'name': 'office', 'services': {'documentserver': service}, 'networks': {'office': {'name': NETWORK}},
@@ -190,6 +192,7 @@ def tree_digest(root):
     for item in sorted(root.rglob('*')):
         metadata = item.lstat()
         if item.is_symlink():
+            require(not Path(os.readlink(item)).is_absolute(), 'UNPORTABLE_DATA_SYMLINK')
             require(item.resolve().is_relative_to(root.resolve()), 'EXTERNAL_DATA_SYMLINK')
             body = ['link', os.readlink(item)]
         elif item.is_file():
