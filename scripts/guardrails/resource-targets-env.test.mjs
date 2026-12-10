@@ -105,21 +105,15 @@ function setConfig(root, value, duplicate = false) {
     source.replace(new RegExp(`^${KEY}=.*\\r?\\n`, "mu"), line) +
       (duplicate ? `${KEY}='${DEFAULT}'\n` : ""),
   );
-  if (value === undefined) {
-    // Model the previous deployment bundle, not drift against a new required template.
-    const examplePath = join(root, "deploy/.env.auth-bff.example");
-    writeFileSync(
-      examplePath,
-      readFileSync(examplePath, "utf8").replace(
-        new RegExp(`^${KEY}=.*\\r?\\n`, "mu"),
-        "",
-      ),
-    );
-  }
 }
 
 /** Check full CLI success/failure and diagnostic values remain private. */
-function auditBoth(root, succeeds, hidden) {
+function auditBoth(
+  root,
+  succeeds,
+  hidden,
+  diagnostic = /env\/shared-resource-targets/u,
+) {
   for (const script of AUDITS) {
     const result = spawnSync(process.execPath, [join(ROOT, script)], {
       cwd: root,
@@ -137,7 +131,7 @@ function auditBoth(root, succeeds, hidden) {
     assert.ifError(result.error);
     const output = result.stdout + result.stderr;
     assert.equal(result.status, succeeds ? 0 : 1, `${script}: ${output}`);
-    if (!succeeds) assert.match(output, /env\/shared-resource-targets/u);
+    if (!succeeds) assert.match(output, diagnostic);
     if (hidden) assert.equal(output.includes(hidden), false, script);
   }
 }
@@ -146,7 +140,6 @@ function auditBoth(root, succeeds, hidden) {
 // Compatibility, explicit policy and rejection of ambiguous authority
 // ============================================================================
 for (const value of [
-  undefined,
   DEFAULT,
   "[]",
   '[{"audience":"spatial","scope":"tool:spatial","mode":"customer-obo"}]',
@@ -157,6 +150,11 @@ for (const value of [
     auditBoth(root, true);
   });
 }
+test("strict deployment audit rejects runtime missing a managed resource key", (t) => {
+  const root = fixture(t);
+  setConfig(root, undefined);
+  auditBoth(root, false, undefined, /env\/missing-example-key/u);
+});
 for (const value of [
   "private-invalid-json",
   "{}",
