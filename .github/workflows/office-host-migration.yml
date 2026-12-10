@@ -1,0 +1,92 @@
+name: office-host-migration
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-10
+# One fixed manual host operation. No platform release or Office API changes.
+on:
+  pull_request:
+    paths:
+      - deploy/scripts/53-migrate-office-host.py
+      - deploy/scripts/lib/office-host-migration.test.py
+      - .github/workflows/office-host-migration.yml
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact reviewed main SHA
+        required: true
+        type: string
+      source_fingerprint:
+        description: SHA256 from the fixed host inspector, excluding business contents
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: office-worker02-maintenance
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate manual source pin before the environment gate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          SOURCE_FINGERPRINT: ${{ inputs.source_fingerprint }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          [[ "$SOURCE_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]
+      - name: Verify exact runtime mapping, rollback ordering and secret-safe errors
+        run: python3 deploy/scripts/lib/office-host-migration.test.py
+
+  approve-manual-migration:
+    if: github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Record the reviewed manual operation without copying worker02 credentials
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          SOURCE_FINGERPRINT: ${{ inputs.source_fingerprint }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          target=Path('office-migration-approval.json')
+          value={'schema':'office-manual-maintenance-approval/1',
+            'repository':os.environ['GITHUB_REPOSITORY'],
+            'sourceRevision':os.environ['GITHUB_SHA'],
+            'sourceFingerprint':os.environ['SOURCE_FINGERPRINT'],
+            'scriptSha256':hashlib.sha256(Path('deploy/scripts/53-migrate-office-host.py').read_bytes()).hexdigest(),
+            'runId':os.environ['GITHUB_RUN_ID'],'runAttempt':os.environ['GITHUB_RUN_ATTEMPT'],
+            'target':'worker02:/srv/md0/office','operation':'fixed manual Office directory/container migration',
+            'platformApiChange':False,'credentialRotation':False}
+          target.write_text(json.dumps(value,sort_keys=True,indent=2)+'\n')
+          print(json.dumps(value))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: office-migration-approval
+          path: office-migration-approval.json
+          retention-days: 7
