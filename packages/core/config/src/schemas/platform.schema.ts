@@ -14,16 +14,6 @@ import { z } from "zod";
 // ============================================================================
 
 export const platformSchema = z.object({
-  /** Office adapter is opt-in; its native provider key never belongs to products. */
-  OFFICE_SESSION_ENABLED: z
-    .enum(["true", "false"])
-    .default("false")
-    .transform((value) => value === "true"),
-  OFFICE_DOCUMENT_SERVER_ORIGIN: z.string().default(""),
-  OFFICE_CALLBACK_BASE: z.string().default(""),
-  OFFICE_JWT_SECRET: z.string().default(""),
-  /** Raw managed JSON; the Office domain validates exact origins and paths. */
-  OFFICE_TRUSTED_FILE_SOURCES: z.string().default("[]"),
   /** Website (marketing / end-user) base URL */
   WEBSITE_BASE_URL: z.string().url().default("http://localhost:3000"),
   /** Console (tenant admin) base URL */

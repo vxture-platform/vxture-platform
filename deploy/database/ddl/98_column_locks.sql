@@ -787,9 +787,3 @@ REVOKE INSERT,UPDATE,DELETE ON product.edge_route_control,product.edge_route_nod
 REVOKE UPDATE ON product.edge_route_control FROM platform_svc;
 REVOKE UPDATE ON product.edge_route_nodes FROM platform_svc;
 GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,probe_ok,probe_at,updated_at) ON product.edge_route_nodes TO svc_product_edge;
-
--- The Office trigger additionally freezes every document and caller binding.
-REVOKE UPDATE ON product.office_sessions FROM platform_svc;
-REVOKE UPDATE(id,created_at) ON product.office_sessions FROM platform_svc;
-GRANT UPDATE (product_id,context,resource_id,resource_version,document_key,mode,save_callback_url,callback_events) ON product.office_sessions TO platform_svc;
-REVOKE DELETE ON product.office_sessions FROM platform_svc,svc_platform_api;

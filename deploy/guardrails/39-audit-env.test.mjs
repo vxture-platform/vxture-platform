@@ -63,7 +63,6 @@ function fixture(t) {
               REDIS_URL: "redis://:fixture-redis@cache.invalid:6379",
               OIDC_CLIENT_ID: "platform-api",
               OIDC_CLIENT_SECRET: CLIENT_SECRET,
-              OFFICE_TRUSTED_FILE_SOURCES: "[]",
               AUTH_SHARED_RESOURCE_TARGETS:
                 '[{"audience":"office","scope":"tool:office","mode":"customer-obo"}]',
               WORKBENCH_DESKTOP_ENABLED: "0",

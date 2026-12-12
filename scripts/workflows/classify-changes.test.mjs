@@ -419,7 +419,7 @@ test("desktop adapter selects only the existing workbench BFF image", () => {
 });
 
 // ============================================================================
-// Retired gateway paths never select an executable image; Office remains active.
+// Retired capability implementations never select a platform image.
 // ============================================================================
 for (const file of [
   "bff/runtime-gateway/src/gateway.service.ts",
@@ -431,13 +431,10 @@ for (const file of [
   });
 }
 
-test("matrix: Office domain source rebuilds Platform API without the standalone gateway", () => {
+test("matrix: retired Office domain has no platform image", () => {
   const result = classify(
     ["services/infrastructure/office/src/office-session.service.ts"],
     ["--matrix"],
   );
-  assert.deepEqual(
-    JSON.parse(result.matrix).include.map((entry) => entry.name),
-    ["platform_bff-platform-api"],
-  );
+  assert.deepEqual(JSON.parse(result.matrix).include, []);
 });
