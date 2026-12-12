@@ -369,7 +369,7 @@ GRANT USAGE ON SCHEMA access, appoidc TO svc_platform_api;
 GRANT SELECT(id,status) ON access.roles TO svc_platform_api;
 GRANT SELECT(role_id,permission_id) ON access.role_permissions TO svc_platform_api;
 GRANT SELECT(id,perm_code,is_active) ON access.permissions TO svc_platform_api;
-GRANT SELECT(client_id,product_id,status,realm,client_kind,release_channel,token_endpoint_auth_method,redirect_uris)
+GRANT SELECT(client_id,product_id,status,realm,client_kind,release_channel,token_endpoint_auth_method)
   ON appoidc.oidc_clients TO svc_platform_api;
 
 -- Product-edge agent is an infrastructure role, never a product credential.
@@ -385,11 +385,3 @@ GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,prob
 -- Opera cannot enroll nodes, enable reconciliation or widen target policy.
 REVOKE INSERT,UPDATE,DELETE ON product.edge_route_control,product.edge_route_nodes FROM platform_svc,svc_opera_bff;
 GRANT SELECT ON product.edge_route_control TO svc_opera_bff,platform_svc,reporting_ro;
-
--- Office stores immutable product document bindings, without Opera enrollment.
-GRANT USAGE ON SCHEMA product TO svc_platform_api;
-REVOKE ALL ON product.office_sessions FROM PUBLIC,svc_auth_bff,svc_admin_bff,svc_opera_bff,svc_console_bff,svc_platform_api;
-REVOKE ALL(id,product_id,context,resource_id,resource_version,document_key,mode,save_callback_url,callback_events,created_at)
- ON product.office_sessions FROM PUBLIC,svc_auth_bff,svc_admin_bff,svc_opera_bff,svc_console_bff,svc_platform_api;
-GRANT SELECT,INSERT ON product.office_sessions TO svc_platform_api;
-GRANT UPDATE(callback_events) ON product.office_sessions TO svc_platform_api;

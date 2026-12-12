@@ -74,8 +74,7 @@ test("does not allow verification tables in application code", () => {
 // Historical Office references stay limited to their exact file and table pair.
 // ============================================================================
 const officeDdl = "CREATE TABLE product.office_sessions (id text);";
-const officeVerification =
-  "bff/opera-bff/src/routers/product-office.itest.spec.ts";
+const officeVerification = "deploy/database/verify/office-retirement.test.mjs";
 const officeMigration =
   "deploy/database/migrations/2027-01-13-office-product-module.sql";
 
@@ -179,5 +178,37 @@ for (const relativePath of [
     );
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout, /product\.runtime_gateway_profiles/);
+  });
+}
+
+// Only the exact historical migrations and private verifier may name retired sessions.
+for (const relativePath of [
+  "deploy/database/migrations/2027-01-09-office-sessions.sql",
+  "deploy/database/migrations/2027-01-11-office-enrollment-lifecycle.sql",
+  "deploy/database/migrations/2027-01-12-office-profile-revision-explicit.sql",
+  "deploy/database/migrations/2027-01-13-office-product-module.sql",
+  "deploy/database/migrations/2027-01-15-retire-platform-office.sql",
+  officeVerification,
+]) {
+  test(`allows exact historical Office session references: ${relativePath}`, () => {
+    const result = check(
+      "CREATE TABLE product.products(id text);",
+      "SELECT * FROM product.office_sessions;",
+      relativePath,
+    );
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+}
+for (const relativePath of [
+  "bff/platform-api/src/routers/unrelated.ts",
+  "deploy/database/migrations/2027-01-16-other.sql",
+]) {
+  test(`rejects retired Office sessions elsewhere: ${relativePath}`, () => {
+    const result = check(
+      "CREATE TABLE product.products(id text);",
+      "SELECT * FROM product.office_sessions;",
+      relativePath,
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
   });
 }

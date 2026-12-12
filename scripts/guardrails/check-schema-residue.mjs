@@ -95,11 +95,15 @@ DDL_TABLES.add('public.vx_ddl_baseline');
 const VERIFICATION_TABLES = new Map([
   ['bff/admin-bff/src/routers/order-payment-e2e.itest.spec.ts', new Set(['public.codex_voucher_run'])],
   ['deploy/database/verify/migration-channel.test.mjs', new Set(['public.s05_write_probe', 'product.runtime_gateway_profiles'])],
-  ['bff/opera-bff/src/routers/product-office.itest.spec.ts', new Set(['product.office_profiles'])],
+  ['deploy/database/verify/office-retirement.test.mjs', new Set(['product.office_profiles', 'product.office_sessions'])],
 ]);
 // Each retirement migration may inspect only its own legacy table before refusing data loss.
 const LEGACY_MIGRATION_TABLES = new Map([
-  ['deploy/database/migrations/2027-01-13-office-product-module.sql', new Set(['product.office_profiles'])],
+  ['deploy/database/migrations/2027-01-09-office-sessions.sql', new Set(['product.office_profiles', 'product.office_sessions'])],
+  ['deploy/database/migrations/2027-01-11-office-enrollment-lifecycle.sql', new Set(['product.office_profiles', 'product.office_sessions'])],
+  ['deploy/database/migrations/2027-01-12-office-profile-revision-explicit.sql', new Set(['product.office_sessions'])],
+  ['deploy/database/migrations/2027-01-13-office-product-module.sql', new Set(['product.office_profiles', 'product.office_sessions'])],
+  ['deploy/database/migrations/2027-01-15-retire-platform-office.sql', new Set(['product.office_sessions'])],
   ['deploy/database/migrations/2027-01-14-retire-runtime-gateway.sql', new Set(['product.runtime_gateway_profiles'])],
 ]);
 const reSqlRef = new RegExp(

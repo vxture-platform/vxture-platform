@@ -19,9 +19,6 @@
 import { WorkspaceResourcesGuard } from "./authn/workspace-resources.guard";
 import { WorkspaceResourcesService } from "./platform/workspace-resources.service";
 import { PlatformWorkspaceResourcesRouter } from "./routers/platform-workspace-resources.router";
-import { OfficeSessionGuard } from "./authn/office-session.guard";
-import { OfficeSessionRouter } from "./routers/office-session.router";
-import { officeSessionProvider } from "./platform/office-session.provider";
 import { Module } from "@nestjs/common";
 import {
   operationsPoolProvider,
@@ -100,7 +97,6 @@ import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-ex
     OpsTodosModule,
   ],
   controllers: [
-    OfficeSessionRouter,
     PlatformWorkspaceResourcesRouter,
     HealthRouter,
     PlatformEntitlementsRouter,
@@ -115,10 +111,8 @@ import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-ex
     PlatformProvisioningReadRouter,
   ],
   providers: [
-    OfficeSessionGuard,
     WorkspaceResourcesGuard,
     WorkspaceResourcesService,
-    officeSessionProvider,
     PlatformEntitlementsService,
     PlatformUsageService,
     // #547：原始 token 用量接收（同一个 /usage/consume 端点的 tokens 形态）
