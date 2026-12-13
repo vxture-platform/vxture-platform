@@ -91,9 +91,7 @@ function fakePool(
       return { rows: [], rowCount: 1 };
     if (sql.includes("insert into metering.token_usage_events")) {
       return {
-        rows: [
-          { id: EVENT_ID, created_at: new Date("2026-10-04T08:00:01.000Z") },
-        ],
+        rows: [{ id: EVENT_ID, created_at: "2026-10-04 08:00:01.123456+00" }],
         rowCount: 1,
       };
     }
