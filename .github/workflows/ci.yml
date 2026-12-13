@@ -835,6 +835,16 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/tests/run-invoice-receipts.mjs
 
+      - name: Jadera commercial code cutover regressions
+        if: needs.check.outputs.docs_only != 'true'
+        env:
+          JADERA_CUTOVER_TEST_ADMIN_URL: postgresql://postgres@127.0.0.1:5432/postgres
+          NODE_OPTIONS: --max-old-space-size=256
+        run: |
+          set -euo pipefail
+          node --test --test-concurrency=1 scripts/product-code/inspect-rename.test.mjs scripts/product-code/jadera-cutover.test.mjs
+          node --test --test-concurrency=1 scripts/product-code/jadera-cutover.itest.mjs
+
   # ── 6. SonarQube ───────────────────────────────────────────────────────────
   # Coverage generate/upload/download steps removed 2026-07-28: model-platform
   # (旧 model-platform 服务已迁 vxture-atlas,2026-07-28)

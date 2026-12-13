@@ -14,31 +14,38 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z][a-z0-9_-]{0,63}$/;
 const quote = (value) => '"' + value.replaceAll('"', '""') + '"';
+const DEFAULT_BOUNDS = { references: 256, codeColumns: 512, rows: 100000 };
 
 // ============================================================================
 // Catalog-driven references, including composite foreign-key column positions.
 // ============================================================================
 export const UUID_REFERENCES_SQL = `SELECT n.nspname schema_name,t.relname table_name,a.attname column_name,
- c.conname constraint_name,cardinality(c.conkey) column_count
- FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
- CROSS JOIN LATERAL unnest(c.conkey,c.confkey) k(local_att,target_att)
- JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.local_att
- JOIN pg_attribute target ON target.attrelid=c.confrelid AND target.attnum=k.target_att
- WHERE c.contype='f' AND c.confrelid='product.products'::regclass AND target.attname='id'
- ORDER BY n.nspname,t.relname,a.attname,c.conname`;
+ ARRAY(SELECT f.conname::text FROM pg_constraint f
+   CROSS JOIN LATERAL unnest(f.conkey,f.confkey) k(local_att,target_att)
+   JOIN pg_attribute target ON target.attrelid=f.confrelid AND target.attnum=k.target_att
+   WHERE f.contype='f' AND f.conrelid=t.oid AND f.confrelid='product.products'::regclass
+     AND k.local_att=a.attnum AND target.attname='id' ORDER BY f.conname) constraint_names
+ FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+ JOIN pg_attribute a ON a.attrelid=t.oid
+ WHERE t.relkind IN ('r','p') AND NOT t.relispartition AND a.attnum>0 AND NOT a.attisdropped
+ AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%'
+ AND a.atttypid='uuid'::regtype AND (a.attname='product_id' OR EXISTS (
+   SELECT 1 FROM pg_constraint f CROSS JOIN LATERAL unnest(f.conkey,f.confkey) k(local_att,target_att)
+   JOIN pg_attribute target ON target.attrelid=f.confrelid AND target.attnum=k.target_att
+   WHERE f.contype='f' AND f.conrelid=t.oid AND f.confrelid='product.products'::regclass
+     AND k.local_att=a.attnum AND target.attname='id'))
+ ORDER BY n.nspname,t.relname,a.attname`;
 export const CODE_REFERENCES_SQL = `SELECT n.nspname schema_name,c.relname table_name,a.attname column_name
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
  WHERE c.relkind IN ('r','p') AND NOT c.relispartition AND a.attnum>0 AND NOT a.attisdropped
  AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%'
- AND a.attname IN ('product_code','product','audience','caller_product','actor_product')
- AND a.atttypid IN ('text'::regtype,'varchar'::regtype,'bpchar'::regtype)
+ AND ((a.attname IN ('product_code','product','audience','caller_product','actor_product',
+   'client_id','metric_key','plan_code','scope','resource','logo_url','redirect_uri')
+   AND a.atttypid IN ('text'::regtype,'varchar'::regtype,'bpchar'::regtype))
+   OR a.atttypid IN ('json'::regtype,'jsonb'::regtype,'text[]'::regtype,'varchar[]'::regtype))
  ORDER BY n.nspname,c.relname,a.attname`;
 
-/** Use a caller-owned connection. Every read belongs to one repeatable snapshot. */
-export async function inspectRename(
-  client,
-  { productId, expectedCode, targetCode },
-) {
+function validateInput({ productId, expectedCode, targetCode }) {
   if (
     typeof productId !== "string" ||
     typeof expectedCode !== "string" ||
@@ -49,6 +56,81 @@ export async function inspectRename(
     expectedCode === targetCode
   )
     throw new Error("Invalid product identity or codes");
+}
+
+function classifyReference(reference) {
+  const table = `${reference.schema_name}.${reference.table_name}`;
+  if (table === "product.products") return "commercial_identity";
+  if (table === "appoidc.oidc_clients") return "registered_client_metadata";
+  if (table === "product.plans") return "stable_sku";
+  if (["session", "support"].includes(reference.schema_name))
+    return "session_or_audit_history";
+  if (table === "provisioning.webhook_deliveries")
+    return "delivery_state_and_history";
+  return "review_required";
+}
+
+/**
+ * Read product UUID references inside a caller-owned transaction.
+ * @param client Dedicated database connection.
+ * @param input Explicit source and target identity.
+ * @param bounds Maximum relations, candidate columns and rows per read.
+ * @returns Complete bounded reference fingerprints, including non-FK columns.
+ * @throws {Error} When identity, access or scan limits cannot be confirmed.
+ */
+export async function readUuidReferences(
+  client,
+  input,
+  bounds = DEFAULT_BOUNDS,
+) {
+  validateInput(input);
+  const limit = { ...DEFAULT_BOUNDS, ...bounds };
+  for (const key of Object.keys(DEFAULT_BOUNDS))
+    if (
+      !Number.isSafeInteger(limit[key]) ||
+      limit[key] < 1 ||
+      limit[key] > DEFAULT_BOUNDS[key]
+    )
+      throw new Error("Invalid assessment bounds");
+  const found = (await client.query(UUID_REFERENCES_SQL)).rows;
+  if (found.length > limit.references)
+    throw new Error("Reference scan limit exceeded");
+  const references = [];
+  for (const reference of found) {
+    const table =
+      quote(reference.schema_name) + "." + quote(reference.table_name);
+    const column = quote(reference.column_name);
+    // This is a change detector, not an authorization hash. Rows never leave PG.
+    const result = (
+      await client.query(
+        `SELECT count(*)::text AS count,md5(coalesce(string_agg(md5(to_jsonb(t)::text),'' ORDER BY md5(to_jsonb(t)::text)),'')) AS fingerprint
+       FROM (SELECT * FROM ${table} WHERE ${column}=$1 LIMIT $2) t`,
+        [input.productId, limit.rows + 1],
+      )
+    ).rows[0];
+    if (!result || Number(result.count) > limit.rows)
+      throw new Error("UUID row scan limit exceeded");
+    references.push({
+      ...reference,
+      count: result.count,
+      fingerprint: result.fingerprint,
+    });
+  }
+  return references;
+}
+
+/**
+ * Use one repeatable read-only snapshot; a partial scan is never a clean result.
+ * @param client Dedicated database connection.
+ * @param input Explicit product UUID and source/target codes.
+ * @param bounds Optional smaller scan limits.
+ * @returns Assessment only, with code matches classified for human review.
+ * @throws {Error} When source, permissions or bounded completeness cannot be confirmed.
+ */
+export async function inspectRename(client, input, bounds = DEFAULT_BOUNDS) {
+  validateInput(input);
+  const { productId, expectedCode, targetCode } = input;
+  const limit = { ...DEFAULT_BOUNDS, ...bounds };
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
     await client.query("SET LOCAL statement_timeout = '15s'");
@@ -69,45 +151,37 @@ export async function inspectRename(
         [targetCode, productId],
       )
     ).rows[0];
-    const uuidReferences = [],
-      codeReferences = [];
-    for (const reference of (await client.query(UUID_REFERENCES_SQL)).rows) {
-      const table =
-          quote(reference.schema_name) + "." + quote(reference.table_name),
-        column = quote(reference.column_name);
-      // Hash rows inside PostgreSQL: no commercial data or personal fields leave
-      // the database. MD5 is only a change detector, never a security signature.
-      const result = (
-        await client.query(
-          `SELECT count(*)::text AS count,md5(coalesce(string_agg(md5(to_jsonb(t)::text),'' ORDER BY md5(to_jsonb(t)::text)),'')) AS fingerprint FROM ${table} t WHERE ${column}=$1`,
-          [productId],
-        )
-      ).rows[0];
-      uuidReferences.push({
-        ...reference,
-        count: result.count,
-        fingerprint: result.fingerprint,
-      });
-    }
-    for (const reference of (await client.query(CODE_REFERENCES_SQL)).rows) {
+    const uuidReferences = await readUuidReferences(client, input, limit);
+    const codeReferences = [];
+    const columns = (await client.query(CODE_REFERENCES_SQL)).rows;
+    if (columns.length > limit.codeColumns)
+      throw new Error("Code column scan limit exceeded");
+    for (const reference of columns) {
       const table =
           quote(reference.schema_name) + "." + quote(reference.table_name),
         column = quote(reference.column_name);
       const result = (
         await client.query(
-          `SELECT count(*) FILTER(WHERE ${column}=$1)::text AS old_count,count(*) FILTER(WHERE ${column}=$2)::text AS target_count FROM ${table} WHERE ${column} IN ($1,$2)`,
-          [expectedCode, targetCode],
+          `SELECT count(*)::text AS scanned_count,
+           count(*) FILTER(WHERE strpos(value,$1)>0)::text AS old_count,
+           count(*) FILTER(WHERE strpos(value,$2)>0)::text AS target_count
+           FROM (SELECT ${column}::text AS value FROM ${table} LIMIT $3) bounded`,
+          [expectedCode, targetCode, limit.rows + 1],
         )
       ).rows[0];
+      if (!result || Number(result.scanned_count) > limit.rows)
+        throw new Error("Code row scan limit exceeded");
       codeReferences.push({
         ...reference,
+        classification: classifyReference(reference),
+        scannedCount: result.scanned_count,
         oldCount: result.old_count,
         targetCount: result.target_count,
       });
     }
     await client.query("COMMIT");
     return {
-      version: 1,
+      version: 2,
       status: "assessment_only",
       canApply: false,
       productId,
@@ -119,14 +193,14 @@ export async function inspectRename(
       uuidReferences,
       codeReferences,
       limitations: [
-        "Catalog discovery does not cover JSON/arrays, dynamic SQL, caches, signed tokens, external providers or product repositories.",
+        "Code scans include JSON/arrays and named identity columns but not arbitrary text/binary fields, caches, signed tokens, external databases or repositories. Substring matches require semantic review.",
         "Counts and fingerprints are snapshot evidence, not a migration plan or authorization. The current non-draft code lock remains in force.",
       ],
       blockers: [
         ...(collision.count !== "0" ? ["TARGET_CODE_EXISTS"] : []),
         "EXTERNAL_CALLER_COMPATIBILITY_UNVERIFIED",
         "ISSUED_TOKEN_AND_HISTORICAL_CODE_POLICY_UNAPPROVED",
-        "JSON_ARRAY_AND_NON_FK_REFERENCES_UNVERIFIED",
+        "CODE_MATCH_SEMANTICS_REQUIRE_REVIEW",
         "CACHE_AND_IN_FLIGHT_JOB_CUTOVER_UNVERIFIED",
         "ROLLBACK_AND_FIXED_VERSION_ACCEPTANCE_REQUIRED",
       ],
