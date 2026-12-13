@@ -49,6 +49,8 @@ const actorId = "12345678-1234-4234-8234-123456789abc";
 const now = Date.parse("2026-12-13T01:00:00.000Z");
 const fixturePlan = "11111111-1111-4111-8111-111111111111";
 const fixtureVersion = "22222222-2222-4222-8222-222222222222";
+// Synthetic CGNAT fixture only; never copy a deployed host's private address.
+const fixtureUpstream = [100, 64, 0, 1].join(".") + ":4070";
 
 function readiness() {
   return {
@@ -159,8 +161,8 @@ async function seed(client) {
     [product, JSON.stringify({ nested: { source: "bidproposal" } })],
   );
   await client.query(
-    "INSERT INTO product.product_webhooks VALUES($1,'jadera.ruyin.work','100.76.219.48:4070')",
-    [product],
+    "INSERT INTO product.product_webhooks VALUES($1,'jadera.ruyin.work',$2)",
+    [product, fixtureUpstream],
   );
   await client.query("UPDATE product.edge_route_control SET revision=100");
   await client.query(
@@ -336,7 +338,7 @@ test(
           assert.equal(row.seats, 1);
           assert.equal(row.edge_revision, 101);
           assert.equal(row.edge_domain, "jadera.ruyin.work");
-          assert.equal(row.edge_upstream, "100.76.219.48:4070");
+          assert.equal(row.edge_upstream, fixtureUpstream);
           assert.equal(row.old_receipt, 37);
           assert.equal(row.historical_product, "bidproposal");
           const replay = await applyCutover(client, plan, {
