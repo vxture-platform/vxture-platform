@@ -20,7 +20,7 @@ const DEFAULT_BOUNDS = { references: 256, codeColumns: 512, rows: 100000 };
 // Catalog-driven references, including composite foreign-key column positions.
 // ============================================================================
 export const UUID_REFERENCES_SQL = `SELECT n.nspname schema_name,t.relname table_name,a.attname column_name,
- ARRAY(SELECT f.conname FROM pg_constraint f
+ ARRAY(SELECT f.conname::text FROM pg_constraint f
    CROSS JOIN LATERAL unnest(f.conkey,f.confkey) k(local_att,target_att)
    JOIN pg_attribute target ON target.attrelid=f.confrelid AND target.attnum=k.target_att
    WHERE f.contype='f' AND f.conrelid=t.oid AND f.confrelid='product.products'::regclass

@@ -265,6 +265,12 @@ test(
           );
           assert.deepEqual(idempotency.constraint_names, []);
           assert.equal(idempotency.count, "1");
+          const subscription = report.uuidReferences.find(
+            (row) => row.table_name === "subscriptions",
+          );
+          assert(Array.isArray(subscription.constraint_names));
+          assert.equal(subscription.constraint_names.length, 1);
+          assert.equal(typeof subscription.constraint_names[0], "string");
           assert.equal(
             report.uuidReferences.filter((row) =>
               row.table_name.startsWith("usage_events"),
