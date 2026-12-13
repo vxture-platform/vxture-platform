@@ -255,7 +255,8 @@ export class TokenUsageService {
       }
 
       // 4. 原始行（append-only；分区键 created_at 由 DEFAULT now() 给，不经 JS 往返）
-      const ev = await client.query<{ id: string; created_at: Date }>(
+      // Keep the partition timestamp out of JavaScript Date's millisecond precision.
+      const ev = await client.query<{ id: string; created_at: string }>(
         `insert into metering.token_usage_events
            (workspace_id, product_id, request_id, attempt_index, outcome, occurred_at,
             model_code, provider_code,
@@ -263,7 +264,7 @@ export class TokenUsageService {
             reasoning_tokens, rerank_candidates, parse_pages,
             credits_micro, credit_skip_reason, rate_id)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-         returning id, created_at`,
+         returning id, created_at::text as created_at`,
         [
           input.workspaceId,
           input.productId,
