@@ -176,7 +176,8 @@ export class PlatformUsageService {
          AND (qp.subscription_id IS NULL OR EXISTS (
                 SELECT 1 FROM metering.subscriptions ts
                  WHERE ts.id = qp.subscription_id
-                   AND ts.status IN ('active', 'trialing')
+                   AND (ts.status IN ('active', 'trialing')
+                        OR (ts.status = 'expiring' AND ts.end_at > NOW()))
                    AND ts.deleted_at IS NULL))
          -- product_id NULL = WS-level pool (ws_base / addon_purchase): open to
          -- every product, mirrors the consume candidate set.

@@ -835,6 +835,13 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/tests/run-invoice-receipts.mjs
 
+      - name: Product contract database acceptance
+        if: needs.check.outputs.docs_only != 'true'
+        env:
+          PRODUCT_CONTRACT_TEST_ADMIN_URL: postgresql://postgres@127.0.0.1:5432/postgres
+          NODE_OPTIONS: --max-old-space-size=256
+        run: node scripts/tests/product-contract-acceptance.mjs
+
       - name: Jadera commercial code cutover regressions
         if: needs.check.outputs.docs_only != 'true'
         env:

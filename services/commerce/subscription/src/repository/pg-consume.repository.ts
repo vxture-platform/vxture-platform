@@ -171,7 +171,8 @@ export class PgConsumeRepository {
             and (qp.expires_at is null or qp.expires_at > now())
             -- D10 live-coverage gate (write-side twin of the C2 read gate):
             -- subscription-backed pools are only burnable while their
-            -- subscription is active/trialing; addon/override pools
+            -- subscription is active/trialing or expiring before its end;
+            -- addon/override pools
             -- (subscription_id null) live by their own expires_at. Read-side
             -- gating on purpose — admin renew (expired→active) revives pools
             -- without a re-materialization step. The EXISTS subquery takes no
@@ -180,7 +181,8 @@ export class PgConsumeRepository {
             and (qp.subscription_id is null or exists (
                    select 1 from metering.subscriptions ts
                     where ts.id = qp.subscription_id
-                      and ts.status in ('active', 'trialing')
+                      and (ts.status in ('active', 'trialing')
+                           or (ts.status = 'expiring' and ts.end_at > now()))
                       and ts.deleted_at is null))
             -- WS-level pools (product_id NULL: ws_base / addon_purchase grants,
             -- product_220 §4.4) belong to the workspace, not a contributor —
