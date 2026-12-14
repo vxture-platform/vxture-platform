@@ -18,7 +18,6 @@ import {
   InputGroupAddon,
   InputGroupInput,
   SegmentedControl,
-  type IconName,
 } from "@vxture/design-system";
 import type { WorkApp } from "../../lib/contracts";
 import {
@@ -35,20 +34,6 @@ const CATEGORIES: { value: Category; label: string }[] = [
   { value: "agent", label: "专业智能体" },
   { value: "platform", label: "知识与数据" },
 ];
-const PRODUCT_ICONS: Record<string, IconName> = {
-  tenderforge: "edit",
-  tender: "edit",
-  bidproposal: "folder",
-  solution: "folder",
-  karda: "file",
-  knowledge: "file",
-  arda: "database",
-  data: "database",
-  yucer: "users",
-  contractaudit: "shield",
-  contract: "shield",
-  review: "shield",
-};
 const TONES = ["brand", "violet", "teal", "amber"] as const;
 
 // ============================================================================
@@ -99,10 +84,7 @@ export function AppCard({
               <img src={app.icon} alt="" width={24} height={24} />
             ) : (
               <Icon
-                name={
-                  PRODUCT_ICONS[app.code] ??
-                  (app.category === "agent" ? "sparkles" : "database")
-                }
+                name={app.category === "agent" ? "sparkles" : "database"}
                 size="lg"
               />
             )}
