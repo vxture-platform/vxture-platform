@@ -58,6 +58,24 @@ describe.runIf(run)(
         VALUES($1::uuid,$2::uuid,$1::text,false)`,
           [id, tenant],
         );
+      const tenantRole = randomUUID();
+      const workspaceRole = randomUUID();
+      await pool.query(
+        `INSERT INTO access.roles(id,role_code,scope)
+        VALUES($1,'contract-writer','tenant'),($2,'contract-writer','workspace')`,
+        [tenantRole, workspaceRole],
+      );
+      await pool.query(
+        `INSERT INTO tenancy.tenant_memberships(tenant_id,user_id,role_id,role_scope,status)
+        VALUES($1,$2,$3,'tenant','active')`,
+        [tenant, user, tenantRole],
+      );
+      for (const id of [workspace, otherWorkspace])
+        await pool.query(
+          `INSERT INTO tenancy.workspace_memberships(workspace_id,tenant_id,user_id,role_id,role_scope,status)
+          VALUES($1,$2,$3,$4,'workspace','active')`,
+          [id, tenant, user, workspaceRole],
+        );
       for (const [id, code] of [
         [host, "contract-host"],
         [product, "contract-product"],
@@ -69,7 +87,7 @@ describe.runIf(run)(
         );
         await pool.query(
           `INSERT INTO product.product_metrics(product_id,metric_key,merge_strategy,consume_mode,metric_unit,reset_period,cost_class)
-        VALUES($1,$2,'pool','divisible','calls','month','cost_bearing')`,
+        VALUES($1,$2,'pool','divisible','calls','month','cost_bearing'),($1,'seat.max','max',NULL,'seats','none',NULL)`,
           [id, metric],
         );
       }
@@ -95,7 +113,15 @@ describe.runIf(run)(
       await pool.query(
         `INSERT INTO product.plan_components(plan_version_id,product_id,tier,component_role,priority,quota)
       VALUES($1,$2,'business','primary',100,$3::jsonb)`,
-        [id, primary, JSON.stringify({ [metric]: limit, "ai.credit": limit })],
+        [
+          id,
+          primary,
+          JSON.stringify({
+            [metric]: limit,
+            "ai.credit": limit,
+            "seat.max": 1,
+          }),
+        ],
       );
       if (bundled)
         await pool.query(
@@ -104,7 +130,11 @@ describe.runIf(run)(
           [
             id,
             product,
-            JSON.stringify({ [metric]: limit, "ai.credit": limit }),
+            JSON.stringify({
+              [metric]: limit,
+              "ai.credit": limit,
+              "seat.max": 1,
+            }),
           ],
         );
       await pool.query(
@@ -176,7 +206,11 @@ describe.runIf(run)(
       await pool.query(
         `INSERT INTO product.plan_components(plan_version_id,product_id,tier,component_role,priority,quota)
          VALUES($1,$2,'business','primary',100,$3::jsonb)`,
-        [next, product, JSON.stringify({ [metric]: 99, "ai.credit": 99 })],
+        [
+          next,
+          product,
+          JSON.stringify({ [metric]: 99, "ai.credit": 99, "seat.max": 1 }),
+        ],
       );
       await pool.query(
         `UPDATE product.plan_versions SET status='published',is_locked=true WHERE id=$1`,

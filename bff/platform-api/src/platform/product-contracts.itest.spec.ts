@@ -62,6 +62,24 @@ describe.runIf(run)("product contracts: customer read and inventory", () => {
         `INSERT INTO tenancy.workspaces(id,tenant_id,name,is_default) VALUES($1::uuid,$2::uuid,$1::text,false)`,
         [id, tenant],
       );
+    const tenantRole = randomUUID();
+    const workspaceRole = randomUUID();
+    await pool.query(
+      `INSERT INTO access.roles(id,role_code,scope)
+      VALUES($1,'contract-reader','tenant'),($2,'contract-reader','workspace')`,
+      [tenantRole, workspaceRole],
+    );
+    await pool.query(
+      `INSERT INTO tenancy.tenant_memberships(tenant_id,user_id,role_id,role_scope,status)
+      VALUES($1,$2,$3,'tenant','active')`,
+      [tenant, user, tenantRole],
+    );
+    for (const id of [workspace, workspaceB])
+      await pool.query(
+        `INSERT INTO tenancy.workspace_memberships(workspace_id,tenant_id,user_id,role_id,role_scope,status)
+        VALUES($1,$2,$3,$4,'workspace','active')`,
+        [id, tenant, user, workspaceRole],
+      );
     for (const [id, code] of [
       [product, "contract-reader"],
       [host, "contract-reader-host"],
