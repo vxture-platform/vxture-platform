@@ -1,0 +1,150 @@
+name: ai05d-acceptance-diagnostic
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-15
+# Fixed QA token reconciliation only; no application deploy or usage replay.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: "Full reviewed main SHA containing this fixed read-only diagnostic"
+        required: true
+        type: string
+      phase:
+        description: Fixed baseline before any sample or reconcile after all samples
+        required: true
+        type: choice
+        options: [baseline, reconcile]
+      inference_ids:
+        description: Empty for baseline; six physical UUIDs in frozen case order for reconcile
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai05d-acceptance-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    name: Read-only AI05-D controlled-sample reconciliation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      # Source identity is checked before connecting to the production host.
+      - name: Require main and a pinned host fingerprint
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          HOST_FINGERPRINT: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          PHASE: ${{ inputs.phase }}
+          INFERENCE_IDS: ${{ inputs.inference_ids }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test -n "$HOST_FINGERPRINT"
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          case "$PHASE" in
+            baseline) test -z "$INFERENCE_IDS" ;;
+            reconcile)
+              [[ "$INFERENCE_IDS" =~ ^[0-9a-f,-]{221}$ ]]
+              IFS=, read -r -a ids <<< "$INFERENCE_IDS"
+              test "${#ids[@]}" -eq 6
+              for id in "${ids[@]}"; do
+                [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]]
+              done
+              ;;
+            *) exit 2 ;;
+          esac
+
+      - name: Checkout exact reviewed source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify source and script digest
+        id: source
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          SCRIPT_SHA256="$(sha256sum deploy/scripts/46-diagnose-ai05d-acceptance-readonly.sh | cut -d' ' -f1)"
+          echo "script_sha256=$SCRIPT_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Join tailnet
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.TAILSCALE_OAUTH_CLIENT_TAG }}
+
+      # A per-run staging file never replaces shared deployment/runtime files.
+      - name: Stage only the reviewed diagnostic
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          source: deploy/scripts/46-diagnose-ai05d-acceptance-readonly.sh
+          target: /tmp/vxture-ai05d-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          timeout: 120s
+          command_timeout: 2m
+
+      - name: Read the fixed QA token and Credit facts
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          STAGE_DIR: /tmp/vxture-ai05d-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          SCRIPT_SHA256: ${{ steps.source.outputs.script_sha256 }}
+          PHASE: ${{ inputs.phase }}
+          INFERENCE_IDS: ${{ inputs.inference_ids }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          command_timeout: 2m
+          envs: STAGE_DIR,SCRIPT_SHA256,PHASE,INFERENCE_IDS
+          script: |
+            bash -seuo pipefail <<'AI05_READONLY'
+            test "$(hostname -s)" = vx-worker-01
+            [[ "$STAGE_DIR" =~ ^/tmp/vxture-ai05d-acceptance-[0-9]+-[0-9]+$ ]]
+            [[ "$SCRIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            cd "$STAGE_DIR"
+            printf '%s  %s\n' "$SCRIPT_SHA256" deploy/scripts/46-diagnose-ai05d-acceptance-readonly.sh | sha256sum --check --status
+            sudo -n bash deploy/scripts/46-diagnose-ai05d-acceptance-readonly.sh "$PHASE" "$INFERENCE_IDS"
+            rm -f -- deploy/scripts/46-diagnose-ai05d-acceptance-readonly.sh
+            rmdir -- deploy/scripts deploy "$STAGE_DIR"
+            AI05_READONLY
+
+      - name: Remove only this run's staged diagnostic
+        if: always()
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          STAGE_DIR: /tmp/vxture-ai05d-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          command_timeout: 1m
+          envs: STAGE_DIR
+          script: |
+            bash -seuo pipefail <<'AI05D_CLEANUP'
+            [[ "$STAGE_DIR" =~ ^/tmp/vxture-ai05d-acceptance-[0-9]+-[0-9]+$ ]]
+            test ! -d "$STAGE_DIR" || {
+              rm -f -- "$STAGE_DIR/deploy/scripts/46-diagnose-ai05d-acceptance-readonly.sh"
+              rmdir -- "$STAGE_DIR/deploy/scripts" "$STAGE_DIR/deploy" "$STAGE_DIR"
+            }
+            AI05D_CLEANUP
