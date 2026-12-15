@@ -69,6 +69,7 @@ import { daysLeft } from "./components/hubModel";
 import { useDateFormat } from "@/lib/use-date-format";
 
 import { ResourcePacksSection } from "./components/ResourcePacksSection";
+import { WorkspaceEntitlementsSection } from "./components/WorkspaceEntitlementsSection";
 type SubFilter = "active" | "all" | "history";
 
 export function SubscriptionPage() {
@@ -87,6 +88,11 @@ export function SubscriptionPage() {
   const [accessProduct, setAccessProduct] = useState<SubscribedProduct | null>(
     null,
   );
+  const canReadEntitlements = hasCapability(
+    session.capabilities,
+    "tenant.quota.read",
+  );
+  const [entitlementRevision, setEntitlementRevision] = useState(0);
   const [products, setProducts] = useState<SubscribedProduct[]>([]);
   const [orders, setOrders] = useState<MyOrder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -126,6 +132,7 @@ export function SubscriptionPage() {
     setProducts(subs);
     setOrders(ords);
     setQuota(quota);
+    setEntitlementRevision((revision) => revision + 1);
   }, []);
 
   /* 读失败显影(批 0b):三路读全是 strict,任一失败置 loadFailed——指标画「—」、
@@ -548,6 +555,12 @@ export function SubscriptionPage() {
           </div>
         )}
       </PageSection>
+
+      {session.tenant && canReadEntitlements ? (
+        <WorkspaceEntitlementsSection
+          key={`${session.tenant.id}:${session.tenant.workspace}:${entitlementRevision}`}
+        />
+      ) : null}
 
       {/* ② 我的资源包(owner 2026-09-09)。
           分组规则直接落在库的 `pool_source` 上,不另立一张要人维护的清单:

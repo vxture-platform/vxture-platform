@@ -10,6 +10,8 @@ import {
   SUBSCRIPTION_STATUSES,
   TIERS,
   type ComponentRole,
+  type MergeStrategy,
+  type SubscriptionFacts,
   type SaleAxes,
   type SubscriptionStatus,
 } from "@vxture-platform/shared"; // ⚠️ 跨层引用: Use the canonical commercial value domains.
@@ -106,6 +108,94 @@ export function resolveEntitlementCoverage(
   return axes;
 }
 
+/** product_metrics.merge_strategy per (productCode, metricKey); absent = 'max'. */
+export type MergeStrategyMap = Record<string, MergeStrategy>;
+
+export const EXPIRED_DATA_RETENTION_DAYS = 90;
+
+/** Project the representative row into the envelope's subscription facts. */
+export function buildSubscriptionFacts(
+  rep: SubscriptionFactsRow | undefined,
+): SubscriptionFacts {
+  if (!rep) {
+    return {
+      status: null,
+      trial_ends_at: null,
+      current_period_end: null,
+      cancel_at_period_end: false,
+      data_retention_until: null,
+    };
+  }
+  const trialEndsAt =
+    rep.status === "trialing" && rep.trialEndAt
+      ? rep.trialEndAt.toISOString()
+      : null;
+  // Expiring is still a bounded service period; expose its real date without
+  // changing which other statuses grant coverage or project period facts.
+  const currentPeriodEnd =
+    (rep.status === "active" || rep.status === "expiring") && rep.endAt
+      ? rep.endAt.toISOString()
+      : null;
+  const cancelAtPeriodEnd =
+    (rep.status === "active" || rep.status === "expiring") &&
+    rep.endAt !== null &&
+    !rep.autoRenew;
+  const retentionUntil =
+    rep.status === "expired" && rep.endAt
+      ? new Date(
+          rep.endAt.getTime() + EXPIRED_DATA_RETENTION_DAYS * 86_400_000,
+        ).toISOString()
+      : null;
+  return {
+    status: rep.status,
+    trial_ends_at: trialEndsAt,
+    current_period_end: currentPeriodEnd,
+    cancel_at_period_end: cancelAtPeriodEnd,
+    data_retention_until: retentionUntil,
+  };
+}
+
+export function strategyKey(productCode: string, metricKey: string): string {
+  return `${productCode}\u0000${metricKey}`;
+}
+
+/**
+ * Merge all LIVE components of one product into the v2 sale axes. Only
+ * merge_strategy=max quota keys survive into `limits` — pool keys live in
+ * quota_pools, and union/tiered keys (feature lists, per-tier booleans/enums)
+ * are functional semantics the platform no longer emits (D12: the product's
+ * own capability matrix owns tier→feature meaning). `features` arrays on
+ * plan_components are likewise ignored.
+ */
+export function mergeSaleAxes(
+  rows: ComponentRow[],
+  strategies: MergeStrategyMap,
+): SaleAxes {
+  const axes: SaleAxes = { ...resolveEntitlementCoverage(rows), limits: {} };
+  if (rows.length === 0) return axes;
+
+  const maxQuota: Record<string, number> = {};
+
+  for (const row of rows) {
+    for (const [metric, value] of Object.entries(row.quota ?? {})) {
+      const strategy =
+        strategies[strategyKey(row.productCode, metric)] ?? "max";
+      if (strategy !== "max") continue; // pool → quota_pools; union/tiered → product matrix
+      const n = typeof value === "number" ? value : Number(value);
+      if (!Number.isFinite(n)) continue;
+      // -1 = unlimited sentinel (biz convention): beats any finite limit.
+      if (n === -1 || maxQuota[metric] === -1) {
+        maxQuota[metric] = -1;
+        continue;
+      }
+      maxQuota[metric] = Math.max(maxQuota[metric] ?? -Infinity, n);
+    }
+  }
+
+  axes.limits = maxQuota;
+  return axes;
+}
+
 // ============================================================================
 // Read-only coverage inputs
 // ============================================================================
@@ -134,15 +224,33 @@ export async function readWorkspaceEntitlementProductCodes(
   pool: SubscriptionReadPool,
   workspaceId: string,
 ): Promise<string[]> {
-  const res = await pool.query<{ product_code: string }>(
-    `select distinct prod.product_code
+  const products = await readWorkspaceEntitlementProducts(
+    pool,
+    workspaceId,
+    null,
+  );
+  return products.map((product) => product.product_code);
+}
+
+async function readWorkspaceEntitlementProducts(
+  pool: SubscriptionReadPool,
+  workspaceId: string,
+  tenantId: string | null,
+) {
+  const { rows } = await pool.query<{
+    product_code: string;
+    product_name: string;
+  }>(
+    `select distinct prod.product_code, prod.product_name
        from metering.subscriptions ts
        join product.plan_components pc on pc.plan_version_id = ts.plan_version_id
        join product.products prod on prod.id = pc.product_id
-      where ts.workspace_id = $1 and ts.deleted_at is null`,
-    [workspaceId],
+      where ts.workspace_id = $1 and ts.deleted_at is null
+        ${tenantId === null ? "" : "and ts.tenant_id = $2"}
+      order by prod.product_code`,
+    tenantId === null ? [workspaceId] : [workspaceId, tenantId],
   );
-  return res.rows.map((r) => r.product_code);
+  return rows;
 }
 
 /**
@@ -150,12 +258,14 @@ export async function readWorkspaceEntitlementProductCodes(
  * @param pool - Existing commerce read pool.
  * @param workspaceId - The authorized workspace.
  * @param productCodes - Scope of the entitlement resolution.
+ * @param tenantId - Optional tenant boundary for customer-facing reads.
  * @returns Live coverage with currently effective tier overrides.
  */
 export async function readLiveEntitlementComponents(
   pool: SubscriptionReadPool,
   workspaceId: string,
   productCodes: string[],
+  tenantId: string | null = null,
 ): Promise<ComponentRow[]> {
   const res = await pool.query<ComponentSqlRow>(
     `SELECT prod.product_code,
@@ -170,10 +280,13 @@ export async function readLiveEntitlementComponents(
       AND (o.expires_at IS NULL OR o.expires_at > NOW())
      WHERE ts.workspace_id = $1
        AND prod.product_code = ANY($2::text[])
+       ${tenantId === null ? "" : "AND ts.tenant_id = $3"}
        AND (ts.status IN ('active', 'trialing')
             OR (ts.status = 'expiring' AND ts.end_at > NOW()))
        AND ts.deleted_at IS NULL`,
-    [workspaceId, productCodes],
+    tenantId === null
+      ? [workspaceId, productCodes]
+      : [workspaceId, productCodes, tenantId],
   );
   return res.rows.map((r) => ({
     productCode: r.product_code,
@@ -195,12 +308,14 @@ export async function readLiveEntitlementComponents(
  * @param pool - Existing commerce read pool.
  * @param workspaceId - The authorized workspace.
  * @param productCodes - Scope of the entitlement resolution.
+ * @param tenantId - Optional tenant boundary for customer-facing reads.
  * @returns Primary subscription candidates grouped by product.
  */
 export async function readSubscriptionFactCandidates(
   pool: SubscriptionReadPool,
   workspaceId: string,
   productCodes: string[],
+  tenantId: string | null = null,
 ): Promise<Map<string, SubscriptionFactsRow[]>> {
   const res = await pool.query<{
     product_code: string;
@@ -219,6 +334,7 @@ export async function readSubscriptionFactCandidates(
      JOIN product.products prod ON prod.id = pc.product_id
      WHERE ts.workspace_id = $1
        AND prod.product_code = ANY($2::text[])
+       ${tenantId === null ? "" : "AND ts.tenant_id = $3"}
        AND ts.deleted_at IS NULL
        -- D10 (product_220 §3): a never-paid trial that lapsed or was
        -- cancelled leaves as null (never-subscribed semantics) — 'expired'
@@ -226,7 +342,9 @@ export async function readSubscriptionFactCandidates(
        -- (freeze is not laundered into null).
        AND NOT (ts.subscription_kind = 'trial'
                 AND ts.status IN ('expired', 'cancelled'))`,
-    [workspaceId, productCodes],
+    tenantId === null
+      ? [workspaceId, productCodes]
+      : [workspaceId, productCodes, tenantId],
   );
   const map = new Map<string, SubscriptionFactsRow[]>();
   for (const r of res.rows) {
@@ -282,4 +400,135 @@ export async function readWorkspaceEntitlementSummary(
     ...resolveEntitlementCoverage(byProduct.get(productCode) ?? []),
     status: pickRepresentative(facts.get(productCode) ?? [])?.status ?? null,
   }));
+}
+
+interface StrategySqlRow {
+  product_code: string;
+  metric_key: string;
+  merge_strategy: MergeStrategy;
+}
+
+/** merge_strategy per (product, metric) — decides which quota keys are capabilities. */
+async function readMergeStrategies(
+  pool: SubscriptionReadPool,
+  productCodes: string[],
+): Promise<MergeStrategyMap> {
+  // per-product strategies
+  const res = await pool.query<StrategySqlRow>(
+    `SELECT prod.product_code, pm.metric_key, pm.merge_strategy
+     FROM product.product_metrics pm
+     JOIN product.products prod ON prod.id = pm.product_id
+     WHERE prod.product_code = ANY($1::text[])`,
+    [productCodes],
+  );
+  const map: MergeStrategyMap = {};
+  for (const r of res.rows) {
+    map[strategyKey(r.product_code, r.metric_key)] = r.merge_strategy;
+  }
+  // L0 platform metrics (product_220 §4): quota keys owned by the platform
+  // registry are pool contributions for every product — never capabilities.
+  const platform = await pool.query<{ metric_key: string }>(
+    `SELECT metric_key FROM product.platform_metrics WHERE status = 'active'`,
+  );
+  for (const code of productCodes) {
+    for (const r of platform.rows) {
+      map[strategyKey(code, r.metric_key)] = "pool";
+    }
+  }
+  return map;
+}
+
+// ============================================================================
+// Workspace projections
+// ============================================================================
+
+type ProductCommercialEntitlement = SubscriptionFacts & SaleAxes;
+
+export type WorkspaceEntitlement = Pick<
+  ProductCommercialEntitlement,
+  "status" | "tier" | "bundled" | "limits"
+> & {
+  productCode: string;
+  productName: string;
+};
+
+/**
+ * Resolve the commercial facts for every requested product code.
+ * @param pool - Existing commerce read connection.
+ * @param workspaceId - Workspace authorized by the calling context.
+ * @param productCodes - Scope of the read.
+ * @param tenantId - Optional tenant boundary for customer-facing reads.
+ * @returns One projection per requested product, including known empty coverage.
+ * @throws When any source read fails.
+ */
+export async function readProductCommercialEntitlements(
+  pool: SubscriptionReadPool,
+  workspaceId: string,
+  productCodes: string[],
+  tenantId: string | null = null,
+): Promise<Map<string, ProductCommercialEntitlement>> {
+  if (productCodes.length === 0) return new Map();
+  const [components, strategies, facts] = await Promise.all([
+    readLiveEntitlementComponents(pool, workspaceId, productCodes, tenantId),
+    readMergeStrategies(pool, productCodes),
+    readSubscriptionFactCandidates(pool, workspaceId, productCodes, tenantId),
+  ]);
+
+  const byProduct = new Map<string, ComponentRow[]>();
+  for (const component of components) {
+    const rows = byProduct.get(component.productCode) ?? [];
+    rows.push(component);
+    byProduct.set(component.productCode, rows);
+  }
+
+  return new Map(
+    productCodes.map((code) => [
+      code,
+      {
+        ...buildSubscriptionFacts(pickRepresentative(facts.get(code) ?? [])),
+        ...mergeSaleAxes(byProduct.get(code) ?? [], strategies),
+      },
+    ]),
+  );
+}
+
+/** Customer management projection over products the workspace has had coverage for. */
+export class WorkspaceEntitlementReader {
+  constructor(private readonly pool: SubscriptionReadPool) {}
+
+  /**
+   * Include primary and bundled coverage, with the current commercial limits.
+   * @param workspaceId - Authorized workspace.
+   * @param tenantId - Tenant owning the authorized workspace.
+   * @returns Product names and effective entitlement fields for the management UI.
+   * @throws When the source is unavailable.
+   */
+  async read(
+    workspaceId: string,
+    tenantId: string,
+  ): Promise<WorkspaceEntitlement[]> {
+    const products = await readWorkspaceEntitlementProducts(
+      this.pool,
+      workspaceId,
+      tenantId,
+    );
+    const facts = await readProductCommercialEntitlements(
+      this.pool,
+      workspaceId,
+      products.map((product) => product.product_code),
+      tenantId,
+    );
+
+    return products.map(({ product_code, product_name }) => {
+      const { status, tier, bundled, limits } = facts.get(product_code)!;
+      return {
+        productCode: product_code,
+        productName: product_name,
+        status,
+        tier,
+        bundled,
+        limits,
+      };
+    });
+  }
 }

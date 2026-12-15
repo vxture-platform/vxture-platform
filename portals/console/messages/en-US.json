@@ -2077,6 +2077,19 @@
     }
   },
   "subscriptionHub": {
+    "entitlements": {
+      "title": "Current entitlements",
+      "description": "Product tiers, bundle coverage, and effective limits in this workspace.",
+      "product": "Product",
+      "tier": "Tier",
+      "status": "Direct subscription",
+      "bundle": "Bundle coverage",
+      "limits": "Effective limits",
+      "included": "Included",
+      "noDirectSubscription": "No direct subscription",
+      "unlimited": "Unlimited",
+      "empty": "No product entitlements in this workspace"
+    },
     "audience": {
       "person": "Personal",
       "team": "Team",

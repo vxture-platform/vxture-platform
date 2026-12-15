@@ -64,7 +64,7 @@ function setup(
     rows: [{ id: params[1] ?? WORKSPACE }],
   }));
   const getQuotaOverviewRows = vi.fn(async (_workspace: string) => rows);
-  const resolveWorkspaceEntitlements = vi.fn();
+  const readEntitlements = vi.fn();
   const getCreditBalance = vi.fn(
     async (
       _tenant: string,
@@ -83,7 +83,7 @@ function setup(
     { getCreditBalance, getMonthlyPostpaidDue } as never,
     none,
     { query } as unknown as Pool,
-    { resolveWorkspaceEntitlements } as never,
+    { read: readEntitlements } as never,
     none,
     { getQuotaOverviewRows } as never,
   );
@@ -91,7 +91,7 @@ function setup(
     router,
     query,
     getQuotaOverviewRows,
-    resolveWorkspaceEntitlements,
+    readEntitlements,
     getCreditBalance,
     getMonthlyPostpaidDue,
   };
@@ -102,44 +102,43 @@ function setup(
 // ============================================================================
 describe("Console header workspace resources", () => {
   it("counts shared source pools once and reads storage from gauges", async () => {
-    const { router, getQuotaOverviewRows, resolveWorkspaceEntitlements } =
-      setup({
-        pools: [
-          pool(),
-          pool({
-            metricKey: "storage.bytes",
-            quotaLimit: 500,
-            effectiveUsed: 499,
-          }),
-        ],
-        gauges: [
-          {
-            metricKey: "storage.bytes",
-            productCode: "a",
-            productName: "A",
-            value: 100,
-            observedAt: new Date(),
-          },
-          {
-            metricKey: "storage.bytes",
-            productCode: "b",
-            productName: "B",
-            value: 50,
-            observedAt: new Date(),
-          },
-        ],
-        sharing: ["a", "b", "c"].map((productCode) => ({
-          metricKey: "ai.credit",
-          productCode,
-          productName: productCode,
-        })),
-      });
+    const { router, getQuotaOverviewRows, readEntitlements } = setup({
+      pools: [
+        pool(),
+        pool({
+          metricKey: "storage.bytes",
+          quotaLimit: 500,
+          effectiveUsed: 499,
+        }),
+      ],
+      gauges: [
+        {
+          metricKey: "storage.bytes",
+          productCode: "a",
+          productName: "A",
+          value: 100,
+          observedAt: new Date(),
+        },
+        {
+          metricKey: "storage.bytes",
+          productCode: "b",
+          productName: "B",
+          value: 50,
+          observedAt: new Date(),
+        },
+      ],
+      sharing: ["a", "b", "c"].map((productCode) => ({
+        metricKey: "ai.credit",
+        productCode,
+        productName: productCode,
+      })),
+    });
     await expect(router.getQuotaUsage(request())).resolves.toEqual({
       aiCredit: { used: 300, limit: 1000 },
       storage: { used: 150, limit: 500 },
     });
     expect(getQuotaOverviewRows).toHaveBeenCalledWith(WORKSPACE);
-    expect(resolveWorkspaceEntitlements).not.toHaveBeenCalled();
+    expect(readEntitlements).not.toHaveBeenCalled();
   });
 
   it("includes additive product and workspace pools while using domain effective usage", async () => {

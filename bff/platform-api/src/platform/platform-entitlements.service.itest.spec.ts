@@ -16,6 +16,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
+import { WorkspaceEntitlementReader } from "@vxture/service-subscription"; // ⚠️ 跨层引用: Verify the customer projection with the Console database role.
 import { PlatformEntitlementsService } from "./platform-entitlements.service";
 
 const RUN = process.env.PLATFORM_ENTITLEMENTS_ITEST === "1";
@@ -24,6 +25,8 @@ const USER = "00000000-0000-4000-8000-0000000c0001";
 const TENANT = "00000000-0000-4000-8000-0000000c0002";
 const WORKSPACE = "00000000-0000-4000-8000-0000000c0003";
 const SUBSCRIPTION = "00000000-0000-4000-8000-0000000c0004";
+const TENANT_ROLE = "00000000-0000-4000-8000-0000000c0005";
+const WORKSPACE_ROLE = "00000000-0000-4000-8000-0000000c0006";
 
 describe.runIf(RUN)(
   "PlatformEntitlementsService.resolve() — D10 live-coverage gate (live DB)",
@@ -53,6 +56,25 @@ describe.runIf(RUN)(
          values ($1, $2, 'C2 WS', true) on conflict (id) do nothing`,
         [WORKSPACE, TENANT],
       );
+      await pool.query(
+        `insert into access.roles (id, role_code, scope)
+         values ($1::uuid, $1::text, 'tenant'), ($2::uuid, $2::text, 'workspace')
+         on conflict (id) do nothing`,
+        [TENANT_ROLE, WORKSPACE_ROLE],
+      );
+      await pool.query(
+        `insert into tenancy.tenant_memberships (tenant_id, user_id, role_id, role_scope)
+         values ($1, $2, $3, 'tenant') on conflict (tenant_id, user_id) do nothing`,
+        [TENANT, USER, TENANT_ROLE],
+      );
+      await pool.query(
+        `insert into tenancy.workspace_memberships
+           (tenant_id, workspace_id, user_id, role_id, role_scope)
+         values ($1, $2, $3, $4, 'workspace')
+         on conflict (workspace_id, user_id) do nothing`,
+        [TENANT, WORKSPACE, USER, WORKSPACE_ROLE],
+      );
+
       // clean prior-run state
       await pool.query(
         `delete from metering.quota_pools where subscription_id = $1`,
@@ -132,6 +154,53 @@ describe.runIf(RUN)(
       );
     });
 
+    it("resolves the same expiring entitlement for Console and C2 under the Console database role", async () => {
+      await pool.query(
+        `update metering.subscriptions
+         set status = 'expiring', end_at = now() + interval '1 day', auto_renew = false
+         where id = $1`,
+        [SUBSCRIPTION],
+      );
+      const { arda: c2 } = await entitlements.resolve(WORKSPACE, ["arda"]);
+      expect(c2).toMatchObject({
+        status: "expiring",
+        tier: expectedTier,
+        current_period_end: expect.any(String),
+        cancel_at_period_end: true,
+      });
+      expect(c2?.quota_pools.map((row) => row.metric)).toEqual(
+        expect.arrayContaining(["service.api.call", "ai.credit"]),
+      );
+
+      const connection = process.env.DATABASE_URL;
+      const scopedPool = new Pool({
+        connectionString: connection,
+        options: "-c role=svc_console_bff",
+      });
+      try {
+        const role = await scopedPool.query<{ current_user: string }>(
+          "select current_user",
+        );
+        expect(role.rows[0]?.current_user).toBe("svc_console_bff");
+        const reader = new WorkspaceEntitlementReader(scopedPool);
+        await expect(reader.read(WORKSPACE, TENANT)).resolves.toEqual(
+          expect.arrayContaining([
+            {
+              productCode: "arda",
+              productName: expect.any(String),
+              tier: c2!.tier,
+              status: c2!.status,
+              bundled: c2!.bundled,
+              limits: c2!.limits,
+            },
+          ]),
+        );
+        await expect(reader.read(WORKSPACE, USER)).resolves.toEqual([]);
+      } finally {
+        await scopedPool.end();
+      }
+    });
+
     it.each(["null", "past", "boundary"] as const)(
       "expiring with %s end does not grant coverage or subscription-backed pools",
       async (end) => {
@@ -180,7 +249,7 @@ describe.runIf(RUN)(
       },
     );
 
-    it("after the subscription lapses (cancelled): both pool kinds drop out of resolve()", async () => {
+    it("cancellation retires both pool kinds and removes them from the C2 view", async () => {
       await pool.query(
         `update metering.subscriptions set status = 'cancelled', updated_at = now() where id = $1`,
         [SUBSCRIPTION],
@@ -191,11 +260,9 @@ describe.runIf(RUN)(
       expect(metrics).not.toContain("service.api.call");
       expect(metrics).not.toContain("ai.credit");
 
-      // the pool rows themselves are NOT retired (read-side gating, per the
-      // code's own comment) — confirms this is the live-coverage GATE
-      // filtering them out, not a data-mutation side effect.
+      // The cancellation trigger retires both pools while preserving their records.
       const raw = await pool.query(
-        `select 1 from metering.quota_pools where subscription_id = $1 and status = 'active'`,
+        `select 1 from metering.quota_pools where subscription_id = $1 and status = 'retired'`,
         [SUBSCRIPTION],
       );
       expect(raw.rows.length).toBe(2);

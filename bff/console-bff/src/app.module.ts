@@ -13,7 +13,12 @@ import { IamModule } from "@vxture/service-iam";
 import { OrganizationModule } from "@vxture/service-organization";
 import { BillingModule } from "@vxture/service-billing";
 import { PromotionModule } from "@vxture/service-promotion";
-import { SubscriptionModule } from "@vxture/service-subscription";
+import {
+  COMMERCE_PG_POOL,
+  SubscriptionModule,
+  WorkspaceEntitlementReader,
+} from "@vxture/service-subscription"; // ⚠️ 跨层引用: Read entitlement facts through the commerce domain.
+import type { Pool } from "pg";
 import { ReviewModule } from "@vxture/service-review";
 import { OidcRpModule } from "./oidc/oidc-rp.module";
 import { ConsoleAuthService } from "./auth/auth.service";
@@ -23,7 +28,6 @@ import { AccountInsightsClient } from "./services/account-insights.client";
 import { SessionAggregator } from "./aggregators/session.aggregator";
 import { TenantClosureAggregator } from "./aggregators/tenant-closure.aggregator";
 import { customerNotificationsProvider } from "./services/customer-notifications.wiring";
-import { PlatformEntitlementsClient } from "./platform/platform-entitlements.client";
 import { AuthMiddleware } from "./middleware/auth.middleware";
 import { PermissionMiddleware } from "./middleware/permission.middleware";
 import { TenantMiddleware } from "./middleware/tenant.middleware";
@@ -95,7 +99,11 @@ import { VerificationRouter } from "./routers/verification.router";
     TenantClosureAggregator,
     // P2-g：客户通知（站内 + 邮件）挂到 OrderService / SubscriptionService
     customerNotificationsProvider,
-    PlatformEntitlementsClient,
+    {
+      provide: WorkspaceEntitlementReader,
+      inject: [COMMERCE_PG_POOL],
+      useFactory: (pool: Pool) => new WorkspaceEntitlementReader(pool),
+    },
     S2sExchangeService,
     // 批 0a:每条路由必须声明访问策略(@Public / @SelfScope / @RequireCapability),
     // 漏标即 403——默认拒绝,不默认放行。

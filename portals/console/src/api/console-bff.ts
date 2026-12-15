@@ -1561,22 +1561,47 @@ export async function fetchQuotaUsage(): Promise<ConsoleQuotaUsage> {
   return readJsonStrict<ConsoleQuotaUsage>("/api/subscription/quota-usage");
 }
 
-/**
- * Per-product commercial entitlement view (product_220 §3 C2 envelope, TD-042
- * remediation). `tier`/`status` are `null` when the workspace has never
- * subscribed to that product (§11.4 no-coverage fallback) — never a status
- * value, per the platform's null-vs-lapsed distinction.
- */
+/** Current commercial facts for a product in the session's active workspace. */
 export interface WorkspaceEntitlement {
   productCode: string;
+  productName?: string;
   tier: string | null;
   status: string | null;
   bundled: boolean;
   limits: Record<string, number>;
 }
 
-export async function fetchEntitlements(): Promise<WorkspaceEntitlement[]> {
-  return readJson<WorkspaceEntitlement[]>("/api/subscription/entitlements", []);
+/** Read entitlement facts, allowing the caller to distinguish failures from empty coverage. */
+export async function fetchEntitlements(
+  signal?: AbortSignal,
+): Promise<WorkspaceEntitlement[]> {
+  const rows = await readJsonStrict<unknown>(
+    "/api/subscription/entitlements",
+    signal,
+  );
+  if (!Array.isArray(rows) || !rows.every(isWorkspaceEntitlement)) {
+    throw new ConsoleBffError("Invalid workspace entitlements response", 502);
+  }
+  return rows;
+}
+
+function isWorkspaceEntitlement(row: unknown): row is WorkspaceEntitlement {
+  if (typeof row !== "object" || row === null) return false;
+  const { productCode, productName, tier, status, bundled, limits } =
+    row as Record<string, unknown>;
+  return (
+    typeof productCode === "string" &&
+    (productName === undefined || typeof productName === "string") &&
+    (tier === null || typeof tier === "string") &&
+    (status === null || typeof status === "string") &&
+    typeof bundled === "boolean" &&
+    typeof limits === "object" &&
+    limits !== null &&
+    !Array.isArray(limits) &&
+    Object.values(limits).every(
+      (limit) => typeof limit === "number" && Number.isFinite(limit),
+    )
+  );
 }
 
 export async function fetchSubscribeContext(params: {
