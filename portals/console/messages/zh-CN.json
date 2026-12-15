@@ -2077,6 +2077,19 @@
     }
   },
   "subscriptionHub": {
+    "entitlements": {
+      "title": "当前权益",
+      "description": "查看此工作空间的产品档位、捆绑覆盖和生效限额。",
+      "product": "产品",
+      "tier": "档位",
+      "status": "直购订阅",
+      "bundle": "捆绑覆盖",
+      "limits": "生效限额",
+      "included": "已包含",
+      "noDirectSubscription": "无直购订阅",
+      "unlimited": "不限",
+      "empty": "此工作空间暂无产品权益"
+    },
     "audience": {
       "person": "个人",
       "team": "团队",

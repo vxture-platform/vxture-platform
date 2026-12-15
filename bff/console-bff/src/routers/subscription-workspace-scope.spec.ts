@@ -10,6 +10,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import type { Request } from "express";
 import type { Pool } from "pg";
@@ -105,8 +106,6 @@ function setup(
         ],
       };
     }
-    if (sql.includes("select distinct prod.product_code"))
-      return { rows: [{ product_code: "vxtpl" }] };
     return { rows: [] };
   });
   const orderService = {
@@ -123,15 +122,16 @@ function setup(
       workspaceId: options.targetWorkspace ?? SELECTED,
     })),
   };
-  const resolveWorkspaceEntitlements = vi.fn(async () => ({
-    vxtpl: {
+  const readEntitlements = vi.fn(async () => [
+    {
+      productCode: "vxtpl",
+      productName: "Template",
       tier: "starter",
       status: "active",
-      bundled: false,
-      limits: {},
-      quota_pools: [],
+      bundled: true,
+      limits: { "member.max": 5 },
     },
-  }));
+  ]);
   const none = undefined as never;
   const getQuotaOverviewRows = vi.fn(async () => ({
     pools: [],
@@ -161,7 +161,7 @@ function setup(
         release: vi.fn(),
       }),
     } as unknown as Pool,
-    { resolveWorkspaceEntitlements } as never,
+    { read: readEntitlements } as never,
     { listProductIds: async () => [] } as never,
     { getQuotaOverviewRows } as never,
   );
@@ -170,7 +170,7 @@ function setup(
     query,
     orderService,
     subscriptionService,
-    resolveWorkspaceEntitlements,
+    readEntitlements,
     getQuotaOverviewRows,
   };
 }
@@ -180,29 +180,39 @@ function setup(
 // ============================================================================
 
 describe("subscription workspace scope", () => {
-  it.each(["getEntitlements"] as const)(
-    "%s resolves C2 for the selected workspace",
-    async (method) => {
-      const { router, query, resolveWorkspaceEntitlements } = setup();
-      await router[method](req());
-      expect(query.mock.calls[0]?.[1]).toEqual([TENANT, SELECTED]);
-      expect(resolveWorkspaceEntitlements).toHaveBeenCalledWith(SELECTED, [
-        "vxtpl",
-      ]);
-    },
-  );
+  it("reads commercial facts only for the selected workspace and tenant", async () => {
+    const { router, query, readEntitlements } = setup();
+    await expect(router.getEntitlements(req())).resolves.toEqual([
+      {
+        productCode: "vxtpl",
+        productName: "Template",
+        tier: "starter",
+        status: "active",
+        bundled: true,
+        limits: { "member.max": 5 },
+      },
+    ]);
+    expect(query.mock.calls[0]?.[1]).toEqual([TENANT, SELECTED]);
+    expect(readEntitlements).toHaveBeenCalledWith(SELECTED, TENANT);
+  });
+
+  it("distinguishes unavailable entitlement facts from known empty coverage", async () => {
+    const { router, readEntitlements } = setup();
+    readEntitlements.mockResolvedValueOnce([]);
+    await expect(router.getEntitlements(req())).resolves.toEqual([]);
+
+    readEntitlements.mockRejectedValueOnce(new Error("database unavailable"));
+    await expect(router.getEntitlements(req())).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+  });
 
   it("reads raw quota sources for the selected workspace without requesting C2 views", async () => {
-    const {
-      router,
-      query,
-      getQuotaOverviewRows,
-      resolveWorkspaceEntitlements,
-    } = setup();
+    const { router, query, getQuotaOverviewRows, readEntitlements } = setup();
     await router.getQuotaUsage(req());
     expect(query.mock.calls[0]?.[1]).toEqual([TENANT, SELECTED]);
     expect(getQuotaOverviewRows).toHaveBeenCalledWith(SELECTED);
-    expect(resolveWorkspaceEntitlements).not.toHaveBeenCalled();
+    expect(readEntitlements).not.toHaveBeenCalled();
   });
 
   it("reads product cards and subscription rows from the selected workspace", async () => {
@@ -372,7 +382,7 @@ describe("subscription workspace scope", () => {
   ] as const)(
     "%s rejects a removed or foreign workspace without reading defaults",
     async (method) => {
-      const { router, query, resolveWorkspaceEntitlements } = setup({
+      const { router, query, readEntitlements } = setup({
         inaccessible: true,
       });
       await expect(router[method](req())).rejects.toBeInstanceOf(
@@ -380,7 +390,7 @@ describe("subscription workspace scope", () => {
       );
       expect(query).toHaveBeenCalledTimes(1);
       expect(query.mock.calls[0]?.[0]).not.toContain("is_default");
-      expect(resolveWorkspaceEntitlements).not.toHaveBeenCalled();
+      expect(readEntitlements).not.toHaveBeenCalled();
     },
   );
 
@@ -401,12 +411,10 @@ describe("subscription workspace scope", () => {
   });
 
   it("retains default resolution only for the legacy default sentinel", async () => {
-    const { router, query, resolveWorkspaceEntitlements } = setup();
+    const { router, query, readEntitlements } = setup();
     await router.getEntitlements(req("default"));
     expect(query.mock.calls[0]?.[0]).toContain("is_default");
     expect(query.mock.calls[0]?.[1]).toEqual([TENANT]);
-    expect(resolveWorkspaceEntitlements).toHaveBeenCalledWith(DEFAULT, [
-      "vxtpl",
-    ]);
+    expect(readEntitlements).toHaveBeenCalledWith(DEFAULT, TENANT);
   });
 });

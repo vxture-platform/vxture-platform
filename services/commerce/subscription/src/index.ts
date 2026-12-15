@@ -15,7 +15,13 @@ export {
 } from "./repository/recommended-products.read";
 export type { RecommendedProductRow } from "./repository/recommended-products.read";
 export {
+  WorkspaceEntitlementReader,
+  buildSubscriptionFacts,
+  EXPIRED_DATA_RETENTION_DAYS,
+  mergeSaleAxes,
   pickRepresentative,
+  readProductCommercialEntitlements,
+  strategyKey,
   readLiveEntitlementComponents,
   readSubscriptionFactCandidates,
   readWorkspaceEntitlementProductCodes,
@@ -24,7 +30,9 @@ export {
 } from "./repository/workspace-entitlement.read";
 export type {
   ComponentRow,
+  MergeStrategyMap,
   SubscriptionFactsRow,
+  WorkspaceEntitlement,
   WorkspaceEntitlementSummary,
 } from "./repository/workspace-entitlement.read";
 export { SubscriptionRedemption } from "./service/subscription-redemption";

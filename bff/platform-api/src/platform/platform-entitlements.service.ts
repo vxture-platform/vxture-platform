@@ -14,20 +14,9 @@
  */
 import { Inject, Injectable } from "@nestjs/common";
 import type { Pool } from "pg";
-import type { MergeStrategy } from "@vxture-platform/shared";
-// ⚠️ 跨层引用: Consume the domain-owned coverage and representative inputs.
-import {
-  pickRepresentative,
-  readLiveEntitlementComponents,
-  readSubscriptionFactCandidates,
-} from "@vxture/service-subscription";
+import { readProductCommercialEntitlements } from "@vxture/service-subscription"; // ⚠️ 跨层引用: Share commercial entitlement reads with Console.
 import {
   buildQuotaPoolView,
-  buildSubscriptionFacts,
-  mergeSaleAxes,
-  strategyKey,
-  type ComponentRow,
-  type MergeStrategyMap,
   type PoolRow,
   type ProductEntitlementView,
   type QuotaPoolView,
@@ -40,12 +29,6 @@ interface PlatformPoolRow extends PoolRow {
   /** NULL = WS-level pool (ws_base / addon_purchase): no contributor, open to all products. */
   contributingProductCode: string | null;
   kind: string; // platform_metrics.kind
-}
-
-interface StrategySqlRow {
-  product_code: string;
-  metric_key: string;
-  merge_strategy: MergeStrategy;
 }
 
 interface PoolSqlRow {
@@ -79,21 +62,18 @@ export class PlatformEntitlementsService {
     // live-coverage predicate via their own correlated EXISTS). Chained
     // off its own promise — not folded into the Promise.all below — so
     // those two queries start as soon as liveSubscriptionIds resolves
-    // rather than waiting on the slowest of the other five, which run
+    // rather than waiting on the other entitlement reads, which run
     // fully in parallel with it.
     const liveSubscriptionIdsP = this.queryLiveSubscriptionIds(workspaceId);
     const [
-      components,
-      strategies,
+      commercial,
       pools,
       platformPools,
       policy,
-      factsRows,
       gaugeUsage,
       resourcePolicies,
     ] = await Promise.all([
-      readLiveEntitlementComponents(this.pool, workspaceId, productCodes),
-      this.queryStrategies(productCodes),
+      readProductCommercialEntitlements(this.pool, workspaceId, productCodes),
       liveSubscriptionIdsP.then((ids) =>
         this.queryPools(workspaceId, productCodes, ids),
       ),
@@ -101,7 +81,6 @@ export class PlatformEntitlementsService {
         this.queryPlatformPools(workspaceId, ids),
       ),
       this.querySharingPolicy(workspaceId),
-      readSubscriptionFactCandidates(this.pool, workspaceId, productCodes),
       this.queryGaugeUsage(workspaceId),
       this.pool
         .query<{
@@ -116,13 +95,6 @@ export class PlatformEntitlementsService {
         .then((r) => r.rows),
     ]);
 
-    const byProduct = new Map<string, ComponentRow[]>();
-    for (const row of components) {
-      (
-        byProduct.get(row.productCode) ??
-        byProduct.set(row.productCode, []).get(row.productCode)!
-      ).push(row);
-    }
     const poolsByProduct = new Map<string, PoolRow[]>();
     for (const row of pools) {
       (
@@ -182,15 +154,8 @@ export class PlatformEntitlementsService {
 
     const result: Record<string, ProductEntitlementView> = {};
     for (const code of productCodes) {
-      const axes = mergeSaleAxes(byProduct.get(code) ?? [], strategies);
-      const facts = buildSubscriptionFacts(
-        pickRepresentative(factsRows.get(code) ?? []),
-      );
       result[code] = {
-        ...facts,
-        tier: axes.tier,
-        bundled: axes.bundled,
-        limits: axes.limits,
+        ...commercial.get(code)!,
         resource_policies: resourcePolicies,
         quota_pools: [
           ...buildQuotaPoolView([
@@ -202,35 +167,6 @@ export class PlatformEntitlementsService {
       };
     }
     return result;
-  }
-
-  /** merge_strategy per (product, metric) — decides which quota keys are capabilities. */
-  private async queryStrategies(
-    productCodes: string[],
-  ): Promise<MergeStrategyMap> {
-    // per-product strategies
-    const res = await this.pool.query<StrategySqlRow>(
-      `SELECT prod.product_code, pm.metric_key, pm.merge_strategy
-       FROM product.product_metrics pm
-       JOIN product.products prod ON prod.id = pm.product_id
-       WHERE prod.product_code = ANY($1::text[])`,
-      [productCodes],
-    );
-    const map: MergeStrategyMap = {};
-    for (const r of res.rows) {
-      map[strategyKey(r.product_code, r.metric_key)] = r.merge_strategy;
-    }
-    // L0 platform metrics (product_220 §4): quota keys owned by the platform
-    // registry are pool contributions for every product — never capabilities.
-    const platform = await this.pool.query<{ metric_key: string }>(
-      `SELECT metric_key FROM product.platform_metrics WHERE status = 'active'`,
-    );
-    for (const code of productCodes) {
-      for (const r of platform.rows) {
-        map[strategyKey(code, r.metric_key)] = "pool";
-      }
-    }
-    return map;
   }
 
   /**

@@ -5,8 +5,8 @@
 // ## 这条判据为什么存在（2026-10-04，内部面口令拆分）
 //
 // 同一个请求头 `x-vxture-internal-auth` 后面从今天起有两把钥匙：
-//   · `AUTH_INTERNAL_TOKEN` —— **产品面**。platform-api 的 C2/C3 自助端点收它；console-bff 与
-//     各产品后台发它。值发给了产品团队，本次不轮换。
+//   · `AUTH_INTERNAL_TOKEN` — product-facing C2/C3 compatibility for external product backends.
+//     Console reads entitlements through the subscription domain.
 //   · `IDP_INTERNAL_TOKEN` —— **内部面**。auth-bff 的 /internal/*（运营账号 / 客户账号管理、
 //     step-up）只认它；admin / arche / opera-bff 发它。只注入这四个容器。
 // 拆分的全部意义是「产品手里的值开不了运营管理面」。它会以两种方式静默失效：
@@ -79,13 +79,6 @@ const EXPECTED = new Map([
     {
       keys: [AUTH],
       why: "产品面接收方：PlatformAuthGuard 的旧头路径（C2/C3 自助端点）",
-    },
-  ],
-  [
-    "bff/console-bff",
-    {
-      keys: [AUTH],
-      why: "产品面上唯一的平台发送方：C2 读权益（挪去 Bearer 是 D5，另开一线）",
     },
   ],
   // ── 内部面（新键）──
@@ -283,7 +276,9 @@ const real = collectSources();
 
 if (process.argv.includes("--self-test")) {
   let bad = 0;
+  let total = 0;
   const say = (ok, msg) => {
+    total += 1;
     if (!ok) bad += 1;
     console.log(`${ok ? "✓" : "✗"} ${msg}`);
   };
@@ -348,14 +343,18 @@ if (process.argv.includes("--self-test")) {
     "(iv) website-bff 只在 // 与 /* */ 注释里提到两把键 → 仍绿（注释不是读者）",
   );
 
-  // (v) 反例：两把键进了同一个包（console-bff 本只许 AUTH）
-  say(
-    redWith(
-      mutate({ "bff/console-bff/src/zz-fixture.ts": "export const t = process.env.IDP_INTERNAL_TOKEN;\n" }),
-      "bff/console-bff: 不许读 IDP_INTERNAL_TOKEN",
-    ),
-    "(v) console-bff 同时读两把 → 红",
-  );
+  // (v) Console rejects either credential if its product reader returns.
+  for (const key of KEYS) {
+    say(
+      redWith(
+        mutate({
+          "bff/console-bff/src/zz-fixture.ts": `export const t = process.env.${key};\n`,
+        }),
+        `bff/console-bff: 不在 EXPECTED 里却读 ${key}`,
+      ),
+      `(v) console-bff reading ${key} is rejected`,
+    );
+  }
 
   // (vi) 反例：期望表里有、读者没了。2026-10-04 PR B 之前这里真有一条 packages/core/auth
   //      的表项（死代码读者）；代码与表项同 PR 删掉之后，用一张多了那条的合成期望表
@@ -458,7 +457,6 @@ if (process.argv.includes("--self-test")) {
     "(xv) src 之外（bff/website-bff/lib/）的读者 → 红；谓词收 .js/.tsx、仍排除 spec 与 .d.ts",
   );
 
-  const total = 16;
   console.log(`\n── 汇总 ──\n看得见 ${total - bad}/${total} 项判据`);
   if (bad) {
     console.log("这条判据还不能用 —— 先让它看得见上面标 ✗ 的那几条。");

@@ -15,6 +15,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Inject,
   ForbiddenException,
   Logger,
@@ -48,21 +49,21 @@ import {
   MeteringReadService, // ⚠️ 跨层引用: reuse the period-aware domain resource read service.
   OrderService,
   SubscriptionService,
+  WorkspaceEntitlementReader, // ⚠️ 跨层引用: Use shared commercial entitlement reads.
   readSubscribedProducts, // ⚠️ 跨层引用: Reuse the public domain read without changing Console projection.
-  readWorkspaceEntitlementProductCodes, // ⚠️ 跨层引用: Reuse historical coverage selection.
   readRecommendedProducts, // ⚠️ 跨层引用: Reuse candidate eligibility and preserve the Console price projection.
 } from "@vxture/service-subscription";
 import type {
   DeclarePaymentResult,
   RefundRecordView,
   SubscriptionRecord,
+  WorkspaceEntitlement,
 } from "@vxture/service-subscription";
 import {
   formatDateTime,
   isSuspensionReason,
   SUBSCRIPTION_STATUSES,
   TIERS,
-  type ProductEntitlementView,
   type SuspensionReason,
   type Tier,
 } from "@vxture-platform/shared";
@@ -73,7 +74,6 @@ import {
   buildPaymentChannels,
   type PaymentChannelInfo,
 } from "../lib/payment-channels";
-import { PlatformEntitlementsClient } from "../platform/platform-entitlements.client";
 import { RequireCapability } from "../auth/capability";
 
 // Inline the DI token (repo-wide pattern): SubscriptionModule provides the pool.
@@ -801,16 +801,6 @@ export interface QuotaUsageView {
   aiCredit: QuotaMetricView;
 }
 
-// ── workspace entitlements (product_220 §3 C2 envelope, console-facing view) ─
-
-export interface WorkspaceEntitlementView {
-  productCode: string;
-  tier: string | null;
-  status: string | null;
-  bundled: boolean;
-  limits: Record<string, number>;
-}
-
 // ============================================================================
 // Router
 // ============================================================================
@@ -833,8 +823,8 @@ export class SubscriptionRouter {
     private readonly mailService: MailService,
     @Inject(COMMERCE_PG_POOL)
     private readonly pool: Pool,
-    @Inject(PlatformEntitlementsClient)
-    private readonly entitlementsClient: PlatformEntitlementsClient,
+    @Inject(WorkspaceEntitlementReader)
+    private readonly entitlements: WorkspaceEntitlementReader,
     @Inject(FavoritesService)
     private readonly favoritesService: FavoritesService,
     @Inject(MeteringReadService)
@@ -897,48 +887,29 @@ export class SubscriptionRouter {
     );
   }
 
-  // --------------------------------------------------------------------------
-  // GET /api/subscription/entitlements - Entitlements in the active workspace.
-  // (TD-042 remediation: sources tier/status/bundled/limits from the C2
-  // `/platform/entitlements` contract instead of leaving console blind to them)
-  // --------------------------------------------------------------------------
-
+  /**
+   * Read product entitlement facts for the authorized active workspace.
+   * @param req - Authenticated customer request with quota read permission.
+   * @returns Product coverage and effective limits, or an empty list for known empty coverage.
+   * @throws When workspace access or the entitlement source is unavailable.
+   */
   @RequireCapability("tenant.quota.read")
   @Get("entitlements")
+  @Header("Cache-Control", "private, no-store")
   async getEntitlements(
     @Req() req: Request & RequestContext,
-  ): Promise<WorkspaceEntitlementView[]> {
+  ): Promise<WorkspaceEntitlement[]> {
     if (!req.tenant) throw new UnauthorizedException("租户上下文缺失");
-    const workspaceId = await this.resolveRequestWorkspace(req.tenant);
-
-    const entitlements = await this.resolveWorkspaceEntitlements(workspaceId);
-    if (!entitlements) return [];
-    return Object.entries(entitlements).map(([productCode, view]) => ({
-      productCode,
-      tier: view.tier,
-      status: view.status,
-      bundled: view.bundled,
-      limits: view.limits,
-    }));
-  }
-
-  /**
-   * C2 resolution for this workspace's ever-subscribed products, or `null` on
-   * failure (platform-api unreachable / malformed response) — callers degrade
-   * rather than propagate a 500.
-   */
-  private async resolveWorkspaceEntitlements(
-    workspaceId: string,
-  ): Promise<Record<string, ProductEntitlementView> | null> {
-    const productCodes = await readWorkspaceEntitlementProductCodes(
-      this.pool,
-      workspaceId,
-    );
-    if (productCodes.length === 0) return {};
-    return this.entitlementsClient.resolveWorkspaceEntitlements(
-      workspaceId,
-      productCodes,
-    );
+    try {
+      const workspaceId = await this.resolveRequestWorkspace(req.tenant);
+      return await this.entitlements.read(workspaceId, req.tenant.id);
+    } catch (error) {
+      if (error instanceof ForbiddenException) throw error;
+      this.logger.warn("Workspace entitlements unavailable");
+      throw new ServiceUnavailableException(
+        "workspace_entitlements_unavailable",
+      );
+    }
   }
 
   // --------------------------------------------------------------------------
