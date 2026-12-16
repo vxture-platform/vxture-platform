@@ -120,7 +120,7 @@ export class PaymentsRouter {
       // reserved vouchers, so a ledger-side verify of an order bill is the
       // O6.1-class bypass (invoice partial + voucher stuck reserved + sweep
       // livelock). Route these through the order-side confirm.
-      await assertNotInFlightOrderBill(client, payment.bill_id);
+      await assertBillCanBeHandledInLedger(client, payment.bill_id);
 
       const invoiceResult = await client.query<InvoiceLockRow>(
         `select id, payable_amount, paid_amount, bill_status
@@ -254,7 +254,7 @@ export class PaymentsRouter {
       // declared order leg would strip the P8b release orchestration (voucher
       // stuck reserved, no pricing rollback, no payment_rejected history, no
       // step-up). Route these through the order-side payment-reject.
-      await assertNotInFlightOrderBill(client, payment.bill_id);
+      await assertBillCanBeHandledInLedger(client, payment.bill_id);
 
       await client.query(
         `update billing.payments set
@@ -545,25 +545,32 @@ function requireUuid(value: string | undefined, message: string): string {
  * fulfilment, voucher finalize/release and the payment_rejected trail. 409
  * with a pointer, not a silent bypass. 在途 = billing.orders 未终态
  * （product_330 P1-b2：订单实体是唯一判据）。
+ * Add-on invoices also belong to their purchase flow, which grants quota.
  */
-async function assertNotInFlightOrderBill(
+async function assertBillCanBeHandledInLedger(
   client: PoolClient,
   billId: string | null,
 ): Promise<void> {
   if (!billId) return;
-  const res = await client.query<{ order_no: string }>(
-    `select o.order_no
+  const res = await client.query<{ order_no: string; is_addon: boolean }>(
+    `select o.order_no, false as is_addon
        from billing.invoices i
        join billing.orders o on o.id = i.order_id
       where i.id = $1
         and o.status in ('pending_payment', 'pending_verify', 'paid')
+      union all
+     select ap.order_no, true as is_addon
+       from metering.addon_purchases ap
+      where ap.invoice_id = $1
       limit 1`,
     [billId],
   );
   const hit = res.rows[0];
   if (hit) {
     throw new ConflictException(
-      `该账单关联在途订单（${hit.order_no}），请从订单侧处理：确认收款走 offline-payment-confirm，退回付款信息走 payment-reject`,
+      hit.is_addon
+        ? `该账单关联加油包订单（${hit.order_no}），请从加油包订单处理收款`
+        : `该账单关联在途订单（${hit.order_no}），请从订单侧处理：确认收款走 offline-payment-confirm，退回付款信息走 payment-reject`,
     );
   }
 }

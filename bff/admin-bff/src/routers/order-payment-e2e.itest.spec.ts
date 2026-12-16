@@ -9,11 +9,13 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BadRequestException, ConflictException } from "@nestjs/common";
-import { Pool } from "pg";
+import { escapeLiteral, Pool } from "pg";
 import type { Request } from "express";
 import { randomUUID } from "node:crypto";
 import {
+  AddonService,
   OrderService,
+  PgAddonRepository,
   PgOrderRepository,
   PgSubscriptionRepository,
   SubscriptionService,
@@ -31,6 +33,7 @@ import {
   broadcastAnnouncements,
 } from "@vxture/service-notification";
 import { OrdersRouter } from "./orders.router";
+import { AddonOrdersRouter } from "./addon-orders.router";
 import { PaymentsRouter } from "./payments.router";
 import { CommercialRouter } from "./commercial.router";
 import type { RequestContext } from "../types/console.types";
@@ -1173,6 +1176,227 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       payments.rejectPayment(req(ledgerCaps), legId, { remark: "e2e-reject" }),
     ).rejects.toBeInstanceOf(ConflictException);
   }, 30_000);
+
+  describe("add-on order collections", () => {
+    const ledgerCaps = ["commerce:payment.settle", "commerce:payment.manage"];
+    let consoleDb: Pool;
+    let adminDb: Pool;
+    let addons: AddonService;
+    let addonOrders: AddonOrdersRouter;
+    let ledger: PaymentsRouter;
+
+    beforeAll(() => {
+      const config = { connectionString: DB, statement_timeout: 20000 };
+      consoleDb = new Pool({ ...config, options: "-c role=svc_console_bff" });
+      adminDb = new Pool({ ...config, options: "-c role=svc_admin_bff" });
+      addons = new AddonService(new PgAddonRepository(consoleDb));
+      addonOrders = new AddonOrdersRouter(
+        new AddonService(new PgAddonRepository(adminDb)),
+      );
+      ledger = new PaymentsRouter(adminDb, adminDb);
+    });
+
+    afterAll(async () => {
+      await Promise.all([consoleDb.end(), adminDb.end()]);
+    });
+
+    async function createAddon() {
+      const [pack] = await addons.listPacks();
+      expect(pack).toBeDefined();
+      const purchase = await addons.createOrder({
+        tenantId,
+        workspaceId: await mkWorkspace(),
+        packCode: pack!.packCode,
+        createdBy: userId,
+      });
+      expect(purchase.invoiceId).toBeTruthy();
+      return { purchase, billId: purchase.invoiceId! };
+    }
+
+    async function assertSettled(purchaseId: string, paymentId?: string) {
+      const result = await pool.query(
+        `select p.id, p.pay_status, p.pay_source, i.bill_status, ap.status,
+                t.id is not null and t.amount = p.paid_amount
+                  and i.paid_amount = i.payable_amount as receipt_matches,
+                (select count(*)::int from billing.transactions where bill_id = i.id) as receipts,
+                (select count(*)::int from metering.quota_pools
+                  where workspace_id = ap.workspace_id and pool_source = 'addon_purchase') as grants
+           from metering.addon_purchases ap
+           join billing.invoices i on i.id = ap.invoice_id
+           join billing.payments p on p.bill_id = i.id
+           join metering.quota_pools q on q.id = ap.quota_pool_id and q.workspace_id = ap.workspace_id
+           left join billing.transactions t on t.id = p.transaction_id and t.bill_id = i.id
+          where ap.id = $1`,
+        [purchaseId],
+      );
+      expect(result.rows).toEqual([
+        {
+          id: paymentId ?? expect.any(String),
+          pay_status: "paid",
+          pay_source: "offline",
+          bill_status: "paid",
+          status: "completed",
+          receipt_matches: true,
+          receipts: 1,
+          grants: 1,
+        },
+      ]);
+    }
+
+    it("creates a same-day invoice and settles an undeclared payment once under concurrent confirmation", async () => {
+      const { purchase, billId } = await createAddon();
+      const dates = await pool.query(
+        `select cycle_start_date = current_date and cycle_end_date = current_date
+                and bill_cycle = to_char(current_date, 'YYYYMM') as cycle_matches
+           from billing.invoices where id = $1`,
+        [billId],
+      );
+      expect(dates.rows).toEqual([{ cycle_matches: true }]);
+      const confirm = () =>
+        addonOrders.confirm(req(CAPS_SETTLE), purchase.id, {});
+      const results = await Promise.all([confirm(), confirm()]);
+      expect(results.map(({ settled }) => settled).sort()).toEqual([
+        false,
+        true,
+      ]);
+      expect((await confirm()).settled).toBe(false);
+      await assertSettled(purchase.id);
+    });
+
+    it("blocks both ledger actions and settles the original add-on declaration", async () => {
+      const { purchase, billId } = await createAddon();
+      await addons.declarePayment({
+        orderNo: purchase.orderNo,
+        tenantId,
+        payChannel: "bank",
+        actorId: userId,
+      });
+      const payment = await pool.query<{ id: string }>(
+        "select id from billing.payments where bill_id = $1",
+        [billId],
+      );
+      const paymentId = payment.rows[0]!.id;
+      await expect(
+        ledger.verifyPayment(req(ledgerCaps), paymentId, {}),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        ledger.rejectPayment(req(ledgerCaps), paymentId, {}),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(
+        (await addonOrders.confirm(req(CAPS_SETTLE), purchase.id, {})).settled,
+      ).toBe(true);
+      await assertSettled(purchase.id, paymentId);
+    });
+
+    it("leaves a conflicting declaration intact for reconciliation", async () => {
+      const { purchase, billId } = await createAddon();
+      await addons.declarePayment({
+        orderNo: purchase.orderNo,
+        tenantId,
+        payChannel: "bank",
+        actorId: userId,
+      });
+      await pool.query(
+        "update billing.payments set total_amount = total_amount + 1 where bill_id = $1",
+        [billId],
+      );
+      await expect(
+        addonOrders.confirm(req(CAPS_SETTLE), purchase.id, {}),
+      ).rejects.toBeInstanceOf(ConflictException);
+      const facts = await pool.query(
+        `select p.pay_status, p.transaction_id, p.total_amount = i.payable_amount + 1 as evidence_preserved,
+                ap.status, ap.quota_pool_id,
+                (select count(*)::int from billing.transactions where bill_id = i.id) as receipts
+           from metering.addon_purchases ap
+           join billing.invoices i on i.id = ap.invoice_id
+           join billing.payments p on p.bill_id = i.id
+          where ap.id = $1`,
+        [purchase.id],
+      );
+      expect(facts.rows).toEqual([
+        {
+          pay_status: "pending_verify",
+          transaction_id: null,
+          evidence_preserved: true,
+          status: "pending_payment",
+          quota_pool_id: null,
+          receipts: 0,
+        },
+      ]);
+    });
+
+    it("rejects an inconsistent invoice and rolls back collection if the quota insert fails", async () => {
+      const { purchase, billId } = await createAddon();
+      const confirm = () =>
+        addonOrders.confirm(req(CAPS_SETTLE), purchase.id, {});
+      await pool.query(
+        "update billing.invoices set paid_amount = 1 where id = $1",
+        [billId],
+      );
+      await expect(confirm()).rejects.toBeInstanceOf(ConflictException);
+      await pool.query(
+        "update billing.invoices set paid_amount = 0 where id = $1",
+        [billId],
+      );
+
+      // Force the final domain write to fail after the payment and receipt writes.
+      await pool.query(
+        `alter table metering.quota_pools add constraint n02_addon_test_quota_rejection
+           check (workspace_id <> ${escapeLiteral(purchase.workspaceId)}
+                  or pool_source <> 'addon_purchase') not valid`,
+      );
+      try {
+        await expect(confirm()).rejects.toMatchObject({ code: "23514" });
+      } finally {
+        await pool.query(
+          "alter table metering.quota_pools drop constraint n02_addon_test_quota_rejection",
+        );
+      }
+      const facts = await pool.query(
+        `select ap.status, ap.quota_pool_id, i.bill_status, i.paid_amount::text,
+                (select count(*)::int from billing.transactions where bill_id = i.id) as receipts,
+                (select count(*)::int from billing.payments where bill_id = i.id) as payments
+           from metering.addon_purchases ap join billing.invoices i on i.id = ap.invoice_id
+          where ap.id = $1`,
+        [purchase.id],
+      );
+      expect(facts.rows).toEqual([
+        {
+          status: "pending_payment",
+          quota_pool_id: null,
+          bill_status: "unpaid",
+          paid_amount: "0.00",
+          receipts: 0,
+          payments: 0,
+        },
+      ]);
+    });
+
+    it("keeps an independent invoice payable from the ledger", async () => {
+      const invoice = await pool.query<{ id: string }>(
+        `insert into billing.invoices (
+           tenant_id, bill_no, bill_cycle, cycle_start_date, cycle_end_date,
+           total_amount, payable_amount, paid_amount, currency, bill_status, bill_type, created_by_type
+         ) values ($1, $2, to_char(current_date, 'YYYYMM'), current_date, current_date,
+                   15, 15, 0, 'CNY', 'unpaid', 'one_off', 'system') returning id`,
+        [tenantId, `INV-${randomUUID()}`],
+      );
+      const payment = await pool.query<{ id: string }>(
+        `insert into billing.payments (tenant_id, bill_id, pay_order_no, pay_source, total_amount, pay_status)
+         values ($1, $2, $3, 'offline', 15, 'pending_verify') returning id`,
+        [tenantId, invoice.rows[0]!.id, `PAY-${randomUUID()}`],
+      );
+      const paid = await ledger.verifyPayment(
+        req(ledgerCaps),
+        payment.rows[0]!.id,
+        {},
+      );
+      expect(paid).toMatchObject({
+        paymentStatus: "paid",
+        transactionId: expect.any(String),
+      });
+    });
+  });
 
   it("§8.15 自动续费（¥0）：到期前 lead 窗口内系统开单、结清、履约，到期日顺延一个周期", async () => {
     const freePv = await pool.query<{ id: string }>(
