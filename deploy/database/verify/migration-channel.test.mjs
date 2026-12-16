@@ -1972,14 +1972,66 @@ if (process.argv[2] === "--seed-catalog") {
       );
       t.diagnostic(`S04_CONTAINER_CREATED=${container}`);
       for (let i = 0; ; i++) {
+        // The initdb server accepts socket connections before the final server starts.
         if (
-          docker(["exec", container, "pg_isready", "-U", "postgres"]).status ===
-          0
+          docker([
+            "exec",
+            container,
+            "pg_isready",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            "postgres",
+          ]).status === 0
         )
           break;
         assert.ok(i < 40, "isolated PostgreSQL did not start");
         await setTimeout(250);
       }
+      await t.test(
+        "N05 preflight and backup require the reviewed database fingerprint",
+        () => {
+          const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
+            "\r\n",
+            "\n",
+          );
+          const preflight = script.match(
+            /^check_target\(\) \{\n[^\n]*<<'SQL'\n([\s\S]*?)^SQL$/m,
+          )?.[1];
+          // Run the live backup's guard before it spawns pg_dump.
+          const backupGuard = script.match(
+            /^save backup\.sql <<'SQL'\n([\s\S]*?)^SELECT pg_export_snapshot\(\)/m,
+          )?.[1];
+          assert.ok(preflight, "N05 preflight SQL missing");
+          assert.ok(backupGuard, "N05 backup guard SQL missing");
+
+          const db = "vxturestudio_platform_main";
+          ok(sql("postgres", "CREATE DATABASE vxturestudio_platform_main;"));
+          ok(sql(db, "CREATE SCHEMA billing;"));
+          const backup =
+            backupGuard + "SELECT 'BACKUP_TARGET_OK';\nROLLBACK;\n";
+          const host = ["-h", "127.0.0.1"];
+          const matching = ok(sql(db, identitySql, host));
+          const different = ok(sql("postgres", identitySql, host));
+
+          assert.equal(
+            ok(sql(db, preflight, [...host, "-v", `target=${matching}`])),
+            "DRAIN=0:0:0",
+          );
+          assert.equal(
+            ok(sql(db, backup, [...host, "-v", `target=${matching}`])),
+            "BACKUP_TARGET_OK",
+          );
+          denied(
+            sql(db, preflight, [...host, "-v", `target=${different}`]),
+            "division by zero",
+          );
+          denied(
+            sql(db, backup, [...host, "-v", `target=${different}`]),
+            "division by zero",
+          );
+        },
+      );
       ok(
         docker([
           "cp",

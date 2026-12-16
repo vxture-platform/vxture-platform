@@ -119,7 +119,7 @@ check_target() {
 BEGIN READ ONLY;
 SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
  AND encode(sha256(convert_to(current_database() || E'\n' || coalesce(inet_server_addr()::text,'local') ||
- E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8'))= :'target'
+ E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8')),'hex')= :'target'
  AND to_regclass('billing.subscription_cancellation_settlements') IS NULL
  AND ((SELECT rolsuper FROM pg_roles WHERE rolname=current_user) OR pg_has_role(current_user,'pg_read_all_stats','USAGE'))
  THEN 1 ELSE 0 END AS target_ok \gset
@@ -152,7 +152,7 @@ save backup.sql <<'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
  AND encode(sha256(convert_to(current_database() || E'\n' || coalesce(inet_server_addr()::text,'local') ||
- E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8'))= :'target'
+ E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8')),'hex')= :'target'
  AND to_regclass('billing.subscription_cancellation_settlements') IS NULL
  THEN 1 ELSE 0 END AS target_ok \gset
 SELECT pg_export_snapshot() AS backup_snapshot \gset
