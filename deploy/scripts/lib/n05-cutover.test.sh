@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Exercise the N05 host orchestration with a bounded Docker double.
+# @package @vxture/repo
+# @layer Infrastructure
+# @category test
+# @author AI-Generated
+# @date 2026-12-16
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+T=$(mktemp -d "${TMPDIR:-/tmp}/vx-n05-test.XXXXXXXX")
+cleanup() { [[ "$T" == "${TMPDIR:-/tmp}/vx-n05-test."* && -d "$T" && ! -L "$T" ]] && rm -rf -- "$T"; }
+trap 'result=$?; if ((result)); then cat "$T/output" "$T/events" 2>/dev/null || true; fi; cleanup' EXIT
+mkdir -p "$T"/{bin,backups,runtime/secrets,deploy/database/{ddl,migrations,verify},deploy/scripts/lib}
+cp "$ROOT/scripts/"28{d-apply-migrations,e-n05-cutover}.sh "$T/deploy/scripts/"
+cp "$ROOT/scripts/lib/migration-plan.sh" "$T/deploy/scripts/lib/"
+cp "$ROOT/database/verify/migration-cutover-preflight.sql" "$T/deploy/database/verify/"
+printf 'SELECT 1;\n' > "$T/deploy/database/ddl/98_column_locks.sql"
+printf 'SELECT 1;\n' > "$T/deploy/database/migrations/2026-12-16-subscription-cancellation-settlement.sql"
+printf 'SELECT 2;\n' > "$T/deploy/database/migrations/2026-12-17-other.sql"
+printf 'DATABASE_URL=fixture-secret-never-print\n' > "$T/runtime/secrets/platform.env"
+
+# ===========================================================================
+# Model only the effects needed to test phase order and failure recovery.
+# ===========================================================================
+cat > "$T/bin/sudo" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ "$1" == -n ]]
+shift
+exec "$@"
+SH
+cat > "$T/bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+event() { printf '%s\n' "$1" >> "$FIXTURE/events"; }
+id=$(printf 'a%.0s' {1..64})
+second=$(printf 'b%.0s' {1..64})
+case "$1 $2" in
+  'image inspect') printf 'sha256:%s\n' "$id"; exit ;;
+  'inspect --format')
+    if [[ "$3" == *HostConfig.NetworkMode* ]]; then echo none; exit; fi
+    if [[ "$3" == *Config.Labels* ]]; then echo "$N05_RUN_ID"; exit; fi
+    state=true; [[ ! -e "$FIXTURE/stopped" ]] || state=false
+    if [[ "$3" == '{{.State.Running}}' ]]; then echo "$state"; exit; fi
+    for container in "${@:4}"; do printf '%s %s %s\n' "$container" "$state" healthy; done
+    exit ;;
+  'stop -t')
+    if [[ "$3" == 2 ]]; then event sandbox-stopped; exit; fi
+    event stop-writers
+    : > "$FIXTURE/stopped"
+    [[ "${FAIL_PHASE:-}" != stop ]]
+    exit ;;
+esac
+case "$1" in
+  inspect)
+    if [[ "$4" == *Id* ]]; then printf 'true %s\n' "$id"
+    elif [[ -e "$FIXTURE/stopped" ]]; then echo false
+    else echo true; fi ;;
+  start) event restart-writer; rm -f -- "$FIXTURE/stopped" ;;
+  port) : ;;
+  exec)
+    case "$*" in
+      *'pg_isready'*) : ;;
+      *'pg_restore'*) event restore; [[ "${FAIL_PHASE:-}" != restore ]] ;;
+      *'/evidence/roles.sql'*) : ;;
+      *'/evidence/count.sql'*) printf 'billing.orders|5\n' ;;
+      *) exit 90 ;;
+    esac ;;
+  run)
+    case "$*" in
+      *'/evidence/backup.sql'*)
+        event backup
+        [[ "${FAIL_PHASE:-}" != backup ]]
+        mount_pattern='src=([^,]+),dst=/evidence'
+        [[ "$*" =~ $mount_pattern ]]
+        dest="${BASH_REMATCH[1]}"
+        for item in platform.dump roles.sql; do printf 'fixture\n' > "$dest/$item"; done
+        printf 'billing.orders|5\n' > "$dest/source-counts.txt"
+        ;;
+      *'--network none'*)
+        event sandbox-started
+        echo "$second"
+        ;;
+      *'dst=/migrations'*|*':/migrations:ro'*)
+        event migrate
+        [[ -e "$FIXTURE/stopped" ]]
+        [[ "${MIGRATE_RESTORE_VERIFIED}" == yes ]]
+        [[ "${MIGRATE_BACKUP_SHA256}" =~ ^[a-f0-9]{64}$ ]]
+        sql=$(cat)
+        grep -Fq '\i /migrations/2026-12-16-subscription-cancellation-settlement.sql' <<<"$sql"
+        if grep -Fq '/migrations/2026-12-17-other.sql' <<<"$sql"; then exit 91; fi
+        case "${FAIL_PHASE:-}" in
+          migration) exit 82 ;;
+          signal) sleep 2 ;;
+        esac
+        grep '^\\echo MIGRATION_\(DONE\|CHANNEL_COMPLETE\)=' <<<"$sql" | sed 's/^\\echo //'
+        ;;
+      *)
+        sql=$(cat)
+        case "$sql" in
+          *"'DRAIN='"*)
+            event target-probe
+            [[ "${FAIL_PHASE:-}" != target ]]
+            if [[ ! -e "$FIXTURE/stopped" ]] || [[ "${FAIL_PHASE:-}" == drain ]]; then echo DRAIN=9:0:0
+            else echo DRAIN=0:0:0; fi
+            ;;
+          *'N05_SCHEMA_AND_ACL_OK'*)
+            event verify
+            [[ "${FAIL_PHASE:-}" != verify ]]
+            echo N05_SCHEMA_AND_ACL_OK
+            ;;
+          *'count(*) FROM ONLY'*) printf 'billing.orders|5\nbilling.subscription_cancellation_settlements|0\n' ;;
+          *) exit 92 ;;
+        esac ;;
+    esac ;;
+  *) exit 93 ;;
+esac
+SH
+cat > "$T/bin/sleep" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" != 2 || "${FAIL_PHASE:-}" == signal ]] || exit 0
+exec /bin/sleep 0.2
+SH
+chmod +x "$T/bin/"*
+export PATH="$T/bin:$PATH" RUNTIME_DIR="$T/runtime" FIXTURE="$T"
+export MIGRATE_TARGET_SHA256="$(printf 'a%.0s' {1..64})"
+export MIGRATE_FROM=2026-12-16-subscription-cancellation-settlement.sql MIGRATE_UNTIL=2026-12-16-subscription-cancellation-settlement.sql
+export MIGRATE_TIMEOUT_SECONDS=60 MIGRATE_RUN_TIMEOUT_SECONDS=180
+export MIGRATE_PLAN_SHA256
+MIGRATE_PLAN_SHA256=$(bash "$T/deploy/scripts/28d-apply-migrations.sh" --plan | sed -n 's/^MIGRATION_PLAN_SHA256=//p')
+SCRIPT="$T/deploy/scripts/28e-n05-cutover.sh"
+
+# ===========================================================================
+# Preview cannot touch Docker, and failed windows restart the old containers.
+# ===========================================================================
+bash "$SCRIPT" --plan
+[[ ! -e "$T/events" ]]
+if MIGRATE_PLAN_SHA256="$(printf '0%.0s' {1..64})" bash "$SCRIPT" --plan; then exit 1; fi
+[[ ! -e "$T/events" ]]
+printf 'ok - offline plan and changed hash never reach Docker\n'
+
+run_case() {
+  local phase=$1 number=$2
+  : > "$T/events"
+  export N05_RUN_ID="$number-1" FAIL_PHASE="$phase"
+  if bash "$SCRIPT" >"$T/output" 2>&1; then
+    [[ "$phase" == success ]] || { echo "Unexpected success: $phase"; exit 1; }
+  else
+    [[ "$phase" != success ]] || { cat "$T/output"; exit 1; }
+  fi
+  [[ ! -e "$T/stopped" ]]
+  if grep -q 'fixture-secret-never-print' "$T/output"; then echo 'Secret leaked'; exit 1; fi
+  reject_events() {
+    if grep -Eq "$1" "$T/events"; then printf 'Unexpected event: %s\n' "$1"; return 1; fi
+  }
+  case "$phase" in
+    target) reject_events '^(stop-writers|migrate)$' ;;
+    stop|drain|backup|restore)
+      grep -Fxq restart-writer "$T/events"
+      reject_events "^migrate$" ;;
+    migration|verify)
+      grep -Fxq migrate "$T/events"
+      grep -Fxq restart-writer "$T/events"
+      if grep -q N05_MIGRATION_VERIFIED "$T/output"; then exit 1; fi ;;
+    success)
+      diff -u <(printf 'stop-writers\nbackup\nrestore\nmigrate\nverify\nrestart-writer\n') \
+        <(grep -E '^(stop-writers|backup|restore|migrate|verify|restart-writer)$' "$T/events")
+      grep -Fxq N05_EXISTING_SERVICES_HEALTHY=10 "$T/output"
+      ;;
+  esac
+  printf 'ok - %s window behavior\n' "$phase"
+}
+run_case target 1
+run_case stop 2
+run_case drain 3
+run_case backup 4
+run_case restore 5
+run_case migration 6
+run_case verify 7
+run_case success 8
+
+: > "$T/events"
+export N05_RUN_ID=9-1 FAIL_PHASE=signal
+bash "$SCRIPT" >"$T/output" 2>&1 &
+pid=$!
+for ((i=0;i<200;i++)); do grep -Fxq migrate "$T/events" && break; /bin/sleep 0.05; done
+grep -Fxq migrate "$T/events"
+kill -TERM "$pid"
+if wait "$pid"; then echo 'TERM must fail the operation'; exit 1; else [[ "$?" == 143 ]]; fi
+[[ ! -e "$T/stopped" ]]
+grep -Fxq restart-writer "$T/events"
+if grep -q N05_MIGRATION_VERIFIED "$T/output"; then exit 1; fi
+printf 'ok - interrupted migration resumes existing services\n'
