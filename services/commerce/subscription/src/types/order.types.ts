@@ -179,6 +179,24 @@ export interface RefundRecipient {
   bankAccount: string;
 }
 
+/** The refund shown to an operator when they initiated a write. */
+export interface RefundExpectation {
+  amount: string;
+  currency: string;
+  transferAttempt: number;
+  refundStatus: "pending" | "processing" | "failed";
+}
+
+/** Evidence of a cash payout made outside the platform. */
+export interface RefundTransferInput {
+  channel: RefundTransferChannel;
+  reference: string;
+  transferDate?: string | null;
+  payoutAccountLabel?: string | null;
+  recipient?: RefundRecipient | null;
+  remark?: string | null;
+}
+
 export interface RefundRecordView {
   id: string;
   refundNo: string;

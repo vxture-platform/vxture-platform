@@ -72,7 +72,8 @@ import type {
   RefundPolicy,
   RefundRecipient,
   RefundRecordView,
-  RefundTransferChannel,
+  RefundExpectation,
+  RefundTransferInput,
 } from "../types/order.types";
 import type {
   DeclarePaymentInput,
@@ -1923,18 +1924,23 @@ export class OrderService {
   async executeRefund(
     refundId: string,
     actor: OrderActor,
+    confirmation?: {
+      expected: RefundExpectation;
+      transfer?: RefundTransferInput;
+    },
   ): Promise<{ refund: RefundRecordView; order: OrderRecord }> {
     const refund = await this.orders.getRefundById(refundId);
     if (!refund) throw new NotFoundException(`退款单 ${refundId} 不存在`);
     if (refund.auditStatus !== "approved") {
       throw new ConflictException("退款申请未审核通过，不能执行");
     }
-    if (refund.refundStatus === "success") {
+    if (!confirmation && refund.refundStatus === "success") {
       const order = await this.getOrder(refund.orderId);
       await this.recoverRefundEffect(order, actor);
       return { refund, order };
     }
     if (
+      !confirmation &&
       refund.refundStatus !== "processing" &&
       !(
         refund.refundStatus === "pending" &&
@@ -1950,6 +1956,7 @@ export class OrderService {
       refund,
       order,
       actor,
+      ...confirmation,
       afterSettlement: async (
         client,
         calculation,
@@ -1969,12 +1976,13 @@ export class OrderService {
       },
     });
     await this.recoverRefundEffect(done.order, actor);
+    if (done.alreadySettled) return done;
     await this.emit(`refund_completed ${refund.refundNo}`, async () =>
       this.refundNotice(
-        refund.transferChannel === "bank_transfer"
+        done.refund.transferChannel === "bank_transfer"
           ? "refund.completed"
           : "refund.completed_original_channel",
-        refund,
+        done.refund,
         order,
         "completed",
       ),
@@ -2099,17 +2107,9 @@ export class OrderService {
    */
   async initiateRefundTransfer(
     refundId: string,
-    input: {
-      channel: RefundTransferChannel;
-      reference: string;
-      /** `YYYY-MM-DD`；缺省当天。 */
-      transferDate?: string | null;
-      payoutAccountLabel?: string | null;
-      /** 缺省取退款单上已有的；给了就覆盖。 */
-      recipient?: RefundRecipient | null;
-      remark?: string | null;
-    },
+    input: RefundTransferInput,
     actor: OrderActor,
+    expected?: RefundExpectation,
   ): Promise<RefundRecordView> {
     const refund = await this.orders.getRefundById(refundId);
     if (!refund) throw new NotFoundException(`退款单 ${refundId} 不存在`);
@@ -2146,6 +2146,7 @@ export class OrderService {
       recipient: input.recipient ?? null,
       remark: input.remark ?? null,
       actor,
+      ...(expected ? { expected } : {}),
     });
     await this.emit(
       `refund_transfer_initiated ${refund.refundNo} #${initiated.transferAttempt}`,
@@ -2265,6 +2266,7 @@ export class OrderService {
     refundId: string,
     reason: string,
     actor: OrderActor,
+    expected?: RefundExpectation,
   ): Promise<RefundRecordView> {
     const refund = await this.orders.getRefundById(refundId);
     if (!refund) throw new NotFoundException(`退款单 ${refundId} 不存在`);
@@ -2285,6 +2287,7 @@ export class OrderService {
       order,
       reason,
       actor,
+      ...(expected ? { expected } : {}),
     });
     await this.emit(`refund_failed ${refund.refundNo}`, async () =>
       this.refundNotice("refund.failed", refund, order, "failed", {

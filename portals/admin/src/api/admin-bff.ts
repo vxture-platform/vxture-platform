@@ -1478,30 +1478,59 @@ export function auditOrderRefund(
   );
 }
 
+export interface OrderRefundTransferEvidence {
+  channel: "bank_transfer" | "alipay";
+  reference: string;
+  transferDate: string;
+  recipient?: {
+    accountName: string;
+    bankName: string;
+    bankAccount: string;
+  };
+}
+
+export interface OrderRefundConfirmation {
+  reason: string;
+  refundNo: string;
+  amount: string;
+  currency: string;
+  transferAttempt: number;
+  refundStatus: "pending" | "processing" | "failed";
+  transfer?: OrderRefundTransferEvidence;
+}
+
+export function registerOrderRefundTransfer(
+  orderId: string,
+  confirmation: OrderRefundConfirmation,
+): Promise<OrderOperationDetailRecord> {
+  return postOrderAction(
+    orderId,
+    "refund-transfer",
+    { ...confirmation },
+    "Registering the refund payout did not go through",
+  );
+}
+
 export function executeOrderRefund(
   orderId: string,
-  reason: string,
+  confirmation: OrderRefundConfirmation,
 ): Promise<OrderOperationDetailRecord> {
   return postOrderAction(
     orderId,
     "refund-execute",
-    { reason },
+    { ...confirmation },
     "Refund execution failed",
   );
 }
 
-/**
- * 退款执行**失败**（2026-09-25）：钱没打出去。与 executeOrderRefund 成对，同码同门
- * （commerce:payment.settle + step-up）。原因必填——它是发给客户那封通知的依据。
- */
 export function failOrderRefund(
   orderId: string,
-  reason: string,
+  confirmation: OrderRefundConfirmation,
 ): Promise<OrderOperationDetailRecord> {
   return postOrderAction(
     orderId,
     "refund-fail",
-    { reason },
+    { ...confirmation },
     "Marking the refund failed did not go through",
   );
 }

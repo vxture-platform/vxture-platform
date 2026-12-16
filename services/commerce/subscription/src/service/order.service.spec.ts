@@ -1500,8 +1500,22 @@ describe("OrderService refund transfer step（2026-12-01）", () => {
       vi.fn(async () => sub({ id: "sub-new", status: "cancelled" }));
     const notifier = { notify: vi.fn(async () => undefined) };
     service.setCustomerNotifier(notifier);
-    orders.getRefundById.mockResolvedValueOnce(transferringView());
-    await service.executeRefund("rfd-1", actor);
+    orders.getRefundById.mockResolvedValueOnce(
+      refundView({ auditStatus: "approved" }),
+    );
+    orders.executeRefund.mockResolvedValueOnce({
+      refund: transferringView({ refundStatus: "success" }),
+      order: { ...fulfilled(), status: "refunded" },
+    });
+    await service.executeRefund("rfd-1", actor, {
+      expected: {
+        amount: "100.00",
+        currency: "CNY",
+        transferAttempt: 0,
+        refundStatus: "pending",
+      },
+      transfer: bankInput,
+    });
     expect(notifier.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         templateCode: "refund.completed",

@@ -1448,6 +1448,13 @@ export interface OrderRefundSummary {
   auditStatus: "pending" | "approved" | "rejected";
   auditRemark: string | null;
   refundStatus: "pending" | "processing" | "success" | "failed";
+  currency: string;
+  transferChannel: "bank_transfer" | "alipay" | "legacy" | "balance" | null;
+  transferReference: string | null;
+  transferDate: string | null;
+  transferAttempt: number;
+  hasRecipient: boolean;
+  paymentSource: "cash" | "balance" | null;
   requestedAt: string;
   auditedAt: string | null;
   refundedAt: string | null;

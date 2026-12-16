@@ -37,6 +37,8 @@ import {
   FieldError,
   FieldLabel,
   Icon,
+  Input,
+  NativeSelect,
   PanelItem,
   PanelList,
   Section,
@@ -61,10 +63,12 @@ import {
   executeOrderRefund,
   failOrderRefund,
   fetchOrderOperation,
+  registerOrderRefundTransfer,
   rejectOrderPaymentDeclaration,
   restoreOrder,
   voidOrder,
 } from "@/api/admin-bff";
+import type { OrderRefundTransferEvidence } from "@/api/admin-bff";
 import type {
   OrderOperationDetailRecord,
   OrderOperationEvent,
@@ -96,7 +100,46 @@ type TPage = ReturnType<typeof useTranslations<"orderDetailPage">>;
 
 type Order = OrderOperationDetailRecord;
 
-type RefundDialogMode = "approve" | "reject" | "execute" | "fail" | "create";
+type RefundDialogMode =
+  | "approve"
+  | "reject"
+  | "register"
+  | "execute"
+  | "fail"
+  | "create";
+
+const refundDialogLabels = {
+  approve: "Approve",
+  reject: "Reject",
+  register: "Register",
+  execute: "Complete",
+  fail: "Fail",
+  create: "Create",
+} as const;
+
+type RefundTransferForm = OrderRefundTransferEvidence & {
+  recipient: NonNullable<OrderRefundTransferEvidence["recipient"]>;
+};
+
+const emptyRefundTransfer: RefundTransferForm = {
+  channel: "bank_transfer",
+  reference: "",
+  transferDate: "",
+  recipient: { accountName: "", bankName: "", bankAccount: "" },
+};
+
+function refundActions(refund: NonNullable<Order["refund"]>) {
+  const cash = refund.paymentSource === "cash";
+  const awaitingPayout =
+    refund.refundStatus === "pending" || refund.refundStatus === "failed";
+  return {
+    register: cash && awaitingPayout,
+    execute: cash
+      ? awaitingPayout || refund.refundStatus === "processing"
+      : refund.paymentSource === "balance" && refund.refundStatus === "pending",
+    fail: cash && refund.refundStatus === "processing",
+  };
+}
 
 // ── 判定 ─────────────────────────────────────────────────────────────────────
 
@@ -642,7 +685,7 @@ function OrderTaskCard({
   let title: string;
   let body: string;
   if (refund) {
-    const refundAmount = formatOrderAmount(refund.amount, order.currency);
+    const refundAmount = formatOrderAmount(refund.amount, refund.currency);
     tone = refund.auditStatus === "pending" ? "warning" : "info";
     title = tPage("task.title.refunding");
     body =
@@ -801,18 +844,31 @@ function OrderTaskCard({
         </>
       ) : (
         <>
-          <Button onClick={() => onRefund("execute")} disabled={busy}>
-            <Icon name="check" size="xs" fallback="placeholder" />
-            {tPage("actions.completeRefund")}
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => onRefund("fail")}
-            disabled={busy}
-          >
-            <Icon name="warning" size="xs" fallback="placeholder" />
-            {tPage("actions.failRefund")}
-          </Button>
+          {refundActions(refund).execute ? (
+            <Button onClick={() => onRefund("execute")} disabled={busy}>
+              <Icon name="check" size="xs" fallback="placeholder" />
+              {tPage("actions.completeRefund")}
+            </Button>
+          ) : null}
+          {refundActions(refund).register ? (
+            <Button
+              variant="outline"
+              onClick={() => onRefund("register")}
+              disabled={busy}
+            >
+              {tPage("actions.registerRefundTransfer")}
+            </Button>
+          ) : null}
+          {refundActions(refund).fail ? (
+            <Button
+              variant="outline"
+              onClick={() => onRefund("fail")}
+              disabled={busy}
+            >
+              <Icon name="warning" size="xs" fallback="placeholder" />
+              {tPage("actions.failRefund")}
+            </Button>
+          ) : null}
         </>
       );
   } else if (status === "pending_verify") {
@@ -1308,6 +1364,103 @@ function FulfillmentSection({ order }: { order: Order }) {
   );
 }
 
+function RefundTransferFields({
+  transfer,
+  hasRecipient,
+  onChange,
+}: {
+  transfer: RefundTransferForm;
+  hasRecipient: boolean;
+  onChange: (value: RefundTransferForm) => void;
+}) {
+  const t = useTranslations("orderDetailPage.dialogs.refund");
+  return (
+    <>
+      <Field>
+        <FieldLabel htmlFor="vx-refund-channel">{t("channel")}</FieldLabel>
+        <NativeSelect
+          id="vx-refund-channel"
+          value={transfer.channel}
+          onChange={(event) =>
+            onChange({
+              ...transfer,
+              channel:
+                event.target.value === "alipay" ? "alipay" : "bank_transfer",
+            })
+          }
+        >
+          <option value="bank_transfer">{t("channels.bank_transfer")}</option>
+          <option value="alipay">{t("channels.alipay")}</option>
+        </NativeSelect>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="vx-refund-reference" required>
+          {t("reference")}
+        </FieldLabel>
+        <Input
+          id="vx-refund-reference"
+          maxLength={128}
+          required
+          value={transfer.reference}
+          onChange={(event) =>
+            onChange({ ...transfer, reference: event.target.value })
+          }
+        />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="vx-refund-transfer-date" required>
+          {t("transferDate")}
+        </FieldLabel>
+        <Input
+          id="vx-refund-transfer-date"
+          type="date"
+          required
+          value={transfer.transferDate}
+          onChange={(event) =>
+            onChange({ ...transfer, transferDate: event.target.value })
+          }
+        />
+      </Field>
+      {transfer.channel === "bank_transfer" ? (
+        <>
+          {hasRecipient ? (
+            <p className="text-body-sm text-muted-foreground">
+              {t("savedRecipient")}
+            </p>
+          ) : null}
+          {(["accountName", "bankName", "bankAccount"] as const).map(
+            (field) => (
+              <Field key={field}>
+                <FieldLabel
+                  htmlFor={`vx-refund-${field}`}
+                  required={!hasRecipient}
+                >
+                  {t(field)}
+                </FieldLabel>
+                <Input
+                  id={`vx-refund-${field}`}
+                  maxLength={field === "bankAccount" ? 64 : 128}
+                  required={!hasRecipient}
+                  value={transfer.recipient[field]}
+                  onChange={(event) =>
+                    onChange({
+                      ...transfer,
+                      recipient: {
+                        ...transfer.recipient,
+                        [field]: event.target.value,
+                      },
+                    })
+                  }
+                />
+              </Field>
+            ),
+          )}
+        </>
+      ) : null}
+    </>
+  );
+}
+
 function RefundSection({ order }: { order: Order }) {
   const tPage = useTranslations("orderDetailPage");
   const locale = useLocale();
@@ -1327,7 +1480,7 @@ function RefundSection({ order }: { order: Order }) {
           <span className="font-mono">{refund.refundNo}</span>
         </DetailRow>
         <DetailRow label={tPage("fields.refundAmount")}>
-          {formatOrderAmount(refund.amount, order.currency)}
+          {formatOrderAmount(refund.amount, refund.currency)}
         </DetailRow>
         <DetailRow label={tPage("fields.refundReason")}>
           {refund.reason?.trim() || tPage("declaration.notFilled")}
@@ -1382,6 +1535,15 @@ function RefundSection({ order }: { order: Order }) {
             ) : null}
           </span>
         </DetailRow>
+        {refund.transferReference ? (
+          <DetailRow label={tPage("dialogs.refund.reference")}>
+            {tPage("dialogs.refund.recordedPayout", {
+              attempt: refund.transferAttempt,
+              reference: refund.transferReference,
+              date: refund.transferDate ?? "—",
+            })}
+          </DetailRow>
+        ) : null}
       </DetailList>
     </Section>
   );
@@ -1418,6 +1580,7 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
     null,
   );
   const [refundRemark, setRefundRemark] = useState("");
+  const [refundTransfer, setRefundTransfer] = useState(emptyRefundTransfer);
   const [submittingRefund, setSubmittingRefund] = useState(false);
   const [operationError, setOperationError] = useState<string | null>(null);
 
@@ -1569,33 +1732,59 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
     setSubmittingRefund(true);
     setOperationError(null);
     try {
-      // 退款四个端点都 @RequireStepUp；此前这里直接调用不走 runWithStepUp，
-      // 没有有效 step-up cookie 时对话框里直接出现 step_up_required（设计稿 §6.2 第 1 条）。
-      const updated = await runWithStepUp(() =>
-        refundDialog === "execute"
-          ? executeOrderRefund(order.id, refundRemark)
-          : refundDialog === "fail"
-            ? failOrderRefund(order.id, refundRemark)
-            : refundDialog === "create"
-              ? createOrderRefund(order.id, refundRemark)
-              : auditOrderRefund(
-                  order.id,
-                  refundDialog === "approve" ? "approved" : "rejected",
-                  refundRemark,
-                ),
-      );
+      const updated = await runWithStepUp(() => {
+        if (refundDialog === "create")
+          return createOrderRefund(order.id, refundRemark);
+        if (refundDialog === "approve" || refundDialog === "reject")
+          return auditOrderRefund(
+            order.id,
+            refundDialog === "approve" ? "approved" : "rejected",
+            refundRemark,
+          );
+
+        const refund = order.refund;
+        if (!refund || refund.refundStatus === "success")
+          throw new Error(tPage("feedback.refundChanged"));
+        const { recipient, ...evidence } = refundTransfer;
+        const confirmation = {
+          reason: refundRemark,
+          refundNo: refund.refundNo,
+          amount: refund.amount.toFixed(2),
+          currency: refund.currency,
+          refundStatus: refund.refundStatus,
+          transferAttempt: refund.transferAttempt,
+          ...(needsTransferEvidence
+            ? {
+                transfer: {
+                  ...evidence,
+                  ...(evidence.channel === "bank_transfer" &&
+                  recipient.accountName.trim()
+                    ? { recipient }
+                    : {}),
+                },
+              }
+            : {}),
+        };
+        if (refundDialog === "register")
+          return registerOrderRefundTransfer(order.id, confirmation);
+        if (refundDialog === "fail")
+          return failOrderRefund(order.id, confirmation);
+        return executeOrderRefund(order.id, confirmation);
+      });
       setOrder(updated);
-      succeed(
-        refundDialog === "execute" || updated.refund?.refundStatus === "success"
-          ? tPage("feedback.refundExecuted")
-          : refundDialog === "fail"
-            ? tPage("feedback.refundMarkedFailed")
-            : refundDialog === "create"
-              ? tPage("feedback.refundCreated")
-              : refundDialog === "approve"
-                ? tPage("feedback.refundApproved")
-                : tPage("feedback.refundRejected"),
-      );
+      const feedback = {
+        approve: "refundApproved",
+        reject: "refundRejected",
+        register: "refundTransferRegistered",
+        execute: "refundExecuted",
+        fail: "refundMarkedFailed",
+        create: "refundCreated",
+      } as const;
+      const message =
+        updated.refund?.refundStatus === "success"
+          ? "refundExecuted"
+          : feedback[refundDialog];
+      succeed(tPage(`feedback.${message}`));
       setRefundDialog(null);
       setRefundRemark("");
     } catch (error) {
@@ -1699,9 +1888,27 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
     .join(" · ");
 
   const refund = order.refund ?? null;
+  const needsTransferEvidence =
+    refundDialog === "register" ||
+    (refundDialog === "execute" &&
+      refund?.paymentSource === "cash" &&
+      refund.refundStatus !== "processing");
+  const recipientParts = Object.values(refundTransfer.recipient).filter(
+    (part) => part.trim(),
+  );
+  const recipientIncomplete =
+    refundTransfer.channel === "bank_transfer" &&
+    recipientParts.length !== 3 &&
+    (!refund?.hasRecipient || recipientParts.length > 0);
+  const missingTransferEvidence =
+    needsTransferEvidence &&
+    (!refundTransfer.reference.trim() ||
+      !refundTransfer.transferDate ||
+      recipientIncomplete);
   const openRefundDialog = (mode: RefundDialogMode) =>
     openDialog(() => {
       setRefundRemark("");
+      setRefundTransfer(emptyRefundTransfer);
       setRefundDialog(mode);
     });
 
@@ -1762,26 +1969,31 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
       },
     );
   }
-  if (
-    refund &&
-    refund.auditStatus === "approved" &&
-    refund.refundStatus !== "success"
-  ) {
-    menuItems.push(
-      {
+  if (refund?.auditStatus === "approved") {
+    const actions = refundActions(refund);
+    if (actions.register)
+      menuItems.push({
+        id: "refund-transfer",
+        label: tPage("actions.registerRefundTransfer"),
+        icon: "check",
+        separatorBefore: true,
+        onSelect: () => openRefundDialog("register"),
+      });
+    if (actions.execute)
+      menuItems.push({
         id: "refund-execute",
         label: tPage("actions.completeRefund"),
         icon: "check",
-        separatorBefore: true,
+        separatorBefore: !actions.register,
         onSelect: () => openRefundDialog("execute"),
-      },
-      {
+      });
+    if (actions.fail)
+      menuItems.push({
         id: "refund-fail",
         label: tPage("actions.failRefund"),
         icon: "warning",
         onSelect: () => openRefundDialog("fail"),
-      },
-    );
+      });
   }
   if (order.orderStatus === "closed") {
     menuItems.push({
@@ -1953,63 +2165,37 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
         </DialogForm>
       ) : null}
 
-      {/* create 这一档**还没有**退款单（它要创建的就是那一张），所以条件不能只看
-          order.refund——照抄会让按钮点了没反应，比灰着更糟。 */}
       {refundDialog && (refund || refundDialog === "create") ? (
         <DialogForm
           open
           size="lg"
-          title={
-            refundDialog === "approve"
-              ? tPage("dialogs.refund.titleApprove")
-              : refundDialog === "reject"
-                ? tPage("dialogs.refund.titleReject")
-                : refundDialog === "fail"
-                  ? tPage("dialogs.refund.titleFail")
-                  : refundDialog === "create"
-                    ? tPage("dialogs.refund.titleCreate")
-                    : tPage("dialogs.refund.titleComplete")
-          }
+          title={tPage(
+            `dialogs.refund.title${refundDialogLabels[refundDialog]}`,
+          )}
           description={
-            /* 按 refund 本身判而不是按模式判：两者等价（只有 create 这一档没有
-               退款单），但这样写 TypeScript 能在另一支里收窄，不必上非空断言。 */
             !refund
               ? tPage.rich("dialogs.refund.descCreate", {
                   amount: formatOrderAmount(order.amount, order.currency),
                   b: (chunks) => <strong>{chunks}</strong>,
                 })
               : tPage.rich(
-                  `dialogs.refund.desc${
-                    refundDialog === "execute"
-                      ? "Complete"
-                      : refundDialog === "fail"
-                        ? "Fail"
-                        : refundDialog === "approve"
-                          ? "Approve"
-                          : "Reject"
-                  }${refund.reason ? "WithReason" : ""}`,
+                  `dialogs.refund.desc${refundDialogLabels[refundDialog]}${refund.reason ? "WithReason" : ""}`,
                   {
                     refundNo: refund.refundNo,
-                    amount: formatOrderAmount(refund.amount, order.currency),
+                    amount: formatOrderAmount(refund.amount, refund.currency),
                     ...(refund.reason ? { reason: refund.reason } : {}),
                     b: (chunks) => <strong>{chunks}</strong>,
                   },
                 )
           }
-          submitLabel={
-            refundDialog === "approve"
-              ? tPage("dialogs.refund.submitApprove")
-              : refundDialog === "reject"
-                ? tPage("dialogs.refund.submitReject")
-                : refundDialog === "fail"
-                  ? tPage("dialogs.refund.submitFail")
-                  : refundDialog === "create"
-                    ? tPage("dialogs.refund.submitCreate")
-                    : tPage("dialogs.refund.submitComplete")
-          }
+          submitLabel={tPage(
+            `dialogs.refund.submit${refundDialogLabels[refundDialog]}`,
+          )}
           cancelLabel={tShared("actions.cancel")}
           submitting={submittingRefund}
-          submitDisabled={refundRemark.trim().length < 4}
+          submitDisabled={
+            refundRemark.trim().length < 4 || missingTransferEvidence
+          }
           onOpenChange={(open) => {
             if (!open && !submittingRefund) setRefundDialog(null);
           }}
@@ -2018,6 +2204,23 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
             void handleRefundAction();
           }}
         >
+          {needsTransferEvidence ? (
+            <RefundTransferFields
+              transfer={refundTransfer}
+              hasRecipient={refund?.hasRecipient === true}
+              onChange={setRefundTransfer}
+            />
+          ) : null}
+          {refund?.refundStatus === "processing" &&
+          (refundDialog === "execute" || refundDialog === "fail") ? (
+            <p className="text-body-sm text-muted-foreground">
+              {tPage("dialogs.refund.recordedPayout", {
+                attempt: refund.transferAttempt,
+                reference: refund.transferReference ?? "—",
+                date: refund.transferDate ?? "—",
+              })}
+            </p>
+          ) : null}
           <Field>
             <FieldLabel
               htmlFor="vx-order-refund-remark"
