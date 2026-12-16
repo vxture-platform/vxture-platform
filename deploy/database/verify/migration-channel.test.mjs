@@ -1972,9 +1972,17 @@ if (process.argv[2] === "--seed-catalog") {
       );
       t.diagnostic(`S04_CONTAINER_CREATED=${container}`);
       for (let i = 0; ; i++) {
+        // The initdb server accepts socket connections before the final server starts.
         if (
-          docker(["exec", container, "pg_isready", "-U", "postgres"]).status ===
-          0
+          docker([
+            "exec",
+            container,
+            "pg_isready",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            "postgres",
+          ]).status === 0
         )
           break;
         assert.ok(i < 40, "isolated PostgreSQL did not start");
@@ -2000,25 +2008,26 @@ if (process.argv[2] === "--seed-catalog") {
           const db = "vxturestudio_platform_main";
           ok(sql("postgres", "CREATE DATABASE vxturestudio_platform_main;"));
           ok(sql(db, "CREATE SCHEMA billing;"));
-          const matching = target(db);
-          const different = target("postgres");
           const backup =
             backupGuard + "SELECT 'BACKUP_TARGET_OK';\nROLLBACK;\n";
+          const host = ["-h", "127.0.0.1"];
+          const matching = ok(sql(db, identitySql, host));
+          const different = ok(sql("postgres", identitySql, host));
 
           assert.equal(
-            ok(sql(db, preflight, ["-v", `target=${matching}`])),
+            ok(sql(db, preflight, [...host, "-v", `target=${matching}`])),
             "DRAIN=0:0:0",
           );
           assert.equal(
-            ok(sql(db, backup, ["-v", `target=${matching}`])),
+            ok(sql(db, backup, [...host, "-v", `target=${matching}`])),
             "BACKUP_TARGET_OK",
           );
           denied(
-            sql(db, preflight, ["-v", `target=${different}`]),
+            sql(db, preflight, [...host, "-v", `target=${different}`]),
             "division by zero",
           );
           denied(
-            sql(db, backup, ["-v", `target=${different}`]),
+            sql(db, backup, [...host, "-v", `target=${different}`]),
             "division by zero",
           );
         },
