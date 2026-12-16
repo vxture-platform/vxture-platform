@@ -80,6 +80,8 @@ export type {
   RefundRecipient,
   RefundRecordView,
   RefundTransferChannel,
+  RefundExpectation,
+  RefundTransferInput,
 } from "./types/order.types";
 export { REFUND_TRANSFER_CHANNELS } from "./types/order.types";
 export { maskBankAccount } from "./bank-account-mask";

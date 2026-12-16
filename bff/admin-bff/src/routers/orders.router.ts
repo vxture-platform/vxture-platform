@@ -26,6 +26,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ConflictException,
   Get,
   Inject,
   NotFoundException,
@@ -39,7 +40,12 @@ import type { Request } from "express";
 import type { Pool, PoolClient } from "pg";
 import { extractClientIp, industryLabel } from "@vxture/core-utils";
 import type { PromotionService } from "@vxture/service-promotion";
-import type { OrderService } from "@vxture/service-subscription";
+// ⚠️ Cross-layer reference to the subscription domain.
+import type {
+  OrderService,
+  RefundExpectation,
+  RefundTransferInput,
+} from "@vxture/service-subscription";
 import { assertAnyCapability } from "../auth/capability";
 import { hasPiiAccess, maskEmail, maskPhone } from "../lib/pii-mask";
 import { RequireStepUp } from "../auth/step-up.decorator";
@@ -788,28 +794,78 @@ export class OrdersRouter {
     return detail;
   }
 
+  @Post(":orderId/refund-transfer")
+  @RequireStepUp()
+  async registerRefundTransfer(
+    @Req() req: Request & RequestContext,
+    @Param("orderId") orderId: string,
+    @Body() body: RefundOperationBody,
+  ): Promise<OrderOperationDetailRecord> {
+    assertCanSettleOrderPayment(req);
+    assertCanReadOrders(req);
+    const actorId = requireOperatorId(req.user?.id);
+    const reason = normalizeVoidReason(body);
+    const transfer = parseRefundTransfer(body?.transfer);
+    if (!transfer) throw new BadRequestException("请填写打款凭证");
+    const { orderEntityId, refundId, expected } =
+      await this.resolveRefundTarget(orderId, body);
+    await this.orders.initiateRefundTransfer(
+      refundId,
+      { ...transfer, remark: reason },
+      {
+        actorType: "operator",
+        actorId,
+        remark: reason,
+        clientIp: extractClientIp(req),
+      },
+      expected,
+    );
+    const detail = await this.getOrder(req, orderEntityId);
+    if (!detail)
+      throw new NotFoundException("Order not found after payout registration");
+    return detail;
+  }
+
   @Post(":orderId/refund-execute")
   @RequireStepUp()
   async executeRefund(
     @Req() req: Request & RequestContext,
     @Param("orderId") orderId: string,
-    @Body() body: VoidOrderBody,
+    @Body() body: RefundOperationBody,
   ): Promise<OrderOperationDetailRecord> {
     assertCanSettleOrderPayment(req);
+    assertCanReadOrders(req);
     const actorId = requireOperatorId(req.user?.id);
-    const orderEntityId = await this.resolveOrderId(orderId);
     const remark = normalizeVoidReason(body);
-    const refund = await this.orders.getRefundForOrder(orderEntityId);
-    if (!refund) throw new BadRequestException("该订单没有退款申请");
-    await this.orders.executeRefund(refund.id, {
-      actorType: "operator",
-      actorId,
-      remark,
-      clientIp: extractClientIp(req),
-    });
+    const transfer = parseRefundTransfer(body?.transfer);
+    const { orderEntityId, refundId, expected } =
+      await this.resolveRefundTarget(orderId, body);
+    await this.orders.executeRefund(
+      refundId,
+      {
+        actorType: "operator",
+        actorId,
+        remark,
+        clientIp: extractClientIp(req),
+      },
+      { expected, ...(transfer ? { transfer } : {}) },
+    );
     const detail = await this.getOrder(req, orderEntityId);
     if (!detail) throw new NotFoundException("Order not found after refund");
     return detail;
+  }
+
+  /** Scope stale requests to the exact refund shown in the order detail. */
+  private async resolveRefundTarget(
+    orderId: string,
+    body: RefundOperationBody,
+  ) {
+    const expected = parseRefundExpectation(body);
+    const orderEntityId = await this.resolveOrderId(orderId);
+    const refund = await this.orders.getRefundForOrder(orderEntityId);
+    if (!refund || refund.refundNo !== body.refundNo)
+      throw new ConflictException("当前退款单已变化，请刷新后核对");
+    return { orderEntityId, refundId: refund.id, expected };
   }
 
   /**
@@ -869,20 +925,25 @@ export class OrdersRouter {
   async failRefund(
     @Req() req: Request & RequestContext,
     @Param("orderId") orderId: string,
-    @Body() body: VoidOrderBody,
+    @Body() body: RefundOperationBody,
   ): Promise<OrderOperationDetailRecord> {
     assertCanSettleOrderPayment(req);
+    assertCanReadOrders(req);
     const actorId = requireOperatorId(req.user?.id);
-    const orderEntityId = await this.resolveOrderId(orderId);
     const reason = normalizeVoidReason(body);
-    const refund = await this.orders.getRefundForOrder(orderEntityId);
-    if (!refund) throw new BadRequestException("该订单没有退款申请");
-    await this.orders.failRefund(refund.id, reason, {
-      actorType: "operator",
-      actorId,
-      remark: reason,
-      clientIp: extractClientIp(req),
-    });
+    const { orderEntityId, refundId, expected } =
+      await this.resolveRefundTarget(orderId, body);
+    await this.orders.failRefund(
+      refundId,
+      reason,
+      {
+        actorType: "operator",
+        actorId,
+        remark: reason,
+        clientIp: extractClientIp(req),
+      },
+      expected,
+    );
     const detail = await this.getOrder(req, orderEntityId);
     if (!detail)
       throw new NotFoundException("Order not found after refund failure");
@@ -1018,6 +1079,95 @@ function normalizeVoidReason(body: VoidOrderBody): string {
 
 interface VoidOrderBody {
   reason: string;
+}
+
+interface RefundOperationBody extends VoidOrderBody {
+  refundNo?: unknown;
+  amount?: unknown;
+  currency?: unknown;
+  transferAttempt?: unknown;
+  refundStatus?: unknown;
+  transfer?: unknown;
+}
+
+function parseRefundExpectation(body: RefundOperationBody): RefundExpectation {
+  const { refundNo, amount, currency, transferAttempt, refundStatus } = body;
+  if (
+    typeof refundNo !== "string" ||
+    !refundNo.trim() ||
+    refundNo.length > 64 ||
+    typeof amount !== "string" ||
+    !/^\d{1,10}\.\d{2}$/.test(amount) ||
+    Number(amount) <= 0 ||
+    typeof currency !== "string" ||
+    currency.length === 0 ||
+    currency.length > 16 ||
+    typeof transferAttempt !== "number" ||
+    !Number.isInteger(transferAttempt) ||
+    transferAttempt < 0 ||
+    transferAttempt > 2_147_483_647 ||
+    (refundStatus !== "pending" &&
+      refundStatus !== "processing" &&
+      refundStatus !== "failed")
+  )
+    throw new BadRequestException("退款确认信息不完整，请刷新订单后重试");
+  return { amount, currency, transferAttempt, refundStatus };
+}
+
+function requiredRefundField(
+  raw: unknown,
+  label: string,
+  maxLength: number,
+): string {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value || value.length > maxLength)
+    throw new BadRequestException(`${label}须填写，最多 ${maxLength} 个字符`);
+  return value;
+}
+
+function parseRefundTransfer(raw: unknown): RefundTransferInput | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new BadRequestException("打款凭证格式无效");
+  const input = raw as Record<string, unknown>;
+  if (input.channel !== "bank_transfer" && input.channel !== "alipay")
+    throw new BadRequestException("退款渠道无效");
+  const reference = requiredRefundField(input.reference, "回单号", 128);
+  if (/[\r\n：→]/u.test(reference))
+    throw new BadRequestException("回单号含无效字符");
+  const transferDate = requiredRefundField(
+    input.transferDate,
+    "实际打款日期",
+    10,
+  );
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(transferDate) ||
+    transferDate.startsWith("0000") ||
+    !parseTimestamp(transferDate)?.startsWith(transferDate)
+  )
+    throw new BadRequestException("实际打款日期无效");
+  const transfer = {
+    channel: input.channel,
+    reference,
+    transferDate,
+  } satisfies RefundTransferInput;
+  if (input.recipient === undefined) return transfer;
+  if (
+    input.channel !== "bank_transfer" ||
+    !input.recipient ||
+    typeof input.recipient !== "object" ||
+    Array.isArray(input.recipient)
+  )
+    throw new BadRequestException("收款账户格式无效");
+  const account = input.recipient as Record<string, unknown>;
+  return {
+    ...transfer,
+    recipient: {
+      accountName: requiredRefundField(account.accountName, "收款户名", 128),
+      bankName: requiredRefundField(account.bankName, "开户行", 128),
+      bankAccount: requiredRefundField(account.bankAccount, "收款账号", 64),
+    },
+  };
 }
 
 function parseTimestamp(value: unknown): string | null {
@@ -1256,6 +1406,13 @@ select
   rf.refund_audit_status,
   rf.refund_audit_remark,
   rf.refund_status,
+  rf.refund_currency,
+  rf.refund_transfer_channel,
+  rf.refund_transfer_reference,
+  rf.refund_transfer_date,
+  rf.refund_transfer_attempt,
+  rf.refund_has_recipient,
+  rf.refund_payment_source,
   rf.refund_requested_at,
   rf.refund_audited_at,
   rf.refund_refunded_at
@@ -1323,11 +1480,33 @@ left join lateral (
 left join lateral (
   select r.id as refund_id, r.refund_no, r.refund_amount, r.refund_reason,
          r.audit_status as refund_audit_status, r.audit_remark as refund_audit_remark,
-         r.refund_status, r.created_at as refund_requested_at,
+         r.refund_status, r.currency as refund_currency,
+         r.transfer_channel as refund_transfer_channel,
+         r.transfer_reference as refund_transfer_reference,
+         to_char(r.transfer_date, 'YYYY-MM-DD') as refund_transfer_date,
+         r.transfer_attempt as refund_transfer_attempt,
+         (nullif(btrim(r.recipient_account_name), '') is not null
+           and nullif(btrim(r.recipient_bank_name), '') is not null
+           and nullif(btrim(r.recipient_bank_account), '') is not null) as refund_has_recipient,
+         case
+           when p.pay_status <> 'paid' then null
+           when p.pay_source = 'balance' and not exists (
+             select from billing.payments rp join billing.invoices ri on ri.id = rp.bill_id
+             where ri.order_id = ord.id and rp.pay_status = 'paid'
+               and rp.pay_source in ('online', 'offline')
+           ) then 'balance'
+           when p.pay_source in ('online', 'offline') and not exists (
+             select from billing.payments rp join billing.invoices ri on ri.id = rp.bill_id
+             where ri.order_id = ord.id and rp.pay_status = 'paid'
+               and rp.pay_source not in ('online', 'offline', 'voucher')
+           ) then 'cash'
+         end as refund_payment_source,
+         r.created_at as refund_requested_at,
          r.audit_at as refund_audited_at, r.refund_at as refund_refunded_at
   from billing.refunds r
+  join billing.payments p on p.id = r.pay_record_id
   where r.order_id = ord.id
-  order by r.created_at desc
+  order by r.created_at desc, r.id desc
   limit 1
 ) rf on true
 where true
@@ -1746,6 +1925,13 @@ export function mapOrderRow(
           auditRemark: row.refund_audit_remark,
           refundStatus: (row.refund_status ??
             "pending") as OrderRefundSummary["refundStatus"],
+          currency: row.refund_currency ?? row.currency ?? "CNY",
+          transferChannel: row.refund_transfer_channel,
+          transferReference: row.refund_transfer_reference,
+          transferDate: row.refund_transfer_date,
+          transferAttempt: row.refund_transfer_attempt ?? 0,
+          hasRecipient: row.refund_has_recipient === true,
+          paymentSource: row.refund_payment_source,
           requestedAt: toIso(row.refund_requested_at),
           auditedAt: toIsoOrNull(row.refund_audited_at),
           refundedAt: toIsoOrNull(row.refund_refunded_at),
@@ -1939,6 +2125,13 @@ export interface OrderRow {
   refund_audit_status: string | null;
   refund_audit_remark: string | null;
   refund_status: string | null;
+  refund_currency: string | null;
+  refund_transfer_channel: OrderRefundSummary["transferChannel"];
+  refund_transfer_reference: string | null;
+  refund_transfer_date: string | null;
+  refund_transfer_attempt: number | null;
+  refund_has_recipient: boolean | null;
+  refund_payment_source: OrderRefundSummary["paymentSource"];
   refund_requested_at: Date | string | null;
   refund_audited_at: Date | string | null;
   refund_refunded_at: Date | string | null;

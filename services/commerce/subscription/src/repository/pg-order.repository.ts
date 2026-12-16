@@ -28,7 +28,8 @@ import type {
   RefundPolicy,
   RefundRecipient,
   RefundRecordView,
-  RefundTransferChannel,
+  RefundExpectation,
+  RefundTransferInput,
 } from "../types/order.types";
 import { maskBankAccount } from "../bank-account-mask";
 import {
@@ -90,6 +91,13 @@ interface AutoRenewCandidateRow {
   price: string | null;
 }
 
+interface RefundTransferWrite extends RefundTransferInput {
+  refund: Pick<RefundRecordView, "id" | "refundNo" | "orderId">;
+  order: Pick<OrderRecord, "id" | "status">;
+  actor: OrderActor;
+  expected?: RefundExpectation;
+}
+
 interface RefundRow {
   bill_id: string;
   pay_record_id: string;
@@ -132,6 +140,52 @@ function dateOnly(value: Date | string | null): string | null {
   const m = String(value.getMonth() + 1).padStart(2, "0");
   const d = String(value.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+function assertRefundExpectation(
+  row: RefundRow,
+  expected: RefundExpectation,
+  recordedState: string = expected.refundStatus,
+  recordedAttempt = expected.transferAttempt,
+): void {
+  if (
+    row.currency !== expected.currency ||
+    settlementCents(row.refund_amount) !== settlementCents(expected.amount) ||
+    row.refund_status !== recordedState ||
+    Number(row.transfer_attempt ?? 0) !== recordedAttempt
+  )
+    throw new ConflictException(
+      "退款单金额、币种或打款状态已变化，请刷新后核对",
+    );
+}
+
+/** A completed request can be replayed only against the same confirmed payout. */
+function assertCompletedRefund(
+  row: RefundRow,
+  expected: RefundExpectation,
+  transfer: RefundTransferInput | undefined,
+): void {
+  const attempt = expected.transferAttempt + (transfer ? 1 : 0);
+  assertRefundExpectation(row, expected, "success", attempt);
+  if (
+    transfer &&
+    (row.transfer_channel !== transfer.channel ||
+      row.transfer_reference !== transfer.reference ||
+      dateOnly(row.transfer_date) !== transfer.transferDate ||
+      row.payout_account_label !== (transfer.payoutAccountLabel ?? null) ||
+      (transfer.recipient &&
+        (row.recipient_account_name !== transfer.recipient.accountName ||
+          row.recipient_bank_name !== transfer.recipient.bankName ||
+          row.recipient_bank_account !== transfer.recipient.bankAccount)))
+  )
+    throw new ConflictException("退款已使用其他打款凭证确认，请刷新后核对");
+  if (
+    (transfer && expected.refundStatus === "processing") ||
+    (!transfer &&
+      expected.refundStatus !==
+        (row.transfer_channel === "balance" ? "pending" : "processing"))
+  )
+    throw new ConflictException("退款状态已变化，请刷新后核对");
 }
 
 function mapRefund(r: RefundRow): RefundRecordView {
@@ -1428,7 +1482,7 @@ export class PgOrderRepository {
 
   async getRefundByOrder(orderId: string): Promise<RefundRecordView | null> {
     const res = await this.pool.query<RefundRow>(
-      `select * from billing.refunds where order_id = $1 order by created_at desc limit 1`,
+      `select * from billing.refunds where order_id = $1 order by created_at desc, id desc limit 1`,
       [orderId],
     );
     const row = res.rows[0];
@@ -1639,30 +1693,10 @@ export class PgOrderRepository {
     }
   }
 
-  /**
-   * 「已发起转账」（2026-12-01）：pending | failed → processing，带转账凭证；一个事务里
-   * 改退款单 + 写 order_events(refund_transfer_initiated)。
-   *
-   * WHERE 里的状态条件就是并发 CAS：两个人同时点「已发起」只有一个能命中，另一个 0 行 → 409。
-   * `transfer_attempt + 1` 让第二次发起（failed → processing）与第一次在通知去重键与事件
-   * remark 上分得开。收款账户给了就覆盖、没给就保留退款单上已有的（运营发起前可改正）。
-   *
-   * 两个部分唯一索引在这里按约束名分流成 409（见 isUniqueViolation）：撞上哪一道，就把
-   * 对方的单号查出来放进话里——「先处置它」要能指得出是谁。
-   */
-  async markRefundTransferInitiated(input: {
-    refund: Pick<RefundRecordView, "id" | "refundNo" | "orderId">;
-    order: Pick<OrderRecord, "id" | "status">;
-    channel: RefundTransferChannel;
-    reference: string;
-    /** `YYYY-MM-DD`；null = 当天（库里 current_date）。 */
-    transferDate: string | null;
-    payoutAccountLabel: string | null;
-    /** null = 保留退款单上已有的收款账户。 */
-    recipient: RefundRecipient | null;
-    remark: string | null;
-    actor: OrderActor;
-  }): Promise<RefundRecordView> {
+  /** Register a cash payout and append its evidence while holding the order lock. */
+  async markRefundTransferInitiated(
+    input: RefundTransferWrite,
+  ): Promise<RefundRecordView> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
@@ -1670,11 +1704,11 @@ export class PgOrderRepository {
         "select id from billing.orders where id=$1 for update",
         [input.order.id],
       );
-      const source = await client.query(
-        `select r.id from billing.refunds r join billing.orders o on o.id=r.order_id
+      const source = await client.query<RefundRow>(
+        `select r.* from billing.refunds r join billing.orders o on o.id=r.order_id
          join billing.invoices i on i.id=r.bill_id and i.order_id=o.id
          join billing.payments p on p.id=r.pay_record_id and p.bill_id=i.id
-         where r.id=$1 and o.id=$2 and r.tenant_id=o.tenant_id and p.tenant_id=o.tenant_id and i.tenant_id=o.tenant_id
+         where r.id=$1 and o.id=$2 and o.status='fulfilled' and i.deleted_at is null and r.tenant_id=o.tenant_id and p.tenant_id=o.tenant_id and i.tenant_id=o.tenant_id
            and r.currency=o.currency and p.currency=o.currency and i.currency=o.currency
            and p.pay_source in ('online','offline') and p.pay_status='paid'
            and r.refund_amount>0
@@ -1683,12 +1717,44 @@ export class PgOrderRepository {
          for update of r`,
         [input.refund.id, input.order.id],
       );
-      if (!source.rows.length)
-        throw new ConflictException("原付款来源不能发起现金退款");
+      const current = source.rows[0];
+      if (!current) throw new ConflictException("原付款来源不能发起现金退款");
+      if (input.expected) assertRefundExpectation(current, input.expected);
       await validateRefundAllocations(client, input.refund.id, input.order.id);
-      const res = await client
-        .query<RefundRow>(
-          `update billing.refunds
+      const refund = await this.recordRefundTransferTx(client, input);
+      await client.query("commit");
+      return refund;
+    } catch (err) {
+      await client.query("rollback");
+      throw await this.refundTransferConflict(client, err, input.refund, input);
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Record payout evidence on a caller-owned connection after validating allocations. */
+  private async recordRefundTransferTx(
+    client: PoolClient,
+    input: RefundTransferWrite,
+  ): Promise<RefundRecordView> {
+    // Keep prior receipts reserved after a failed payout is superseded. The
+    // transaction lock serializes attempts to record the same channel and receipt.
+    await client.query(
+      "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [JSON.stringify(["refund-payout", input.channel, input.reference])],
+    );
+    const previous = await client.query(
+      `select 1 from billing.order_events
+        where event_type = 'refund_transfer_initiated'
+          and split_part(split_part(substring(remark from '^#[0-9]+ (.*)$'),
+            ' → ', 1), '：', 1) = $1
+        limit 1`,
+      [`${input.channel} ${input.reference}`],
+    );
+    if (previous.rows.length)
+      throw new ConflictException("该回单号已登记，请核对实际打款凭证");
+    const res = await client.query<RefundRow>(
+      `update billing.refunds
               set refund_status          = 'processing',
                   transfer_attempt       = transfer_attempt + 1,
                   transfer_channel       = $2,
@@ -1701,76 +1767,84 @@ export class PgOrderRepository {
                   recipient_bank_name    = coalesce($8, recipient_bank_name),
                   recipient_bank_account = coalesce($9, recipient_bank_account),
                   updated_at             = now()
-            where id = $1 and audit_status = 'approved'
+            where id = $1 and order_id = $10 and audit_status = 'approved'
               and refund_status in ('pending', 'failed')
+              and (transfer_channel, transfer_reference) is distinct from ($2::varchar, $3::varchar)
+              and (not $11::boolean or $2 <> 'bank_transfer' or (
+                nullif(btrim(coalesce($7, recipient_account_name)), '') is not null
+                and nullif(btrim(coalesce($8, recipient_bank_name)), '') is not null
+                and nullif(btrim(coalesce($9, recipient_bank_account)), '') is not null
+              ))
             returning *`,
-          [
-            input.refund.id,
-            input.channel,
-            input.reference,
-            input.transferDate,
-            input.actor.actorId,
-            input.payoutAccountLabel,
-            input.recipient?.accountName ?? null,
-            input.recipient?.bankName ?? null,
-            input.recipient?.bankAccount ?? null,
-          ],
-        )
-        .catch(async (err: unknown) => {
-          if (isUniqueViolation(err, "uq_refunds_transfer_reference")) {
-            await client.query("rollback");
-            const other = await this.pool.query<{ refund_no: string }>(
-              `select refund_no from billing.refunds
-                where transfer_channel = $1 and transfer_reference = $2 limit 1`,
-              [input.channel, input.reference],
-            );
-            throw new ConflictException(
-              `该流水号已登记在退款单 ${other.rows[0]?.refund_no ?? "（查不到）"}`,
-            );
-          }
-          if (isUniqueViolation(err, "uq_refunds_one_live_per_order")) {
-            await client.query("rollback");
-            const other = await this.pool.query<{ refund_no: string }>(
-              `select refund_no from billing.refunds
-                where order_id = $1 and id <> $2
-                  and audit_status <> 'rejected' and refund_status <> 'failed'
-                order by created_at desc limit 1`,
-              [input.refund.orderId, input.refund.id],
-            );
-            throw new ConflictException(
-              `该订单另有在途退款单 ${other.rows[0]?.refund_no ?? "（查不到）"}，先处置它`,
-            );
-          }
-          throw err;
-        });
-      const row = res.rows[0];
-      if (!row) throw new ConflictException("退款单不是已审核待发起转账状态");
-      const refund = mapRefund(row);
-      await this.insertEventTx(client, {
-        orderId: input.order.id,
-        eventType: "refund_transfer_initiated",
-        // 订单状态没变——事件记的是钱那一侧的事。
-        fromStatus: input.order.status,
-        toStatus: input.order.status,
-        actorType: input.actor.actorType,
-        actorId: input.actor.actorId,
-        // 只写掩码账号：remark 会上 admin 时间线，也会进审计。
-        remark:
-          `#${refund.transferAttempt} ${refund.transferChannel} ${refund.transferReference}` +
-          (refund.recipient
-            ? ` → ${maskBankAccount(refund.recipient.bankAccount)}`
-            : "") +
-          (input.remark ? `：${input.remark}` : ""),
-        clientIp: input.actor.clientIp ?? null,
-      });
-      await client.query("commit");
-      return refund;
-    } catch (err) {
-      await client.query("rollback").catch(() => undefined);
-      throw err;
-    } finally {
-      client.release();
+      [
+        input.refund.id,
+        input.channel,
+        input.reference,
+        input.transferDate ?? null,
+        input.actor.actorId,
+        input.payoutAccountLabel ?? null,
+        input.recipient?.accountName ?? null,
+        input.recipient?.bankName ?? null,
+        input.recipient?.bankAccount ?? null,
+        input.order.id,
+        Boolean(input.expected),
+      ],
+    );
+    const row = res.rows[0];
+    if (!row)
+      throw new ConflictException(
+        "退款单状态或回单已变化，或银行收款资料不完整，请核对后重试",
+      );
+    const refund = mapRefund(row);
+    await this.insertEventTx(client, {
+      orderId: input.order.id,
+      eventType: "refund_transfer_initiated",
+      fromStatus: input.order.status,
+      toStatus: input.order.status,
+      actorType: input.actor.actorType,
+      actorId: input.actor.actorId,
+      // Keep account numbers masked in the order timeline.
+      remark:
+        `#${refund.transferAttempt} ${refund.transferChannel} ${refund.transferReference}` +
+        (refund.recipient
+          ? ` → ${maskBankAccount(refund.recipient.bankAccount)}`
+          : "") +
+        (input.remark ? `：${input.remark}` : ""),
+      clientIp: input.actor.clientIp ?? null,
+    });
+    return refund;
+  }
+
+  /** Translate unique-constraint failures on a rolled-back connection. */
+  private async refundTransferConflict(
+    client: PoolClient,
+    err: unknown,
+    refund: RefundTransferWrite["refund"],
+    transfer: RefundTransferInput,
+  ): Promise<unknown> {
+    if (isUniqueViolation(err, "uq_refunds_transfer_reference")) {
+      const other = await client.query<{ refund_no: string }>(
+        `select refund_no from billing.refunds
+          where transfer_channel = $1 and transfer_reference = $2 limit 1`,
+        [transfer.channel, transfer.reference],
+      );
+      return new ConflictException(
+        `该流水号已登记在退款单 ${other.rows[0]?.refund_no ?? "（查不到）"}`,
+      );
     }
+    if (isUniqueViolation(err, "uq_refunds_one_live_per_order")) {
+      const other = await client.query<{ refund_no: string }>(
+        `select refund_no from billing.refunds
+          where order_id = $1 and id <> $2
+            and audit_status <> 'rejected' and refund_status <> 'failed'
+          order by created_at desc limit 1`,
+        [refund.orderId, refund.id],
+      );
+      return new ConflictException(
+        `该订单另有在途退款单 ${other.rows[0]?.refund_no ?? "（查不到）"}，先处置它`,
+      );
+    }
+    return err;
   }
 
   /** Return true only for a settled balance leg without an external cash leg. */
@@ -1797,13 +1871,19 @@ export class PgOrderRepository {
     refund: RefundRecordView;
     order: OrderRecord;
     actor: OrderActor;
+    expected?: RefundExpectation;
+    transfer?: RefundTransferInput;
     afterSettlement?: (
       client: PoolClient,
       calculation: RefundCalculation,
       refundedCashCents: number,
       refundedWalletCents: number,
     ) => Promise<void>;
-  }): Promise<{ refund: RefundRecordView; order: OrderRecord }> {
+  }): Promise<{
+    refund: RefundRecordView;
+    order: OrderRecord;
+    alreadySettled?: true;
+  }> {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
@@ -1813,9 +1893,6 @@ export class PgOrderRepository {
       );
       const ord = lock.rows[0];
       if (!ord) throw new ConflictException("订单不存在");
-      if (ord.status !== "fulfilled") {
-        throw new ConflictException("只有已履约的订单可以退款");
-      }
       if (ord.tenant_id !== input.order.tenantId)
         throw new ConflictException("退款订单归属不匹配");
       const current = (
@@ -1832,13 +1909,33 @@ export class PgOrderRepository {
         current.currency !== ord.currency
       )
         throw new ConflictException("退款单归属或币种不匹配");
-      const balancePaid = await this.isBalancePaidOrder(ord.id, client);
+      if (current.audit_status !== "approved")
+        throw new ConflictException("退款单不是已审核可执行状态");
       if (
-        current.audit_status !== "approved" ||
-        !(
-          current.refund_status === "processing" ||
-          (balancePaid && current.refund_status === "pending")
-        )
+        input.expected &&
+        current.refund_status === "success" &&
+        ord.status === "refunded"
+      ) {
+        assertCompletedRefund(current, input.expected, input.transfer);
+        await client.query("commit");
+        return {
+          refund: mapRefund(current),
+          order: this.mapOrder(ord),
+          alreadySettled: true,
+        };
+      }
+      if (ord.status !== "fulfilled")
+        throw new ConflictException("只有已履约的订单可以退款");
+      if (input.expected) assertRefundExpectation(current, input.expected);
+      const balancePaid = await this.isBalancePaidOrder(ord.id, client);
+      if (balancePaid && input.transfer)
+        throw new ConflictException("余额支付订单仅可退回原租户余额");
+      if (
+        input.transfer
+          ? current.refund_status !== "pending" &&
+            current.refund_status !== "failed"
+          : current.refund_status !== "processing" &&
+            !(balancePaid && current.refund_status === "pending")
       )
         throw new ConflictException("退款单不是已审核可执行状态");
       const amountCents = settlementCents(current.refund_amount);
@@ -1936,6 +2033,23 @@ export class PgOrderRepository {
           current.transfer_channel === "balance"
         )
           throw new ConflictException("该来源不能执行现金退款");
+        if (input.transfer) {
+          await this.recordRefundTransferTx(client, {
+            ...input.transfer,
+            refund: input.refund,
+            order: { id: ord.id, status: "fulfilled" },
+            actor: input.actor,
+            ...(input.expected ? { expected: input.expected } : {}),
+          });
+        } else if (
+          input.expected &&
+          (!current.transfer_initiated_at ||
+            !current.transfer_reference ||
+            (current.transfer_channel !== "bank_transfer" &&
+              current.transfer_channel !== "alipay"))
+        ) {
+          throw new ConflictException("请先核对并登记现金退款凭证");
+        }
         const wallet = (
           await client.query<{ balance: string }>(
             "select balance::text from billing.credits where tenant_id=$1 for update",
@@ -2038,7 +2152,14 @@ export class PgOrderRepository {
       };
     } catch (err) {
       await client.query("rollback");
-      throw err;
+      throw input.transfer
+        ? await this.refundTransferConflict(
+            client,
+            err,
+            input.refund,
+            input.transfer,
+          )
+        : err;
     } finally {
       client.release();
     }
@@ -2061,6 +2182,7 @@ export class PgOrderRepository {
     order: Pick<OrderRecord, "id" | "status">;
     reason: string;
     actor: OrderActor;
+    expected?: RefundExpectation;
   }): Promise<RefundRecordView> {
     const client = await this.pool.connect();
     try {
@@ -2072,13 +2194,25 @@ export class PgOrderRepository {
       const res = await client.query<RefundRow>(
         `update billing.refunds
             set refund_status = 'failed', updated_at = now()
-          where id = $1 and audit_status = 'approved'
+          where id = $1 and order_id = $2 and audit_status = 'approved'
             and refund_status in ('pending', 'processing')
+            and ($3::int is null or (
+              transfer_attempt = $3 and refund_status = $4
+              and refund_amount = $5::numeric and currency = $6
+            ))
           returning *`,
-        [input.refund.id],
+        [
+          input.refund.id,
+          input.order.id,
+          input.expected?.transferAttempt ?? null,
+          input.expected?.refundStatus ?? null,
+          input.expected?.amount ?? null,
+          input.expected?.currency ?? null,
+        ],
       );
       const row = res.rows[0];
-      if (!row) throw new ConflictException("退款单不是已审核待执行状态");
+      if (!row)
+        throw new ConflictException("退款单状态或打款批次已变化，请刷新后核对");
       await client.query(
         "update billing.refund_allocations set status='released',updated_at=now() where refund_id=$1 and status='reserved'",
         [input.refund.id],

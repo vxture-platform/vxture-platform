@@ -9,6 +9,7 @@ import type { Pool, PoolClient } from "pg";
 import type { Request } from "express";
 import type { OrderService } from "@vxture/service-subscription";
 import { OrdersRouter } from "./orders.router";
+import { REQUIRE_STEP_UP } from "../auth/step-up.decorator";
 import type { RequestContext } from "../types/console.types";
 
 // product_320 §4.3 → product_330 P1-b2 — the two-stage offline-payment-confirm
@@ -546,5 +547,44 @@ describe("restore: authz + delegation", () => {
         reason: "attempted restore, already active",
       }),
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe("manual refund write boundaries", () => {
+  const handlers = [
+    "registerRefundTransfer",
+    "executeRefund",
+    "failRefund",
+  ] as const;
+  const noWriteRouter = () =>
+    new OrdersRouter(
+      noDbPool().pool,
+      noDbPool().pool,
+      makeOrdersMock() as unknown as OrderService,
+      PROMOTION_STUB,
+    );
+
+  it.each(handlers)(
+    "%s requires operator settlement and step-up",
+    async (handler) => {
+      expect(
+        Reflect.getMetadata(REQUIRE_STEP_UP, OrdersRouter.prototype[handler]),
+      ).toBe(true);
+      await expect(
+        noWriteRouter()[handler](makeReq(["commerce:order.read"]), ORDER_ID, {
+          reason: "read-only caller",
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    },
+  );
+
+  it("rejects a reason-only confirmation before looking up an order", async () => {
+    await expect(
+      noWriteRouter().executeRefund(
+        makeReq(["commerce:order.read", "commerce:payment.settle"]),
+        ORDER_ID,
+        { reason: "old page request" },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });

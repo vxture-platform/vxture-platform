@@ -7,7 +7,7 @@
  * @date 2026-11-20
  * Only voucher-admin.mjs supplies the isolated target and run marker.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { BadRequestException, ConflictException } from "@nestjs/common";
 import { escapeLiteral, Pool } from "pg";
 import type { Request } from "express";
@@ -36,7 +36,30 @@ import { OrdersRouter } from "./orders.router";
 import { AddonOrdersRouter } from "./addon-orders.router";
 import { PaymentsRouter } from "./payments.router";
 import { CommercialRouter } from "./commercial.router";
-import type { RequestContext } from "../types/console.types";
+import type {
+  OrderOperationDetailRecord,
+  RequestContext,
+} from "../types/console.types";
+
+function refundBody({ refund }: OrderOperationDetailRecord) {
+  if (!refund) throw new Error("Expected a refund on the order");
+  return {
+    refundNo: refund.refundNo,
+    amount: refund.amount.toFixed(2),
+    currency: refund.currency,
+    transferAttempt: refund.transferAttempt,
+    refundStatus: refund.refundStatus,
+    reason: "e2e verified payout",
+  };
+}
+
+function payout() {
+  return {
+    channel: "alipay",
+    reference: `E2E-${randomUUID()}`,
+    transferDate: "2026-12-16",
+  };
+}
 
 const RUN = process.env.ORDER_PAYMENT_E2E === "1";
 const DB = process.env.VOUCHER_ADMIN_OWNED_DATABASE_URL ?? "";
@@ -877,9 +900,11 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     ).rejects.toBeInstanceOf(ConflictException);
 
     // 未审核不能执行
+    const pending = (await orders.getOrder(req(CAPS_SETTLE), orderId))!;
     await expect(
       orders.executeRefund(req(CAPS_SETTLE), orderId, {
-        reason: "e2e pay out",
+        ...refundBody(pending),
+        transfer: payout(),
       }),
     ).rejects.toBeInstanceOf(ConflictException);
 
@@ -889,24 +914,33 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     });
     expect(approved.refund?.auditStatus).toBe("approved");
 
-    // Approval does not prove a transfer; settlement must reject a skipped step.
     await expect(
-      orders.executeRefund(req(CAPS_SETTLE), orderId, {
-        reason: "e2e transfer not initiated",
-      }),
+      orders.executeRefund(req(CAPS_SETTLE), orderId, refundBody(approved)),
     ).rejects.toBeInstanceOf(ConflictException);
-    const transferring = await orderService.initiateRefundTransfer(
-      req1.id,
-      { channel: "alipay", reference: `E2E-${randomUUID()}` },
-      { actorType: "operator", actorId: OPERATOR },
+    const transfer = payout();
+    const transferring = await orders.registerRefundTransfer(
+      req(CAPS_SETTLE),
+      orderId,
+      {
+        ...refundBody(approved),
+        transfer,
+      },
     );
-    expect(transferring.refundStatus).toBe("processing");
-    expect(transferring.transferAttempt).toBe(1);
-    expect(transferring.amount).toBe("1200.00");
-
-    const done = await orders.executeRefund(req(CAPS_SETTLE), orderId, {
-      reason: "e2e paid back via alipay",
+    expect(transferring.refund).toMatchObject({
+      amount: 1200,
+      refundStatus: "processing",
+      transferAttempt: 1,
+      transferReference: transfer.reference,
+      transferDate: transfer.transferDate,
     });
+    await expect(
+      orders.executeRefund(req(CAPS_SETTLE), orderId, refundBody(approved)),
+    ).rejects.toBeInstanceOf(ConflictException);
+    const done = await orders.executeRefund(
+      req(CAPS_SETTLE),
+      orderId,
+      refundBody(transferring),
+    );
     expect(done.orderStatus).toBe("refunded");
     expect(done.refund?.refundStatus).toBe("success");
     const after = await orderFacts(orderId);
@@ -921,6 +955,245 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     const events = await orderEvents(orderId, "refunded");
     expect(events.rows.length).toBe(1);
   }, 30_000);
+
+  describe("manual refunds under the Admin runtime role", () => {
+    let adminDb: Pool;
+    let adminOrders: OrdersRouter;
+    let adminPromotion: PromotionService;
+
+    beforeAll(() => {
+      adminDb = new Pool({
+        connectionString: DB,
+        options: "-c role=svc_admin_bff",
+        statement_timeout: 20000,
+      });
+      const subRepo = new PgSubscriptionRepository(adminDb);
+      adminPromotion = new PromotionService(new PgPromotionRepository(adminDb));
+      const adminService = new OrderService(
+        new PgOrderRepository(adminDb),
+        subRepo,
+        subscriptionsService,
+        adminPromotion,
+      );
+      adminOrders = new OrdersRouter(
+        adminDb,
+        adminDb,
+        adminService,
+        adminPromotion,
+      );
+    });
+
+    afterAll(async () => adminDb.end());
+
+    async function approvedRefund(useVoucher = false) {
+      const orderId = await mkOrder(300);
+      if (useVoucher) {
+        const credit = await mkVoucher("credit_voucher", {
+          amount_cents: 10000,
+        });
+        await orderService.declarePayment({
+          orderId,
+          tenantId,
+          userId,
+          payChannel: "bank_transfer",
+          creditVoucherId: credit.voucherId,
+        });
+      } else {
+        await declare(orderId);
+      }
+      await confirm(orderId, useVoucher ? 200 : 300);
+      const requested = await orderService.requestRefund(orderId, {
+        userId,
+        reason: "e2e manual refund",
+      });
+      const approved = await adminOrders.auditRefund(
+        req(CAPS_SETTLE),
+        orderId,
+        {
+          decision: "approved",
+          remark: "e2e approved",
+        },
+      );
+      return { orderId, approved, requested };
+    }
+
+    it("commits one cash reversal for concurrent confirmations of a cash and voucher order", async () => {
+      const { orderId, approved, requested } = await approvedRefund(true);
+      expect(approved.refund?.amount).toBe(200);
+      const transfer = {
+        ...payout(),
+        channel: "bank_transfer",
+        recipient: {
+          accountName: "Test recipient",
+          bankName: "Test bank",
+          bankAccount: "1234567890",
+        },
+      };
+      const body = { ...refundBody(approved), transfer };
+      const values = await Promise.all([
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, body),
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, body),
+      ]);
+      for (const value of values) {
+        expect(value.refund).toMatchObject({
+          refundStatus: "success",
+          transferAttempt: 1,
+          transferReference: transfer.reference,
+          paymentSource: "cash",
+        });
+        expect(JSON.stringify(value)).not.toContain(
+          transfer.recipient.bankAccount,
+        );
+      }
+      const txn = await pool.query(
+        "select amount::text from billing.transactions where related_no=$1 and trade_type='refund'",
+        [requested.refundNo],
+      );
+      expect(txn.rows).toEqual([{ amount: "-200.00" }]);
+      expect(
+        (await orderEvents(orderId, "refund_transfer_initiated")).rows,
+      ).toHaveLength(1);
+      expect((await orderEvents(orderId, "refunded")).rows).toHaveLength(1);
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, {
+          ...body,
+          transfer: { ...transfer, reference: payout().reference },
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    }, 30000);
+
+    it("reacquires a failed payout's allocations and rejects stale attempts and amounts", async () => {
+      const { orderId, approved, requested } = await approvedRefund();
+      const before = refundBody(approved);
+      const firstPayout = payout();
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, {
+          ...before,
+          amount: "301.00",
+          transfer: firstPayout,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      const first = await adminOrders.registerRefundTransfer(
+        req(CAPS_SETTLE),
+        orderId,
+        {
+          ...before,
+          transfer: firstPayout,
+        },
+      );
+      const failed = await adminOrders.failRefund(
+        req(CAPS_SETTLE),
+        orderId,
+        refundBody(first),
+      );
+      expect(failed.refund?.refundStatus).toBe("failed");
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, {
+          ...refundBody(failed),
+          transfer: firstPayout,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      const second = await adminOrders.registerRefundTransfer(
+        req(CAPS_SETTLE),
+        orderId,
+        {
+          ...refundBody(failed),
+          transfer: payout(),
+        },
+      );
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, refundBody(first)),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        adminOrders.failRefund(req(CAPS_SETTLE), orderId, refundBody(first)),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        adminOrders.executeRefund(
+          req(CAPS_SETTLE),
+          orderId,
+          refundBody(second),
+        ),
+      ).resolves.toMatchObject({
+        orderStatus: "refunded",
+        refund: { transferAttempt: 2 },
+      });
+      expect(
+        (
+          await pool.query(
+            "select status from billing.refund_allocations where refund_id=$1",
+            [requested.id],
+          )
+        ).rows,
+      ).toEqual([{ status: "succeeded" }]);
+      const other = await approvedRefund();
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), other.orderId, {
+          ...refundBody(other.approved),
+          transfer: firstPayout,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    }, 30000);
+
+    it("rolls back evidence, the reversal and order status if compensation cannot be queued", async () => {
+      const { orderId, approved, requested } = await approvedRefund();
+      const body = { ...refundBody(approved), transfer: payout() };
+      const injected = new Error("injected compensation failure");
+      vi.spyOn(
+        adminPromotion,
+        "queueRefundCompensations",
+      ).mockRejectedValueOnce(injected);
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, body),
+      ).rejects.toThrow(injected);
+      expect(
+        (await adminOrders.getOrder(req(CAPS_SETTLE), orderId))?.refund,
+      ).toMatchObject({
+        refundStatus: "pending",
+        transferAttempt: 0,
+        transferReference: null,
+      });
+      expect(
+        (await orderEvents(orderId, "refund_transfer_initiated")).rows,
+      ).toHaveLength(0);
+      expect(
+        (
+          await pool.query(
+            "select id from billing.transactions where related_no=$1 and trade_type='refund'",
+            [requested.refundNo],
+          )
+        ).rowCount,
+      ).toBe(0);
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), orderId, body),
+      ).resolves.toMatchObject({ orderStatus: "refunded" });
+    }, 30000);
+
+    it("rolls back direct confirmation when a receipt belongs to another refund", async () => {
+      const first = await approvedRefund();
+      const second = await approvedRefund();
+      const transfer = payout();
+      await adminOrders.executeRefund(req(CAPS_SETTLE), first.orderId, {
+        ...refundBody(first.approved),
+        transfer,
+      });
+      await expect(
+        adminOrders.executeRefund(req(CAPS_SETTLE), second.orderId, {
+          ...refundBody(second.approved),
+          transfer,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(
+        (await adminOrders.getOrder(req(CAPS_SETTLE), second.orderId))?.refund,
+      ).toMatchObject({
+        refundStatus: "pending",
+        transferAttempt: 0,
+        transferReference: null,
+      });
+      expect((await orderEvents(second.orderId, "refunded")).rows).toHaveLength(
+        0,
+      );
+    }, 30000);
+  });
 
   it("§8.18b 退款窗口外不可退：履约超过 24 小时", async () => {
     const orderId = await mkOrder(300);
@@ -1069,9 +1342,12 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       { actorType: "operator", actorId: OPERATOR },
     );
     expect(transferring.refundStatus).toBe("processing");
-    await orders.executeRefund(req(CAPS_SETTLE), orderId, {
-      reason: "e2e paid back",
-    });
+    const refundDetail = (await orders.getOrder(req(CAPS_SETTLE), orderId))!;
+    await orders.executeRefund(
+      req(CAPS_SETTLE),
+      orderId,
+      refundBody(refundDetail),
+    );
     const refundInbox = await pool.query<{ template_code: string }>(
       `select template_code from support.inbox_messages
         where reference_type = 'refund' and reference_id like $1 order by created_at`,
