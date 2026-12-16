@@ -68,7 +68,8 @@ save() {
   sudo -n chmod 0600 "$evidence/$1"
 }
 health() {
-  docker inspect --format '{{.Id}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${writer_ids[@]}" |
+  # Batch inspect can omit the Health key for containers without a health check.
+  docker inspect --format '{{.Id}} {{.State.Running}} {{with index .State "Health"}}{{.Status}}{{else}}none{{end}}' "${writer_ids[@]}" |
     awk -v total="${#writer_ids[@]}" '($2!="true" || ($3!="healthy" && $3!="none")) {bad=1} END {exit bad || NR!=total}'
 }
 stopping=no

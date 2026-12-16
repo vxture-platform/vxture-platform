@@ -42,7 +42,21 @@ case "$1 $2" in
     if [[ "$3" == *Config.Labels* ]]; then echo "$N05_RUN_ID"; exit; fi
     state=true; [[ ! -e "$FIXTURE/stopped" ]] || state=false
     if [[ "$3" == '{{.State.Running}}' ]]; then echo "$state"; exit; fi
-    for container in "${@:4}"; do printf '%s %s %s\n' "$container" "$state" healthy; done
+    if [[ "$3" != *'index .State "Health"'* ]]; then
+      printf 'template: map has no entry for key "Health"\n' >&2
+      exit 1
+    fi
+    writer_number=0
+    for container in "${@:4}"; do
+      writer_number=$((writer_number + 1))
+      status=healthy
+      if [[ "$writer_number" == 9 ]]; then
+        status=none
+      elif [[ "$writer_number" == 1 && "${FAIL_PHASE:-}" == unhealthy ]]; then
+        status=unhealthy
+      fi
+      printf '%s %s %s\n' "$container" "$state" "$status"
+    done
     exit ;;
   'stop -t')
     if [[ "$3" == 2 ]]; then event sandbox-stopped; exit; fi
@@ -155,6 +169,10 @@ run_case() {
   }
   case "$phase" in
     target) reject_events '^(stop-writers|migrate)$' ;;
+    unhealthy)
+      grep -Fxq 'N05 cutover failed: existing services are not healthy' "$T/output"
+      reject_events '^(stop-writers|backup|migrate|restart-writer)$'
+      ;;
     stop|drain|backup|restore)
       grep -Fxq restart-writer "$T/events"
       reject_events "^migrate$" ;;
@@ -178,6 +196,7 @@ run_case restore 5
 run_case migration 6
 run_case verify 7
 run_case success 8
+run_case unhealthy 10
 
 : > "$T/events"
 export N05_RUN_ID=9-1 FAIL_PHASE=signal
