@@ -462,10 +462,11 @@ function build(
   };
   service.setCustomerNotifier(notifier);
   const settlements: State[] = [];
-  // Independent money settlement is a controlled application port, never a transfer.
-  const settleAfterCancel = vi.fn(async () => {
-    expect(pending).toBeNull();
-    expect(commitCount).toBe(1);
+  // Capture the pre-cancellation state and the transaction used to record the intent.
+  const recordCancellationSettlement = vi.fn(async (writer: PoolClient) => {
+    expect(writer).toBe(client);
+    expect(pending).not.toBeNull();
+    expect(commitCount).toBe(0);
     settlements.push(structuredClone(committed));
   });
   const ro = {
@@ -515,7 +516,7 @@ function build(
     ro as unknown as Pool,
     pool as unknown as Pool,
     service,
-    { settleAfterCancel } as unknown as OrderService,
+    { recordCancellationSettlement } as unknown as OrderService,
   );
   const body = {
     action,
@@ -536,7 +537,7 @@ function build(
     baseline,
     notifier,
     notices,
-    settleAfterCancel,
+    recordCancellationSettlement,
     settlements,
     state: () => committed,
     commits: () => commitCount,
@@ -621,7 +622,7 @@ describe("operator action and required product outbox atomicity", () => {
       expect(h.notifier.notify).toHaveBeenCalledTimes(
         action === "cancel" ? 0 : 1,
       );
-      expect(h.settleAfterCancel).toHaveBeenCalledTimes(
+      expect(h.recordCancellationSettlement).toHaveBeenCalledTimes(
         action === "cancel" ? 1 : 0,
       );
       expect(h.state().pools).toEqual(h.baseline.pools);
@@ -674,7 +675,9 @@ describe("operator action and required product outbox atomicity", () => {
         }
         expect(h.client.release).toHaveBeenCalledOnce();
         expect(h.notifier.notify).not.toHaveBeenCalled();
-        expect(h.settleAfterCancel).not.toHaveBeenCalled();
+        expect(h.recordCancellationSettlement).toHaveBeenCalledTimes(
+          action === "cancel" && !failure.includes("for update") ? 1 : 0,
+        );
         expect(h.ro.query).not.toHaveBeenCalled();
         h.faults.sql = "";
         h.faults.delivery = 0;
@@ -733,7 +736,7 @@ describe("operator term and protection regression", () => {
     await expect(h.run()).rejects.toThrow("required outbox unavailable");
     expect(h.state()).toEqual(h.baseline);
     expect(h.commits()).toBe(0);
-    expect(h.settleAfterCancel).not.toHaveBeenCalled();
+    expect(h.recordCancellationSettlement).toHaveBeenCalledOnce();
 
     h.faults.delivery = 0;
     await h.run();
@@ -755,8 +758,8 @@ describe("operator term and protection regression", () => {
       "tenant.deprovisioned",
       "tenant.deprovisioned",
     ]);
-    expect(h.settleAfterCancel).toHaveBeenCalledOnce();
-    expect(h.settlements[0]?.row.status).toBe("cancelled");
+    expect(h.recordCancellationSettlement).toHaveBeenCalledTimes(2);
+    expect(h.settlements[0]?.row.status).toBe(h.baseline.row.status);
   });
 
   it.each([false, null] as const)(
@@ -896,7 +899,7 @@ describe("operator term and protection regression", () => {
       await expect(h.run()).rejects.toBeInstanceOf(ConflictException);
       expect(h.state()).toEqual(h.baseline);
       expect(h.commands.at(-1)).toBe("rollback");
-      expect(h.settleAfterCancel).not.toHaveBeenCalled();
+      expect(h.recordCancellationSettlement).not.toHaveBeenCalled();
     },
   );
   it("resuming an expired violation is rejected using the effective term", async () => {

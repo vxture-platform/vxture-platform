@@ -514,3 +514,40 @@ CREATE TABLE billing.refund_allocations (
     CONSTRAINT chk_refund_allocations_currency CHECK (length(btrim(currency)) > 0)
 );
 CREATE INDEX idx_refund_allocations_payment_status ON billing.refund_allocations (payment_id, status);
+
+-- ============================================================================
+-- Durable settlement for explicit subscription cancellation.
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS billing.subscription_cancellation_settlements (
+    subscription_id     uuid PRIMARY KEY,
+    order_id            uuid NOT NULL REFERENCES billing.orders(id),
+    actor_type          varchar(16) NOT NULL CHECK (actor_type IN ('customer', 'operator')),
+    actor_id            uuid NOT NULL,
+    client_ip           varchar(64),
+    cancelled_at        timestamptz NOT NULL,
+    window_hours        double precision NOT NULL CHECK (window_hours > 0 AND window_hours < 'Infinity'::double precision),
+    usage_ratio         double precision NOT NULL CHECK (usage_ratio BETWEEN 0 AND 1),
+    consumable_share    double precision NOT NULL CHECK (consumable_share BETWEEN 0 AND 1),
+    first_purchase      boolean NOT NULL,
+    had_refund          boolean NOT NULL,
+    outcome             varchar(32) NOT NULL DEFAULT 'pending' CHECK (outcome IN (
+        'pending', 'refund_requested', 'voucher_reversed', 'no_charge', 'window_elapsed',
+        'not_eligible', 'existing_refund', 'manual_review'
+    )),
+    refund_id           uuid REFERENCES billing.refunds(id),
+    failure_code        varchar(48),
+    retry_at            timestamptz NOT NULL DEFAULT now(),
+    settled_at          timestamptz,
+    notification_attempted_at timestamptz,
+    CONSTRAINT chk_cancellation_settlement_result CHECK (
+        (outcome = 'pending') = (settled_at IS NULL)
+        AND (outcome = 'refund_requested') = (refund_id IS NOT NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_subscription_cancellation_settlements_pending
+    ON billing.subscription_cancellation_settlements (retry_at, subscription_id)
+    WHERE outcome = 'pending';
+CREATE INDEX IF NOT EXISTS idx_subscription_cancellation_settlements_notifications
+    ON billing.subscription_cancellation_settlements (settled_at, subscription_id)
+    WHERE notification_attempted_at IS NULL
+      AND outcome IN ('refund_requested', 'voucher_reversed', 'no_charge', 'window_elapsed');

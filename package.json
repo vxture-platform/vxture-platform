@@ -220,7 +220,8 @@
       "cross-spawn@>=7.0.0 <7.1.0": ">=7.1.0 <8",
       "http-proxy-middleware@2": "2.0.12",
       "terser": "5.51.4",
-      "ws@8": "8.23.0"
+      "ws@8": "8.23.0",
+      "semver": "7.8.6"
     },
     "patchedDependencies": {
       "picomatch@2.3.2": "patches/picomatch@2.3.2.patch",

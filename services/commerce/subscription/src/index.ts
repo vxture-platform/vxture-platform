@@ -69,6 +69,7 @@ export type {
 export { PgOrderRepository } from "./repository/pg-order.repository";
 export type {
   AutoRenewCandidate,
+  CancellationSettlementActor,
   ProrationBasis,
   RefundBasis,
 } from "./repository/pg-order.repository";

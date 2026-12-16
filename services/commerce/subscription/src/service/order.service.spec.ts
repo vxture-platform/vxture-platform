@@ -219,9 +219,12 @@ function build(orderRow: OrderRecord, fromSub: Record<string, unknown> | null) {
       }),
     ),
     /* 退订结算要先按订阅找到它的当前订单（2026-09-25）。默认有单——没单那一支单独覆写。 */
-    findCurrentOrderIdForSubscription: vi.fn(
-      async (): Promise<string | null> => "ord-1",
-    ),
+    recordCancellationSettlement: vi.fn(async () => undefined),
+    listCancellationSettlements: vi.fn(async (): Promise<string[]> => []),
+    withCancellationSettlement: vi.fn(),
+    finishCancellationSettlement: vi.fn(async () => undefined),
+    recordCancellationNoticeAttempt: vi.fn(async () => undefined),
+    deferCancellationSettlement: vi.fn(async () => undefined),
     getRefundByOrder: vi.fn(async (): Promise<RefundRecordView | null> => null),
     isCurrentSubscriptionOrder: vi.fn(async () => true),
     findRefundRecoveryOrders: vi.fn(async () => []),
@@ -673,92 +676,89 @@ describe("OrderService upgrade proration (P2-a)", () => {
    * 三条分支各一条——它们对客户是三件不同的事，混在一起就等于什么都没说清。
    * 当前策略：24 小时内全额退、超过不退。
    */
-  it("退订：24 小时内够条件 → 替客户发起全额退款并发「退款处理中」", async () => {
-    const { service, orders } = build(
+  it("settles with the original cancellation time and usage after the window elapsed", async () => {
+    const now = Date.now();
+    const {
+      service,
+      orders,
+      transaction: client,
+    } = build(
       order({
         status: "fulfilled",
-        fulfilledAt: new Date(Date.now() - 1 * 3_600_000),
+        subscriptionId: "sub-1",
+        fulfilledAt: new Date(now - 30 * 3_600_000),
       }),
       sub(),
     );
+    const refund = refundView();
     const notifier = { notify: vi.fn(async () => undefined) };
     service.setCustomerNotifier(notifier);
-    const r = await service.settleAfterCancel({
-      subscriptionId: "sub-1",
-      tenantId: "t-1",
-      actorUserId: "u-1",
-    });
-    expect(r.outcome).toBe("refunded");
-    /* 关键：**替客户发起**，不是只提醒他自己去找入口——窗口被走完正是因为没人替他做。 */
-    expect(orders.createRefundRequest).toHaveBeenCalled();
+    orders.getRefundById.mockResolvedValue(refund);
+    orders.listCancellationSettlements.mockResolvedValue(["sub-1"]);
+    vi.mocked(client.query).mockResolvedValue({
+      rows: [{ valid: true }],
+    } as never);
+    orders.withCancellationSettlement.mockImplementation(
+      async (
+        _id: string,
+        work: (
+          intent: Record<string, unknown>,
+          client: PoolClient,
+        ) => Promise<unknown>,
+      ) =>
+        work(
+          {
+            subscription_id: "sub-1",
+            order_id: "ord-1",
+            actor_type: "customer",
+            actor_id: "u-1",
+            client_ip: null,
+            cancelled_at: new Date(now - 8 * 3_600_000),
+            window_hours: 24,
+            usage_ratio: 0.5,
+            consumable_share: 0.5,
+            first_purchase: true,
+            had_refund: false,
+            outcome: "pending",
+            refund_id: null,
+          },
+          client,
+        ),
+    );
+    expect(await service.reconcileCancellationSettlements()).toBe(1);
+    expect(orders.createRefundRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        costPolicy: { alpha: 0.5, usage: 0.5 },
+        userId: "u-1",
+      }),
+      client,
+    );
+    expect(orders.finishCancellationSettlement).toHaveBeenCalledWith(
+      client,
+      "sub-1",
+      "refund_requested",
+      refund.id,
+      null,
+    );
     expect(notifier.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         templateCode: "subscription.cancelled_refunded",
+        recipients: ["u-1"],
       }),
     );
   });
 
-  it("退订：超过 24 小时 → 不退款，但要发消息说清为什么", async () => {
-    const { service, orders } = build(
-      order({
-        status: "fulfilled",
-        fulfilledAt: new Date(Date.now() - 30 * 3_600_000),
-      }),
-      sub(),
-    );
-    const notifier = { notify: vi.fn(async () => undefined) };
-    service.setCustomerNotifier(notifier);
-    const r = await service.settleAfterCancel({
-      subscriptionId: "sub-1",
-      tenantId: "t-1",
-      actorUserId: "u-1",
-    });
-    expect(r.outcome).toBe("no_refund");
-    expect(orders.createRefundRequest).not.toHaveBeenCalled();
-    expect(notifier.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        templateCode: "subscription.cancelled_no_refund",
-      }),
-    );
-  });
-
-  it("退订：实付 0 → 「无需退款」，与「过了窗口」分开说", async () => {
-    const { service, orders } = build(
-      order({
-        status: "fulfilled",
-        payableAmount: "0.00",
-        fulfilledAt: new Date(Date.now() - 1 * 3_600_000),
-      }),
-      sub(),
-    );
-    const notifier = { notify: vi.fn(async () => undefined) };
-    service.setCustomerNotifier(notifier);
-    const r = await service.settleAfterCancel({
-      subscriptionId: "sub-1",
-      tenantId: "t-1",
-      actorUserId: "u-1",
-    });
-    expect(r.outcome).toBe("no_charge");
-    expect(orders.createRefundRequest).not.toHaveBeenCalled();
-    expect(notifier.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        templateCode: "subscription.cancelled_no_charge",
-      }),
-    );
-  });
-
-  it("退订：订阅没有关联订单 → 不发消息（没有钱可说），也不当成错误", async () => {
+  it("preserves the financial intent when a worker transaction fails", async () => {
     const { service, orders } = build(order(), sub());
-    const notifier = { notify: vi.fn(async () => undefined) };
-    service.setCustomerNotifier(notifier);
-    orders.findCurrentOrderIdForSubscription.mockResolvedValueOnce(null);
-    const r = await service.settleAfterCancel({
-      subscriptionId: "sub-1",
-      tenantId: "t-1",
-      actorUserId: "u-1",
-    });
-    expect(r.outcome).toBe("no_order");
-    expect(notifier.notify).not.toHaveBeenCalled();
+    orders.listCancellationSettlements.mockResolvedValue(["sub-1"]);
+    orders.withCancellationSettlement.mockRejectedValueOnce(
+      new Error("connection lost"),
+    );
+    await expect(service.reconcileCancellationSettlements()).rejects.toThrow(
+      "1 cancellation settlement",
+    );
+    expect(orders.deferCancellationSettlement).toHaveBeenCalledWith("sub-1");
+    expect(orders.createRefundRequest).not.toHaveBeenCalled();
   });
 
   it("createOrder(upgrade) attaches the quote: credit = P_old × ((1−α)r + αu), payable = P_new − credit", async () => {

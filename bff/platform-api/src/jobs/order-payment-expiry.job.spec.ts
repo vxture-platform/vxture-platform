@@ -16,6 +16,7 @@ function build() {
   const orders = {
     sweepExpired: vi.fn().mockResolvedValue(2),
     reconcileHungPaid: vi.fn().mockResolvedValue(3),
+    reconcileCancellationSettlements: vi.fn().mockResolvedValue(4),
     reconcileRefundSettlements: vi.fn().mockResolvedValue(7),
     initiateRefundTransfer: vi.fn(),
     executeRefund: vi.fn(),
@@ -55,7 +56,7 @@ describe("OrderPaymentExpiryJob.tick", () => {
     expect(heartbeat.recordSuccess).toHaveBeenCalledWith(
       JOB_NAME,
       expect.any(Number),
-      17,
+      21,
     );
     expect(heartbeat.recordFailure).not.toHaveBeenCalled();
     expect(orders.initiateRefundTransfer).not.toHaveBeenCalled();
@@ -78,6 +79,7 @@ describe("OrderPaymentExpiryJob.tick", () => {
     orders.sweepExpired.mockResolvedValue(0);
     orders.reconcileHungPaid.mockResolvedValue(0);
     orders.reconcileRefundSettlements.mockResolvedValue(0);
+    orders.reconcileCancellationSettlements.mockResolvedValue(0);
     addons.sweepExpiredOrders.mockResolvedValue(0);
     await job.tick();
     expect(heartbeat.recordSuccess).toHaveBeenCalledWith(
@@ -144,6 +146,7 @@ describe("OrderPaymentExpiryJob.tick", () => {
     );
     await job.tick();
     expect(orders.reconcileRefundSettlements).not.toHaveBeenCalled();
+    expect(orders.reconcileCancellationSettlements).toHaveBeenCalledOnce();
     expect(heartbeat.recordFailure).toHaveBeenCalledTimes(1);
     await job.tick();
     expect(orders.reconcileHungPaid).toHaveBeenCalledTimes(1);

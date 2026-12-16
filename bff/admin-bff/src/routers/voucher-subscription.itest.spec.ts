@@ -49,6 +49,7 @@ describe.skipIf(process.env.VOUCHER_SUBSCRIPTION_ITEST !== "1")(
     let owner: Pool,
       runtime: Pool,
       admin: Pool,
+      platform: Pool,
       started = false;
     const docker = (args: string[]) =>
       execFileSync("docker", args, {
@@ -121,7 +122,7 @@ describe.skipIf(process.env.VOUCHER_SUBSCRIPTION_ITEST !== "1")(
         .sort())
         await owner.query(readFileSync(`${dir}/${name}`, "utf8"));
       await owner.query(
-        "alter role svc_console_bff login;alter role svc_auth_bff login;alter role svc_admin_bff login",
+        "alter role svc_console_bff login;alter role svc_auth_bff login;alter role svc_admin_bff login;alter role svc_platform_api login",
       );
       runtime = new Pool({
         host: "127.0.0.1",
@@ -135,9 +136,11 @@ describe.skipIf(process.env.VOUCHER_SUBSCRIPTION_ITEST !== "1")(
         idle_in_transaction_session_timeout: 20000,
       });
       admin = new Pool({ ...runtime.options, user: "svc_admin_bff" });
+      platform = new Pool({ ...runtime.options, user: "svc_platform_api" });
     }, 60000);
     afterAll(async () => {
       try {
+        await platform?.end();
         await admin?.end();
         await runtime?.end();
       } finally {
@@ -949,15 +952,20 @@ describe.skipIf(process.env.VOUCHER_SUBSCRIPTION_ITEST !== "1")(
         "Synthetic noncash cancellation",
         "operator",
         c.order.id,
+        (transaction) =>
+          c.adminApp.service.recordCancellationSettlement(
+            transaction,
+            current.subscriptionId!,
+            {
+              actorType: "operator",
+              actorId: reviewer,
+              clientIp: null,
+            },
+          ),
       );
       expect(
-        await c.adminApp.service.settleAfterCancel({
-          subscriptionId: current.subscriptionId!,
-          tenantId: f.scope.tenantId,
-          actorUserId: reviewer,
-          actorType: "operator",
-        }),
-      ).toEqual({ outcome: "no_charge" });
+        await services(platform).service.reconcileCancellationSettlements(),
+      ).toBe(1);
       expect((await c.app.service.getOrder(c.order.id)).status).toBe(
         "refunded",
       );
