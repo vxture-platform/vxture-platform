@@ -183,7 +183,7 @@
       "body-parser@2": "^2.4.0",
       "shell-quote": "^1.11.0",
       "postcss": "^8.5.23",
-      "vite": "7.3.7",
+      "vite": "7.3.8",
       "follow-redirects": "^1.16.2",
       "launch-editor": "^2.14.2",
       "@babel/plugin-transform-modules-systemjs": "^7.29.4",
