@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { ConflictException, Inject, Injectable } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
 import { COMMERCE_PG_POOL } from "../tokens";
 import type {
@@ -163,12 +163,12 @@ export class PgAddonRepository {
 
       const invoiceRes = await client.query<{ id: string }>(
         `insert into billing.invoices (
-           tenant_id, bill_no, bill_cycle,
+           tenant_id, bill_no, bill_cycle, cycle_start_date, cycle_end_date,
            total_amount, payable_amount, paid_amount, currency,
            bill_status, bill_type, created_by_type, created_by_id, operate_remark,
            created_at, updated_at
          ) values (
-           $1, $2, to_char(now(), 'YYYYMM'),
+           $1, $2, to_char(current_date, 'YYYYMM'), current_date, current_date,
            $3, $3, 0, $4,
            'unpaid', 'one_off', 'customer', $5, $6,
            now(), now()
@@ -362,49 +362,57 @@ export class PgAddonRepository {
         throw new Error("addon_order_not_pending");
       }
 
-      // 1. payment leg: flip the declared leg, or insert an offline leg when
-      //    the customer paid without declaring (operator-observed transfer).
-      const flip = await client.query(
-        `update billing.payments
-            set pay_status = 'paid', paid_amount = total_amount, paid_at = now(),
-                actor_type = 'operator', actor_id = $2, updated_at = now()
-          where bill_id = $1 and pay_status = 'pending_verify'`,
-        [row.invoice_id, input.operatorId],
+      // Legacy ledger actions may have already posted money without granting quota.
+      const invoice = await client.query(
+        `select id from billing.invoices
+          where id = $1 and tenant_id = $2 and currency = $3
+            and payable_amount = $4 and coalesce(paid_amount, 0) = 0
+            and bill_status in ('unpaid', 'paying', 'overdue') and deleted_at is null
+            and order_id is null
+          for update`,
+        [row.invoice_id, row.tenant_id, row.currency, row.price],
       );
-      if ((flip.rowCount ?? 0) === 0) {
-        await client.query(
-          `insert into billing.payments (
-             tenant_id, bill_id, pay_order_no, pay_source,
-             total_amount, paid_amount, currency, pay_status, paid_at,
-             actor_type, actor_id, operate_remark, created_at, updated_at
-           ) values ($1, $2, $3, 'offline', $4, $4, $5, 'paid', now(),
-                     'operator', $6, $7, now(), now())`,
-          [
-            row.tenant_id,
-            row.invoice_id,
-            visibleCode("PAY"),
-            row.price,
-            row.currency,
-            input.operatorId,
-            input.remark ?? "addon offline payment confirm",
-          ],
+      if (invoice.rows.length === 0) {
+        throw new ConflictException(
+          "加油包账单归属、状态或金额不一致，请先核对账单",
         );
       }
 
-      // 2. transaction (balance snapshots from the tenant credits pool; the
-      //    addon settles cash-only so before == after).
+      const { rows: existing } = await client.query<{
+        id: string;
+        matches_declaration: boolean | null;
+      }>(
+        `select id, (pay_status = 'pending_verify' and pay_source = 'offline'
+                     and tenant_id = $2 and currency = $3 and total_amount = $4
+                     and coalesce(paid_amount, 0) = 0 and transaction_id is null) as matches_declaration
+           from billing.payments
+          where bill_id = $1
+            and (pay_status in ('pending', 'pending_verify', 'paid', 'refunding')
+                 or transaction_id is not null or coalesce(paid_amount, 0) <> 0)
+          for update`,
+        [row.invoice_id, row.tenant_id, row.currency, row.price],
+      );
+      const declaration = existing[0];
+      if (
+        existing.length > 1 ||
+        (declaration && !declaration.matches_declaration)
+      ) {
+        throw new ConflictException("加油包已有其他付款记录，请先核对付款台账");
+      }
+
+      // 1. Book the cash receipt without changing the tenant's wallet balance.
       const balRes = await client.query<{ balance: string }>(
         `select balance::text as balance from billing.credits where tenant_id = $1`,
         [row.tenant_id],
       );
       const balance = balRes.rows[0]?.balance ?? "0.00";
-      await client.query(
+      const receipt = await client.query<{ id: string }>(
         `insert into billing.transactions (
            tenant_id, bill_id, transaction_no, trade_type, source_method,
            amount, currency, balance_before, balance_after, trade_status,
            related_no, remark, actor_type, actor_id, created_at
          ) values ($1, $2, $3, 'adjust', 'offline', $4, $5, $6, $6, 'success',
-                   $7, $8, 'operator', $9, now())`,
+                   $7, $8, 'operator', $9, now()) returning id`,
         [
           row.tenant_id,
           row.invoice_id,
@@ -417,6 +425,43 @@ export class PgAddonRepository {
           input.operatorId,
         ],
       );
+      const transactionId = receipt.rows[0]!.id;
+
+      // 2. Keep the customer's declaration as the payment record when it exists.
+      if (declaration) {
+        await client.query(
+          `update billing.payments
+              set pay_status = 'paid', paid_amount = total_amount, paid_at = now(),
+                  transaction_id = $2, actor_type = 'operator', actor_id = $3,
+                  operate_remark = coalesce($4, operate_remark), updated_at = now()
+            where id = $1`,
+          [
+            declaration.id,
+            transactionId,
+            input.operatorId,
+            input.remark ?? null,
+          ],
+        );
+      } else {
+        await client.query(
+          `insert into billing.payments (
+             tenant_id, bill_id, pay_order_no, pay_source, transaction_id,
+             total_amount, paid_amount, currency, pay_status, paid_at,
+             actor_type, actor_id, operate_remark, created_at, updated_at
+           ) values ($1, $2, $3, 'offline', $4, $5, $5, $6, 'paid', now(),
+                     'operator', $7, $8, now(), now())`,
+          [
+            row.tenant_id,
+            row.invoice_id,
+            visibleCode("PAY"),
+            transactionId,
+            row.price,
+            row.currency,
+            input.operatorId,
+            input.remark ?? "addon offline payment confirm",
+          ],
+        );
+      }
 
       // 3. invoice cleared
       await client.query(
