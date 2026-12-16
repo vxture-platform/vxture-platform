@@ -290,6 +290,7 @@ export class SubscriptionService {
     /** 发起方(缺省 operator,保持既有调用不变);customer = 租户自助退订。 */
     actorType: "operator" | "customer" | "system" = "operator",
     expectedCurrentOrderId?: string,
+    beforeCancel?: (transaction: PoolClient) => Promise<void>,
   ): Promise<SubscriptionRecord> {
     return this.repo.withLockedSubscription(
       id,
@@ -300,6 +301,7 @@ export class SubscriptionService {
         if (subscription.status === "expired")
           throw new ConflictException("订阅已过期");
 
+        await beforeCancel?.(client);
         const result = await this.repo.update(
           id,
           subscription,

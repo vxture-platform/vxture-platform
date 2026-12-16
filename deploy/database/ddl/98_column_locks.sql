@@ -787,3 +787,13 @@ REVOKE INSERT,UPDATE,DELETE ON product.edge_route_control,product.edge_route_nod
 REVOKE UPDATE ON product.edge_route_control FROM platform_svc;
 REVOKE UPDATE ON product.edge_route_nodes FROM platform_svc;
 GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,probe_ok,probe_at,updated_at) ON product.edge_route_nodes TO svc_product_edge;
+
+-- Keep the cancellation inputs immutable. Only the recovery worker advances the record.
+REVOKE UPDATE, DELETE ON billing.subscription_cancellation_settlements
+  FROM platform_svc, svc_platform_api, svc_admin_bff, svc_console_bff;
+GRANT SELECT, INSERT ON billing.subscription_cancellation_settlements
+  TO platform_svc, svc_admin_bff, svc_console_bff;
+REVOKE INSERT ON billing.subscription_cancellation_settlements FROM svc_platform_api;
+GRANT SELECT ON billing.subscription_cancellation_settlements TO svc_platform_api, reporting_ro;
+GRANT UPDATE (outcome, refund_id, failure_code, retry_at, settled_at, notification_attempted_at)
+  ON billing.subscription_cancellation_settlements TO platform_svc, svc_platform_api;

@@ -39,6 +39,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  ForbiddenException,
   Get,
   Inject,
   NotFoundException,
@@ -240,8 +241,6 @@ export class SubscriptionsRouter {
        回滚一次已经生效的运营动作，而事务里也没有它的位置（notify 会打网络）。
        隔离在服务层那一侧（`SubscriptionService.emit` 吞异常只记日志），三档同一条路。 */
     let notify: "suspended" | "resumed" | "renewed" | null = null;
-    /** 提交成功后要做的退款结算（仅退订，且这次真的终止了）。同样在事务外。 */
-    let settle: { subscriptionId: string; tenantId: string } | null = null;
     const client = await this.rwPool.connect();
     try {
       await client.query("begin");
@@ -268,6 +267,16 @@ export class SubscriptionsRouter {
         action === "renew" &&
         renewalRestartsPeriod(hooksBefore.endAt, new Date());
       let settleSuspensionId: string | undefined;
+
+      if (action === "cancel") {
+        if (!actorId)
+          throw new ForbiddenException("Operator identity is required");
+        await this.orders.recordCancellationSettlement(client, subscriptionId, {
+          actorId,
+          actorType: "operator",
+          clientIp,
+        });
+      }
 
       await client.query(SUBSCRIPTION_ACTION_UPDATE_SQL, [
         subscriptionId,
@@ -363,23 +372,6 @@ export class SubscriptionsRouter {
         if (toStatus === "suspended") notify = "suspended";
         else if (action === "resume") notify = "resumed";
       }
-
-      /*
-       * 退订 = 退款（owner 2026-09-25：「站在客户视角，退订就是退款，毫无歧义」）。
-       *
-       * 这一支此前是本文件里写着的「已知缺口」：运营代客户退订，钱不退、客户也收不到任
-       * 何消息——而客户自助那条路一直会结算。**同一件事只长在一条分支上**，另一条就是
-       * 洞（[[feedback-guard-on-one-branch-only]] 那一族）。
-       *
-       * 现在两条路调同一个 `settleAfterCancel`，差别只在 actorType：它决定退款单的
-       * created_by_type，也决定**通知发给谁**——运营代办时这条消息发给客户，不是发给
-       * 运营。结算在事务外做（它自己开事务、且会打网络），失败只记日志：退订本身已经
-       * 生效，不该因为退款没发起而回滚。
-       */
-      settle =
-        action === "cancel" && fromStatus !== "cancelled"
-          ? { subscriptionId, tenantId: current.tenant_id }
-          : null;
     } catch (e) {
       await client.query("rollback");
       throw e;
@@ -387,25 +379,13 @@ export class SubscriptionsRouter {
       client.release();
     }
 
-    // Customer messages and independent money settlement run only after commit.
+    // Non-cancellation notices follow the committed transition.
     if (notify) {
       await this.subscriptions.notifyOperatorStatusChange(
         subscriptionId,
         notify,
       );
     }
-    if (settle && actorId) {
-      /* settleAfterCancel 自己吞掉一切异常（只记日志）——退订已经生效，钱的那一步失败
-         不该让这个请求失败。运营在订单侧仍能手工发起退款。 */
-      await this.orders.settleAfterCancel({
-        subscriptionId: settle.subscriptionId,
-        tenantId: settle.tenantId,
-        actorUserId: actorId,
-        actorType: "operator",
-        clientIp,
-      });
-    }
-
     return this.loadSubscriptionDetail(subscriptionId);
   }
 

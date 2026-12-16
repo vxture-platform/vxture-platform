@@ -217,6 +217,40 @@ export interface RefundBasis {
   existingRefundId: string | null;
 }
 
+export interface CancellationSettlementActor {
+  actorType: "customer" | "operator";
+  actorId: string;
+  clientIp: string | null;
+}
+
+export type CancellationOutcome =
+  | "refund_requested"
+  | "voucher_reversed"
+  | "no_charge"
+  | "window_elapsed"
+  | "not_eligible"
+  | "existing_refund"
+  | "manual_review";
+
+export interface CancellationSettlement {
+  subscription_id: string;
+  order_id: string;
+  actor_type: CancellationSettlementActor["actorType"];
+  actor_id: string;
+  client_ip: string | null;
+  cancelled_at: Date;
+  window_hours: number;
+  usage_ratio: number;
+  consumable_share: number;
+  first_purchase: boolean;
+  had_refund: boolean;
+  outcome: CancellationOutcome | "pending";
+  refund_id: string | null;
+}
+
+const CANCELLATION_NOTICE_OUTCOMES =
+  "('refund_requested', 'voucher_reversed', 'no_charge', 'window_elapsed')";
+
 /** 折抵三输入（product_330 §4.1）。 */
 export interface ProrationBasis {
   paidAmount: number;
@@ -596,10 +630,11 @@ export class PgOrderRepository {
       order: OrderRecord;
       invoice: OrderInvoice | null;
     }) => Promise<T>,
+    transaction?: PoolClient,
   ): Promise<T> {
-    const client = await this.pool.connect();
+    const client = transaction ?? (await this.pool.connect());
     try {
-      await client.query("begin");
+      if (!transaction) await client.query("begin");
       const res = await client.query<OrderRow>(
         `select * from billing.orders where id = $1 for update`,
         [orderId],
@@ -608,13 +643,13 @@ export class PgOrderRepository {
       if (!row) throw new ConflictException("订单不存在");
       const invoice = await this.lockInvoiceTx(client, orderId);
       const out = await fn({ client, order: this.mapOrder(row), invoice });
-      await client.query("commit");
+      if (!transaction) await client.query("commit");
       return out;
     } catch (err) {
-      await client.query("rollback");
+      if (!transaction) await client.query("rollback");
       throw err;
     } finally {
-      client.release();
+      if (!transaction) client.release();
     }
   }
 
@@ -1117,31 +1152,166 @@ export class PgOrderRepository {
   // ── 退款（product_330 §5）────────────────────────────────────────────────────
 
   /**
-   * 这条订阅当前挂着的订单（`metering.subscriptions.current_order_id`）。
-   *
-   * 退订要回答「这笔钱怎么办」，而钱在订单上。用 current_order_id 而不是「最近一张
-   * 同产品的单」：前者是履约时写下的**这条订阅是哪张单开的**，后者只是猜。
-   *
-   * 返回 null 的两种情形都正常：订阅从未被订单履约过（历史数据 / 运营手工建的），
-   * 或那张单已被删除。调用方按「没有可退的单」处理，不要当成错误。
+   * Snapshot the current order and usage before the cancellation trigger retires the pools.
+   * @param transaction - Caller-owned transaction holding the subscription row lock.
+   * @param subscriptionId - Subscription transitioning to cancelled.
+   * @param actor - Actual cancellation actor and audit address.
+   * @param defaultConsumableShare - Fallback for plans without an explicit cost weight.
+   * @returns Resolves when the intent is durable on the caller's connection.
+   * @throws {Error} When the snapshot cannot be recorded.
    */
-  async findCurrentOrderIdForSubscription(
+  async recordCancellationSettlement(
+    transaction: PoolClient,
     subscriptionId: string,
-  ): Promise<string | null> {
-    const res = await this.pool.query<{ current_order_id: string | null }>(
-      `select o.id as current_order_id
-         from metering.subscriptions s
-         join billing.orders o on o.id = s.current_order_id
-        where s.id = $1
-        limit 1`,
+    actor: CancellationSettlementActor,
+    defaultConsumableShare: number,
+  ): Promise<void> {
+    // FK checks need a key-share lock. Never wait for an order writer while holding the
+    // subscription lock: order writers take the locks in the opposite direction.
+    const orderId = (
+      await transaction.query<{ id: string }>(
+        `select o.id from metering.subscriptions s
+          join billing.orders o on o.id = s.current_order_id
+         where s.id = $1 for key share of o nowait`,
+        [subscriptionId],
+      )
+    ).rows[0]?.id;
+    if (!orderId) return;
+
+    // Match the consumption path's lock order so in-flight usage is counted once.
+    await transaction.query(
+      `select id from metering.quota_pools
+        where subscription_id = $1 and status = 'active'
+        order by priority asc, (component_role = 'bundled') desc, effective_at asc, id asc
+        for update`,
       [subscriptionId],
     );
-    return res.rows[0]?.current_order_id ?? null;
+    const policy = await this.getRefundPolicy(transaction);
+    const basis = await this.getRefundBasis(orderId, transaction, false);
+    if (!basis)
+      throw new Error("Cancellation order disappeared during snapshot");
+    await transaction.query(
+      `insert into billing.subscription_cancellation_settlements
+         (subscription_id, order_id, actor_type, actor_id, client_ip, cancelled_at,
+          window_hours, usage_ratio, consumable_share, first_purchase, had_refund)
+       values ($1,$2,$3,$4,$5,statement_timestamp(),$6,$7,$8,$9,$10)`,
+      [
+        subscriptionId,
+        orderId,
+        actor.actorType,
+        actor.actorId,
+        actor.clientIp,
+        policy.windowHours,
+        Math.max(0, Math.min(1, basis.usageRatio)),
+        Math.max(
+          0,
+          Math.min(1, basis.consumableShare ?? defaultConsumableShare),
+        ),
+        basis.earlierFulfilledCount === 0,
+        basis.existingRefundId !== null,
+      ],
+    );
+  }
+
+  /** List due financial work and any outcome awaiting a notification attempt. */
+  async listCancellationSettlements(limit: number): Promise<string[]> {
+    const result = await this.pool.query<{ subscription_id: string }>(
+      `select subscription_id from (
+         (select subscription_id, retry_at as due_at
+            from billing.subscription_cancellation_settlements
+           where outcome = 'pending' and retry_at <= now()
+           order by retry_at, subscription_id limit $1)
+         union all
+         (select subscription_id, settled_at as due_at
+            from billing.subscription_cancellation_settlements
+           where outcome in ` +
+        CANCELLATION_NOTICE_OUTCOMES +
+        ` and notification_attempted_at is null and retry_at <= now()
+           order by settled_at, subscription_id limit $1)
+       ) due order by due_at, subscription_id limit $1`,
+      [limit],
+    );
+    return result.rows.map((row) => row.subscription_id);
+  }
+
+  /** Serialize the financial effects and outcome on a worker-owned connection. */
+  async withCancellationSettlement<T>(
+    subscriptionId: string,
+    work: (
+      intent: CancellationSettlement,
+      transaction: PoolClient,
+    ) => Promise<T>,
+  ): Promise<T | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const { rows } = await client.query<CancellationSettlement>(
+        `select * from billing.subscription_cancellation_settlements
+          where subscription_id = $1 and
+            ((outcome = 'pending' and retry_at <= now())
+             or (outcome in ` +
+          CANCELLATION_NOTICE_OUTCOMES +
+          ` and notification_attempted_at is null and retry_at <= now()))
+          for update skip locked`,
+        [subscriptionId],
+      );
+      const result = rows[0] ? await work(rows[0], client) : null;
+      await client.query("commit");
+      return result;
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Record the outcome alongside the financial write that produced it. */
+  async finishCancellationSettlement(
+    transaction: PoolClient,
+    subscriptionId: string,
+    outcome: CancellationOutcome,
+    refundId: string | null = null,
+    reason: string | null = null,
+  ): Promise<void> {
+    await transaction.query(
+      `update billing.subscription_cancellation_settlements
+          set outcome = $2, refund_id = $3, failure_code = $4, settled_at = now()
+        where subscription_id = $1 and outcome = 'pending'`,
+      [subscriptionId, outcome, refundId, reason],
+    );
+  }
+
+  /** Back off after an infrastructure failure so later rows remain reachable. */
+  async deferCancellationSettlement(
+    subscriptionId: string,
+    notice = false,
+  ): Promise<void> {
+    await this.pool.query(
+      `update billing.subscription_cancellation_settlements
+          set retry_at = now() + interval '1 minute',
+              failure_code = case when $2 then failure_code else 'retryable_failure' end
+        where subscription_id = $1 and
+          (($2 and outcome in ` +
+        CANCELLATION_NOTICE_OUTCOMES +
+        ` and notification_attempted_at is null)
+            or (not $2 and outcome = 'pending'))`,
+      [subscriptionId, notice],
+    );
+  }
+
+  /** Record completion of the best-effort notification attempt separately from accounting. */
+  async recordCancellationNoticeAttempt(subscriptionId: string): Promise<void> {
+    await this.pool.query(
+      `update billing.subscription_cancellation_settlements set notification_attempted_at = now()
+        where subscription_id = $1 and notification_attempted_at is null`,
+      [subscriptionId],
+    );
   }
 
   /** 平台参数：refund.window_hours（int，默认 24）/ refund.max_usage_ratio（默认 0.10）。 */
-  async getRefundPolicy(): Promise<RefundPolicy> {
-    const res = await this.pool.query<{
+  async getRefundPolicy(transaction?: PoolClient): Promise<RefundPolicy> {
+    const res = await (transaction ?? this.pool).query<{
       config_key: string;
       config_value: string;
     }>(
@@ -1161,12 +1331,18 @@ export class PgOrderRepository {
    * 退款判定的三输入 + 落单所需引用：是否该工作区×产品的首笔已履约订单、消耗性配额已用比、
    * 已付现金腿（退款单 pay_record_id NOT NULL）、账单、既有退款单。
    */
-  async getRefundBasis(orderId: string): Promise<RefundBasis | null> {
-    const res = await this.pool.query<{
+  async getRefundBasis(
+    orderId: string,
+    transaction?: PoolClient,
+    includeSources = true,
+  ): Promise<RefundBasis | null> {
+    const query = transaction ?? this.pool;
+    const res = await query.query<{
       balance_paid_amount: string | null;
       earlier_fulfilled: string;
       usage_used: string | null;
       usage_limit: string | null;
+      cancellation_usage_ratio: number | null;
       consumable_share: string | null;
       pay_record_id: string | null;
       pay_channel: string | null;
@@ -1181,10 +1357,10 @@ export class PgOrderRepository {
            where p.workspace_id = o.workspace_id and p.product_id = o.product_id
              and p.status in ('fulfilled', 'refunded') and p.id <> o.id
              and p.fulfilled_at < o.fulfilled_at)::text as earlier_fulfilled,
-         pools.usage_used, pools.usage_limit,
+         pools.usage_used, pools.usage_limit, cs.usage_ratio as cancellation_usage_ratio,
          -- α：与 getProrationBasis 同一个来源（主组件的 _pricing.consumable_share）。
          -- 折算退与升级折抵必须取同一个值，否则同一套餐两处定价会漂。
-         pc.quota #>> '{_pricing,consumable_share}' as consumable_share,
+         coalesce(cs.consumable_share::text, pc.quota #>> '{_pricing,consumable_share}') as consumable_share,
          (select p.id from billing.payments p
            join billing.invoices i on i.id = p.bill_id
           where i.order_id = o.id and p.pay_status = 'paid'
@@ -1203,6 +1379,8 @@ export class PgOrderRepository {
            order by r.created_at desc limit 1) as existing_refund
        from billing.orders o
        left join metering.subscriptions s on s.id = o.subscription_id
+       left join billing.subscription_cancellation_settlements cs
+         on cs.subscription_id = s.id and cs.order_id = o.id
        left join lateral (
          select quota from product.plan_components
           where plan_version_id = s.plan_version_id and component_role = 'primary'
@@ -1233,9 +1411,13 @@ export class PgOrderRepository {
       ...(r.balance_paid_amount != null
         ? { balancePaidAmount: Number(r.balance_paid_amount) }
         : {}),
-      sources: await readRefundSources(this.pool, orderId),
+      ...(includeSources
+        ? { sources: await readRefundSources(query, orderId) }
+        : {}),
       earlierFulfilledCount: Number(r.earlier_fulfilled),
-      usageRatio: limit > 0 ? Number(r.usage_used ?? 0) / limit : 0,
+      usageRatio:
+        r.cancellation_usage_ratio ??
+        (limit > 0 ? Number(r.usage_used ?? 0) / limit : 0),
       consumableShare: Number.isFinite(share as number) ? share : null,
       payRecordId: r.pay_record_id,
       payChannel: r.pay_channel,
@@ -1253,8 +1435,11 @@ export class PgOrderRepository {
     return row ? mapRefund(row) : null;
   }
 
-  async getRefundById(refundId: string): Promise<RefundRecordView | null> {
-    const res = await this.pool.query<RefundRow>(
+  async getRefundById(
+    refundId: string,
+    transaction?: PoolClient,
+  ): Promise<RefundRecordView | null> {
+    const res = await (transaction ?? this.pool).query<RefundRow>(
       `select * from billing.refunds where id = $1 limit 1`,
       [refundId],
     );
@@ -1263,36 +1448,40 @@ export class PgOrderRepository {
   }
 
   /** 客户申请：refunds(pending/pending) + order_events(refund_requested)，一个事务。 */
-  async createRefundRequest(input: {
-    order: OrderRecord;
-    invoiceId: string;
-    payRecordId: string;
-    /**
-     * 退款金额（元字符串）。2026-09-25 起由**调用方算好传进来**（折算退），此前这里写死
-     * 取 `order.payableAmount`。缺省仍回落到实付，保住既有调用点的行为。
-     */
-    amount?: string;
-    /** 'normal' = 全额，'partial' = 少于实付。判据是金额，不是反过来。 */
-    refundType?: "normal" | "partial";
-    reason: string | null;
-    userId: string;
-    /**
-     * 发起人身份。`created_by_type` 此前**写死 customer**——运营代客户退订接上来之后，
-     * 那会把 operator 的 id 标成 customer，而按边界#2 这个 id 要按 type 去
-     * `account.users` 解引用，解不到人。所以身份必须跟着 id 一起传。
-     */
-    createdByType?: "customer" | "operator";
-    clientIp?: string | null;
-    /**
-     * 客户申请时填的收款账户（2026-12-01）。银行付的单必填、支付宝付的单选填——那条规则在
-     * 调用方（console-bff 的 refund-request）判；这里只落列。运营发起转账前可改正。
-     */
-    recipient?: RefundRecipient | null;
-    costPolicy?: { alpha: number; usage: number };
-  }): Promise<RefundRecordView> {
-    const client = await this.pool.connect();
+  async createRefundRequest(
+    input: {
+      order: OrderRecord;
+      invoiceId: string;
+      payRecordId: string;
+      /**
+       * 退款金额（元字符串）。2026-09-25 起由**调用方算好传进来**（折算退），此前这里写死
+       * 取 `order.payableAmount`。缺省仍回落到实付，保住既有调用点的行为。
+       */
+      amount?: string;
+      /** 'normal' = 全额，'partial' = 少于实付。判据是金额，不是反过来。 */
+      refundType?: "normal" | "partial";
+      reason: string | null;
+      userId: string;
+      /**
+       * 发起人身份。`created_by_type` 此前**写死 customer**——运营代客户退订接上来之后，
+       * 那会把 operator 的 id 标成 customer，而按边界#2 这个 id 要按 type 去
+       * `account.users` 解引用，解不到人。所以身份必须跟着 id 一起传。
+       */
+      createdByType?: "customer" | "operator";
+      clientIp?: string | null;
+      /**
+       * 客户申请时填的收款账户（2026-12-01）。银行付的单必填、支付宝付的单选填——那条规则在
+       * 调用方（console-bff 的 refund-request）判；这里只落列。运营发起转账前可改正。
+       */
+      recipient?: RefundRecipient | null;
+      costPolicy?: { alpha: number; usage: number };
+      rejectCancellationIntent?: boolean;
+    },
+    transaction?: PoolClient,
+  ): Promise<RefundRecordView> {
+    const client = transaction ?? (await this.pool.connect());
     try {
-      await client.query("begin");
+      if (!transaction) await client.query("begin");
       const calculation = await prepareRefundCalculation(
         client,
         input.order.id,
@@ -1300,6 +1489,25 @@ export class PgOrderRepository {
         input.costPolicy?.alpha ?? 0,
         input.costPolicy?.usage ?? 0,
       );
+      if (
+        input.rejectCancellationIntent &&
+        input.order.subscriptionId &&
+        (
+          await client.query(
+            `select 1 from billing.subscription_cancellation_settlements
+              where subscription_id = $1 and order_id = $2
+                and (outcome = 'pending' or usage_ratio <> $3 or consumable_share <> $4)`,
+            [
+              input.order.subscriptionId,
+              input.order.id,
+              input.costPolicy?.usage,
+              input.costPolicy?.alpha,
+            ],
+          )
+        ).rows.length
+      ) {
+        throw new ConflictException("退订退款由系统处理，请在订单详情查看进度");
+      }
       if (
         ![...calculation.cash, ...(calculation.wallet ?? [])].some(
           (s) => s.id === input.payRecordId,
@@ -1364,13 +1572,13 @@ export class PgOrderRepository {
         remark: input.reason,
         clientIp: input.clientIp ?? null,
       });
-      await client.query("commit");
+      if (!transaction) await client.query("commit");
       return mapRefund(res.rows[0]!);
     } catch (err) {
-      await client.query("rollback");
+      if (!transaction) await client.query("rollback");
       throw err;
     } finally {
-      client.release();
+      if (!transaction) client.release();
     }
   }
 

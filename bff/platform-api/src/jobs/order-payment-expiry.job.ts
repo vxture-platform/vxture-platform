@@ -10,7 +10,8 @@
  *     invoice-cleared orders whose activation never landed (instant voucher
  *     settlement crash window / legacy ledger-bypass strays). Per-order
  *     failure ledger inside the service stops auto-retry at the limit.
- *  3. Refund recovery: reverse persisted effects and complete durable voucher
+ *  3. Cancellation settlement: create pending refunds and queue voucher compensation.
+ *  4. Refund recovery: reverse persisted effects and complete durable voucher
  *     compensation intentions, without initiating or repeating cash transfers.
  *
  * @package @vxture/bff-platform-api
@@ -74,34 +75,47 @@ export class OrderPaymentExpiryJob {
     const startedAt = Date.now();
     try {
       await this.heartbeat.recordStart(JOB_NAME, this.intervalMs);
-      const closed = await this.orders.sweepExpired(ttlMinutes());
-      if (closed > 0) {
-        this.logger.log(`payment expiry sweep: ${closed} order(s) closed`);
-      }
-      const healed = await this.orders.reconcileHungPaid();
-      if (healed > 0) {
-        this.logger.log(`payment reconcile: ${healed} hung order(s) fulfilled`);
-      }
-      // Addon orders share the same TTL policy (per-order persisted TTL with
-      // this env fallback); declared legs are never auto-expired.
-      const addonClosed = await this.addons.sweepExpiredOrders(ttlMinutes());
-      if (addonClosed > 0) {
-        this.logger.log(
-          `addon payment expiry sweep: ${addonClosed} order(s) closed`,
-        );
-      }
-      // Money has already committed; recovery only consumes durable intentions.
-      const compensated = await this.orders.reconcileRefundSettlements();
-      if (compensated > 0) {
-        this.logger.log(
-          `refund recovery: ${compensated} compensation(s) completed`,
-        );
-      }
-      await this.heartbeat.recordSuccess(
-        JOB_NAME,
-        Date.now() - startedAt,
-        closed + healed + addonClosed + compensated,
+      // Keep the cancellation pass independent of failures in the payment sweep.
+      const cancellation = this.orders.reconcileCancellationSettlements().then(
+        (count) => ({ count, error: null }),
+        (error: unknown) => ({ count: 0, error }),
       );
+      try {
+        const closed = await this.orders.sweepExpired(ttlMinutes());
+        if (closed > 0) {
+          this.logger.log(`payment expiry sweep: ${closed} order(s) closed`);
+        }
+        const healed = await this.orders.reconcileHungPaid();
+        if (healed > 0) {
+          this.logger.log(
+            `payment reconcile: ${healed} hung order(s) fulfilled`,
+          );
+        }
+        // Addon orders share the same TTL policy (per-order persisted TTL with
+        // this env fallback); declared legs are never auto-expired.
+        const addonClosed = await this.addons.sweepExpiredOrders(ttlMinutes());
+        if (addonClosed > 0) {
+          this.logger.log(
+            `addon payment expiry sweep: ${addonClosed} order(s) closed`,
+          );
+        }
+        // Money has already committed; recovery only consumes durable intentions.
+        const compensated = await this.orders.reconcileRefundSettlements();
+        if (compensated > 0) {
+          this.logger.log(
+            `refund recovery: ${compensated} compensation(s) completed`,
+          );
+        }
+        const cancelled = await cancellation;
+        if (cancelled.error) throw cancelled.error;
+        await this.heartbeat.recordSuccess(
+          JOB_NAME,
+          Date.now() - startedAt,
+          closed + healed + addonClosed + compensated + cancelled.count,
+        );
+      } finally {
+        await cancellation;
+      }
     } catch (err) {
       // Never let a pass kill the interval; the next tick retries.
       this.logger.error(`payment order sweep failed: ${String(err)}`);

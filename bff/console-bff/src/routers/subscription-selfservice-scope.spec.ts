@@ -13,7 +13,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { BadRequestException } from "@nestjs/common";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Request } from "express";
 
 import { SubscriptionRouter } from "./subscription.router";
@@ -100,4 +100,54 @@ describe("客户自助不能控制暂停", () => {
       router.executeAction(req(), { subscriptionId: SUB_ID, action: "cancel" }),
     ).rejects.toThrow(/订阅不存在/);
   });
+});
+
+// ============================================================================
+// Cancellation settlement ownership.
+// ============================================================================
+it("records the tenant customer's intent on the transaction that cancels the subscription", async () => {
+  const request = req();
+  const transaction = {} as PoolClient;
+  const recordCancellationSettlement = vi.fn(async () => undefined);
+  const subscription = {
+    id: SUB_ID,
+    tenantId: request.tenant!.id,
+    status: "active",
+  };
+  const cancelSubscription = vi.fn(
+    async (
+      _id: string,
+      _actor: string,
+      _reason: string | undefined,
+      _kind: string,
+      _expectedOrder: string | undefined,
+      beforeCancel: (client: PoolClient) => Promise<void>,
+    ) => {
+      await beforeCancel(transaction);
+      return { ...subscription, status: "cancelled" };
+    },
+  );
+  const router = new SubscriptionRouter(
+    { getSubscription: async () => subscription, cancelSubscription } as never,
+    { recordCancellationSettlement } as never,
+    undefined as never,
+    undefined as never,
+    { send: vi.fn(async () => undefined) } as never,
+    { query: vi.fn(async () => ({ rows: [] })) } as never,
+    undefined as never,
+    undefined as never,
+    undefined as never,
+  );
+  await expect(
+    router.executeAction(request, { subscriptionId: SUB_ID, action: "cancel" }),
+  ).resolves.toMatchObject({ status: "cancelled" });
+  expect(recordCancellationSettlement).toHaveBeenCalledExactlyOnceWith(
+    transaction,
+    SUB_ID,
+    {
+      actorType: "customer",
+      actorId: request.user!.id,
+      clientIp: null,
+    },
+  );
 });

@@ -838,3 +838,10 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
  ALTER TABLE metering.operations_executions ADD CONSTRAINT fk_ops_execution_client FOREIGN KEY(client_id) REFERENCES appoidc.oidc_clients(client_id);
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER TABLE billing.subscription_cancellation_settlements
+    ADD CONSTRAINT fk_cancellation_settlements_subscription
+    FOREIGN KEY (subscription_id) REFERENCES metering.subscriptions(id);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;

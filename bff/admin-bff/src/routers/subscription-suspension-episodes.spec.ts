@@ -109,7 +109,7 @@ function makeRouter(
     notifyOperatorStatusChange: vi.fn(async () => undefined),
   } as unknown as SubscriptionService;
   const orders = {
-    settleAfterCancel: vi.fn(async () => undefined),
+    recordCancellationSettlement: vi.fn(async () => undefined),
   } as unknown as OrderService;
   const router = new SubscriptionsRouter(
     makeRoPool(),

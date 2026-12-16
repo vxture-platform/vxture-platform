@@ -1539,12 +1539,19 @@ describe.skipIf(process.env["INVITATION_ITEST"] !== "1")(
         f.scope.userId,
         "B05",
         "customer",
+        undefined,
+        (transaction) =>
+          f.service.recordCancellationSettlement(
+            transaction,
+            order.subscriptionId!,
+            {
+              actorType: "customer",
+              actorId: f.scope.userId,
+              clientIp: null,
+            },
+          ),
       );
-      await f.service.settleAfterCancel({
-        subscriptionId: order.subscriptionId!,
-        tenantId: f.scope.tenantId,
-        actorUserId: f.scope.userId,
-      });
+      await f.service.reconcileCancellationSettlements();
       expect((await f.service.getOrder(order.id)).status).toBe("refunded");
       expect(
         (

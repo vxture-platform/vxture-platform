@@ -284,7 +284,7 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       };
     }
 
-    async function checkout(cash = false) {
+    async function checkoutOrder(cash: boolean) {
       const f = await fixture();
       const buyer = app(customer),
         operator = app(admin);
@@ -337,8 +337,14 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       expect((await buyer.orders.getOrder(result.order.id)).status).toBe(
         "fulfilled",
       );
+      return { ...f, ...result, operator, buyer, voucherId: v };
+    }
+
+    async function checkout(cash = false) {
+      const c = await checkoutOrder(cash);
+      const { operator } = c;
       const refund = await operator.orders.createOperatorRefund({
-        orderId: result.order.id,
+        orderId: c.order.id,
         operatorId: creator,
         reason: "Synthetic full reversal",
       });
@@ -354,7 +360,7 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
           actor,
         );
       }
-      return { ...f, ...result, operator, buyer, refund, voucherId: v };
+      return { ...c, refund };
     }
     type Checkout = Awaited<ReturnType<typeof checkout>>;
 
@@ -642,6 +648,239 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       expect(await money(c)).toEqual(before);
       expect(transfer).not.toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();
+    });
+
+    // ========================================================================
+    // Explicit cancellation commits its own recoverable financial obligation.
+    // ========================================================================
+    async function cancel(
+      c: Awaited<ReturnType<typeof checkoutOrder>>,
+      afterSnapshot?: () => void,
+    ) {
+      const order = await c.buyer.orders.getOrder(c.order.id);
+      const subscriptionId = order.subscriptionId!;
+      await c.buyer.lifecycle.cancelSubscription(
+        subscriptionId,
+        c.scope.userId,
+        "Synthetic cancellation",
+        "customer",
+        undefined,
+        async (transaction) => {
+          await c.buyer.orders.recordCancellationSettlement(
+            transaction,
+            subscriptionId,
+            {
+              actorType: "customer",
+              actorId: c.scope.userId,
+              clientIp: "127.0.0.1",
+            },
+          );
+          afterSnapshot?.();
+        },
+      );
+      return subscriptionId;
+    }
+
+    async function recorded(id: string) {
+      return (
+        await owner.query(
+          "select * from billing.subscription_cancellation_settlements where subscription_id=$1",
+          [id],
+        )
+      ).rows[0];
+    }
+
+    it("rolls back the cancellation and its intent together, and protects immutable inputs", async () => {
+      const c = await checkoutOrder(true);
+      const id = (await c.buyer.orders.getOrder(c.order.id)).subscriptionId!;
+      await expect(
+        cancel(c, () => {
+          throw new Error("controlled cancellation rollback");
+        }),
+      ).rejects.toThrow("controlled cancellation rollback");
+      expect(await recorded(id)).toBeUndefined();
+      expect((await c.buyer.lifecycle.getSubscription(id)).status).toBe(
+        "active",
+      );
+      await cancel(c);
+      expect(await recorded(id)).toMatchObject({
+        outcome: "pending",
+        order_id: c.order.id,
+      });
+      await expect(
+        customer.query(
+          "update billing.subscription_cancellation_settlements set outcome='manual_review' where subscription_id=$1",
+          [id],
+        ),
+      ).rejects.toMatchObject({ code: "42501" });
+      await expect(
+        runtimes[1]!.query(
+          "update billing.subscription_cancellation_settlements set cancelled_at=now() where subscription_id=$1",
+          [id],
+        ),
+      ).rejects.toMatchObject({ code: "42501" });
+      await app(runtimes[1]!).job.tick();
+    });
+
+    it("uses cancellation-time usage and window across a restart, without executing cash", async () => {
+      const c = await checkoutOrder(true);
+      const subscriptionId = (await c.buyer.orders.getOrder(c.order.id))
+        .subscriptionId!;
+      await owner.query(
+        "update metering.quota_pools set quota_used=50 where subscription_id=$1 and metric_key='calls' and status='active'",
+        [subscriptionId],
+      );
+      await owner.query(
+        "update billing.orders set fulfilled_at=now()-interval '23 hours' where id=$1",
+        [c.order.id],
+      );
+      await cancel(c);
+      const snapshot = await recorded(subscriptionId);
+      expect(snapshot).toMatchObject({
+        outcome: "pending",
+        usage_ratio: 0.5,
+        window_hours: 24,
+      });
+      expect(await c.buyer.orders.getRefundForOrder(c.order.id)).toBeNull();
+      expect(
+        await c.buyer.orders.getRefundEligibility(c.order.id),
+      ).toMatchObject({ usageRatio: 0.5 });
+      await expect(
+        c.buyer.orders.requestRefund(c.order.id, {
+          userId: c.scope.userId,
+          reason: "Pending cancellation already owns the request",
+        }),
+      ).rejects.toThrow("退订退款由系统处理");
+      // Model two hours of worker downtime while preserving the original time between fulfillment and cancellation.
+      await owner.query(
+        "update billing.orders set fulfilled_at=fulfilled_at-interval '2 hours' where id=$1",
+        [c.order.id],
+      );
+      await owner.query(
+        "update billing.subscription_cancellation_settlements set cancelled_at=cancelled_at-interval '2 hours' where subscription_id=$1",
+        [subscriptionId],
+      );
+      const a = app(runtimes[1]!);
+      const b = app(runtimes[0]!);
+      const beginTransfer = vi.spyOn(a.orders, "initiateRefundTransfer");
+      const confirmTransfer = vi.spyOn(a.orders, "executeRefund");
+      await Promise.all([a.job.tick(), b.job.tick()]);
+      await b.job.tick();
+      const refunds = (
+        await owner.query(
+          "select id,refund_amount,created_by_type,created_by_id,refund_status,audit_status,calculation_snapshot from billing.refunds where order_id=$1",
+          [c.order.id],
+        )
+      ).rows;
+      expect(refunds).toHaveLength(1);
+      expect(refunds[0]).toMatchObject({
+        created_by_type: "customer",
+        created_by_id: c.scope.userId,
+        refund_status: "pending",
+        audit_status: "pending",
+        calculation_snapshot: { usage: 0.5, alpha: snapshot.consumable_share },
+      });
+      expect(Number(refunds[0].refund_amount)).toBeCloseTo(
+        100 * (1 - snapshot.consumable_share * 0.5),
+        2,
+      );
+      expect(await recorded(subscriptionId)).toMatchObject({
+        outcome: "refund_requested",
+        refund_id: refunds[0].id,
+      });
+      expect(beginTransfer).not.toHaveBeenCalled();
+      expect(confirmTransfer).not.toHaveBeenCalled();
+    });
+
+    it("does not add a second refund after an operator cancellation with a live request", async () => {
+      const c = await checkout(true);
+      const order = await c.operator.orders.getOrder(c.order.id);
+      const id = order.subscriptionId!;
+      await c.operator.lifecycle.cancelSubscription(
+        id,
+        reviewer,
+        "Synthetic operator cancellation",
+        "operator",
+        c.order.id,
+        (transaction) =>
+          c.operator.orders.recordCancellationSettlement(transaction, id, {
+            actorType: "operator",
+            actorId: reviewer,
+            clientIp: null,
+          }),
+      );
+      await app(runtimes[1]!).job.tick();
+      expect(await recorded(id)).toMatchObject({
+        actor_type: "operator",
+        actor_id: reviewer,
+        outcome: "existing_refund",
+      });
+      expect(
+        (
+          await owner.query(
+            "select id from billing.refunds where order_id=$1",
+            [c.order.id],
+          )
+        ).rows,
+      ).toEqual([{ id: c.refund.id }]);
+    });
+
+    it("leaves one refund after a crash at the financial commit and before notice acknowledgement", async () => {
+      const c = await checkoutOrder(true);
+      const id = await cancel(c);
+      const worker = app(runtimes[1]!);
+      const failResult = vi
+        .spyOn(worker.repository, "finishCancellationSettlement")
+        .mockRejectedValueOnce(
+          new Error("controlled failure after refund writes"),
+        );
+      await expect(
+        worker.orders.reconcileCancellationSettlements(),
+      ).rejects.toThrow("1 cancellation settlement");
+      expect(await c.buyer.orders.getRefundForOrder(c.order.id)).toBeNull();
+      expect(await recorded(id)).toMatchObject({
+        outcome: "pending",
+        failure_code: "retryable_failure",
+      });
+      failResult.mockRestore();
+      await owner.query(
+        "update billing.subscription_cancellation_settlements set retry_at=now() where subscription_id=$1",
+        [id],
+      );
+
+      const failNotice = vi
+        .spyOn(worker.repository, "recordCancellationNoticeAttempt")
+        .mockRejectedValueOnce(
+          new Error("controlled failure before notice acknowledgement"),
+        );
+      await expect(
+        worker.orders.reconcileCancellationSettlements(),
+      ).rejects.toThrow("1 cancellation settlement");
+      const refund = await c.buyer.orders.getRefundForOrder(c.order.id);
+      expect(refund).not.toBeNull();
+      expect(await recorded(id)).toMatchObject({
+        outcome: "refund_requested",
+        refund_id: refund!.id,
+        notification_attempted_at: null,
+      });
+      failNotice.mockRestore();
+      await owner.query(
+        "update billing.subscription_cancellation_settlements set retry_at=now() where subscription_id=$1",
+        [id],
+      );
+      await app(runtimes[0]!).job.tick();
+      expect(await recorded(id)).toMatchObject({
+        refund_id: refund!.id,
+        notification_attempted_at: expect.any(Date),
+      });
+      expect(
+        (
+          await owner.query(
+            "select id from billing.refunds where order_id=$1",
+            [c.order.id],
+          )
+        ).rows,
+      ).toEqual([{ id: refund!.id }]);
     });
   },
 );

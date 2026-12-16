@@ -106,9 +106,9 @@ function stubSubscriptions() {
  */
 function stubOrders() {
   return {
-    settleAfterCancel: vi.fn(async () => ({ outcome: "no_order" as const })),
+    recordCancellationSettlement: vi.fn(async () => undefined),
   } as unknown as ConstructorParameters<typeof SubscriptionsRouter>[3] & {
-    settleAfterCancel: ReturnType<typeof vi.fn>;
+    recordCancellationSettlement: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -375,7 +375,9 @@ describe("subscriptions runSubscriptionAction", () => {
         released: true,
       });
       expect(subs.notifyOperatorStatusChange).not.toHaveBeenCalled();
-      expect(orders.settleAfterCancel).not.toHaveBeenCalled();
+      expect(orders.recordCancellationSettlement).toHaveBeenCalledTimes(
+        action === "cancel" ? 1 : 0,
+      );
     },
   );
 
@@ -422,13 +424,10 @@ describe("subscriptions runSubscriptionAction", () => {
     await router.runSubscriptionAction(makeReq(MANAGE), UUID_A, {
       action: "cancel",
     });
-    expect(orders.settleAfterCancel).toHaveBeenCalledWith(
-      expect.objectContaining({
-        subscriptionId: UUID_A,
-        tenantId: UUID_A,
-        // 身份决定退款单的 created_by_type 与「通知发给谁」——传错就会把消息发给运营。
-        actorType: "operator",
-      }),
+    expect(orders.recordCancellationSettlement).toHaveBeenCalledWith(
+      expect.anything(),
+      UUID_A,
+      expect.objectContaining({ actorType: "operator" }),
     );
   });
 
@@ -453,7 +452,7 @@ describe("subscriptions runSubscriptionAction", () => {
       action: "suspend",
       suspendReason: "platform_ops",
     });
-    expect(orders.settleAfterCancel).not.toHaveBeenCalled();
+    expect(orders.recordCancellationSettlement).not.toHaveBeenCalled();
   });
 
   it("恢复要告诉客户（suspended → active 走 resumed 那条）", async () => {

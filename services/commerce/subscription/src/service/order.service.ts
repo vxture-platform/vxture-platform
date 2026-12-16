@@ -31,7 +31,13 @@ import {
   formatPrincipalNo,
   renewalRestartsPeriod,
 } from "@vxture-platform/shared";
-import { PgOrderRepository } from "../repository/pg-order.repository";
+import {
+  PgOrderRepository,
+  type CancellationOutcome,
+  type CancellationSettlement,
+  type CancellationSettlementActor,
+  type RefundBasis,
+} from "../repository/pg-order.repository";
 import { PgSubscriptionRepository } from "../repository/pg-subscription.repository";
 import { SubscriptionService } from "./subscription.service";
 import {
@@ -63,6 +69,7 @@ import type {
   OrderRecord,
   RefundEligibility,
   RefundIneligibleReason,
+  RefundPolicy,
   RefundRecipient,
   RefundRecordView,
   RefundTransferChannel,
@@ -1373,6 +1380,15 @@ export class OrderService {
       this.orders.getRefundPolicy(),
       this.orders.getRefundBasis(orderId),
     ]);
+    return this.evaluateRefundEligibility(order, policy, basis, Date.now());
+  }
+
+  private evaluateRefundEligibility(
+    order: OrderRecord,
+    policy: RefundPolicy,
+    basis: RefundBasis | null,
+    evaluatedAtMs: number,
+  ): RefundEligibility {
     const reasons: RefundIneligibleReason[] = [];
     const windowEndsAt = order.fulfilledAt
       ? new Date(order.fulfilledAt.getTime() + policy.windowHours * 3_600_000)
@@ -1383,7 +1399,7 @@ export class OrderService {
     if (order.intent !== "new" || (basis && basis.earlierFulfilledCount > 0)) {
       reasons.push("not_first_purchase");
     }
-    if (windowEndsAt && windowEndsAt.getTime() <= Date.now()) {
+    if (windowEndsAt && windowEndsAt.getTime() <= evaluatedAtMs) {
       reasons.push("window_elapsed");
     }
     const usageRatio = basis?.usageRatio ?? 0;
@@ -1441,127 +1457,278 @@ export class OrderService {
   }
 
   /**
-   * 退订之后的钱怎么办（owner 2026-09-25）。
-   *
-   * owner 的口径是「**站在客户视角，退订就是退款，毫无歧义**；差别在于能退 / 不能退
-   * （过了限期）/ 无需退款（0 付费）」。在此之前这两件事互不相知：卡片上点「立即退订」
-   * 只改订阅状态，订单不动、退款不提、消息不发——24 小时窗口就这么静静走完，而客户以为
-   * 退订就等于退钱。
-   *
-   * 所以这个方法做两件事，**在同一处**：
-   *   1. 够条件就**替客户发起退款**（不必他再去找入口——那正是窗口被走完的原因）；
-   *   2. 无论结果如何都发一条消息，把「服务停了 + 钱怎么样了」一次说清。
-   *
-   * 当前策略：24 小时内全额退、超过不退（owner 2026-09-25 明确「当前简单模式」）。
-   * 「24 小时内按配额消耗折算」是后续的事——那时改的是 `getRefundEligibility` 与金额，
-   * 这里的三条分支与消息不用动。
-   *
-   * **放在服务层而不是某个 BFF**：退订有两条路（console 客户自助、admin 运营代操作），
-   * 判定只长在一条上就等于给另一条留门。两处都调这一个方法。
-   *
-   * **永不抛**：退订本身已经成功提交了，钱与消息是它的后续。这里抛出去会让一次成功的
-   * 退订在界面上看起来失败，而客户会再点一次。失败只记日志。
+   * Persist the financial obligation before the cancellation changes entitlements.
+   * @param transaction - Cancellation connection with the subscription locked.
+   * @param subscriptionId - Subscription being explicitly cancelled.
+   * @param actor - Customer or operator who made the decision.
+   * @returns Resolves once the snapshot is written on the caller's connection.
+   * @throws {ConflictException} When a concurrent order writer must finish first.
    */
-  async settleAfterCancel(input: {
-    subscriptionId: string;
-    tenantId: string;
-    actorUserId: string;
-    clientIp?: string | null;
-    /**
-     * 谁按下的退订；缺省 customer（客户自助）。2026-09-25 运营侧接上来时必须给 operator：
-     * 它同时决定退款单的 created_by_type 与**通知发给谁**——运营代办时这条消息要发给
-     * 客户，不是发给运营。
-     */
-    actorType?: "customer" | "operator";
-  }): Promise<{
-    outcome: "refunded" | "no_charge" | "no_refund" | "no_order";
-  }> {
+  async recordCancellationSettlement(
+    transaction: PoolClient,
+    subscriptionId: string,
+    actor: CancellationSettlementActor,
+  ): Promise<void> {
     try {
-      const orderId = await this.orders.findCurrentOrderIdForSubscription(
-        input.subscriptionId,
+      await this.orders.recordCancellationSettlement(
+        transaction,
+        subscriptionId,
+        actor,
+        DEFAULT_CONSUMABLE_SHARE,
       );
-      /* 没有订单的订阅是正常的（历史数据 / 运营手工建）——不发消息，因为没有钱可说。 */
-      if (!orderId) return { outcome: "no_order" };
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "55P03"
+      ) {
+        throw new ConflictException("订单正在处理，请稍后重试退订");
+      }
+      throw error;
+    }
+  }
 
-      const order = await this.getOrder(orderId);
-      const [eligibility, display] = await Promise.all([
-        this.getRefundEligibility(orderId),
-        /* 产品名 / 套餐名在这里自己取，不让两个 BFF 各传一份——那样两处迟早不一致，
-           而消息标题上「哪个产品被退订了」是客户唯一能据以核对的东西。 */
-        this.orders.getPlanDisplay(order.planVersionId),
-      ]);
-
-      const notify = (
-        templateCode: CustomerNotifyInput["templateCode"],
-        amount: string,
-      ) =>
-        this.emit(
-          `subscription_cancelled ${input.subscriptionId}`,
-          async () => ({
-            tenantId: input.tenantId,
-            templateCode,
-            /* 去重键用订阅 id：同一条订阅只该为这件事发一次，重复退订不该刷屏。 */
-            reference: {
-              type: "subscription" as const,
-              id: input.subscriptionId,
-            },
-            params: {
-              productName: display.productName,
-              planName: display.planName,
-              orderNo: order.orderNo,
-              amount: formatNotifyMoney(amount, order.currency),
-            },
-            /* 运营代办时不指定收件人，交给 dispatcher 的默认口径（租户 owner）。 */
-            ...(input.actorType === "operator"
-              ? {}
-              : { recipients: [input.actorUserId] }),
-            link: `/subscribe/pay/${order.id}`,
-          }),
+  /**
+   * Process explicit cancellation intents, including notices left after a commit.
+   * @param limit - Maximum records examined in one sweep.
+   * @returns Number of newly settled records.
+   * @throws {Error} When a retryable failure occurred during the sweep.
+   */
+  async reconcileCancellationSettlements(limit = 100): Promise<number> {
+    let settled = 0;
+    let failed = 0;
+    for (const id of await this.orders.listCancellationSettlements(limit)) {
+      let intent: { row: CancellationSettlement; newlySettled: boolean } | null;
+      try {
+        intent = await this.orders.withCancellationSettlement(
+          id,
+          async (row, client) => {
+            if (row.outcome !== "pending") return { row, newlySettled: false };
+            const result = await this.applyCancellationSettlement(row, client);
+            await this.orders.finishCancellationSettlement(
+              client,
+              id,
+              result.outcome,
+              result.refund_id,
+              result.reason,
+            );
+            return { row: result, newlySettled: true };
+          },
         );
-
-      if (eligibility.eligible) {
-        await this.requestRefund(orderId, {
-          /* 理由随金额说实话：折算退之后「全额」不再恒成立（2026-09-25）。这行文字会
-             进退款单的 refund_reason，运营在后台看到的就是它。 */
-          reason:
-            eligibility.amount === eligibility.paidAmount
-              ? "客户退订，退款窗口内全额退款"
-              : `客户退订，按已消耗配额折算退款（实付 ${eligibility.paidAmount}，退 ${eligibility.amount}）`,
-          userId: input.actorUserId,
-          ...(input.actorType ? { actorType: input.actorType } : {}),
-          clientIp: input.clientIp ?? null,
-        });
-        await notify("subscription.cancelled_refunded", eligibility.amount);
-        return { outcome: "refunded" };
+      } catch (error) {
+        failed++;
+        this.logger.error(
+          `Cancellation settlement ${id} will retry: ${String(error)}`,
+        );
+        await this.orders
+          .deferCancellationSettlement(id)
+          .catch((backoffError: unknown) => {
+            this.logger.error(
+              `Cancellation settlement ${id} backoff failed: ${String(backoffError)}`,
+            );
+          });
+        continue;
       }
-
-      /* 实付 0 与「过了窗口」对客户是两件事，必须分开说：前者本来就没付钱，
-         后者是付了钱但不退。混成一条会让 0 元用户以为自己损失了什么。 */
-      if (eligibility.reasons.includes("zero_amount")) {
-        const noncashBasis = await this.orders.getRefundBasis(order.id);
-        if (
-          noncashBasis?.sources?.some((s) => s.source === "voucher") &&
-          eligibility.reasons.every((reason) => reason === "zero_amount")
-        ) {
-          await this.reverseNonCashOrder(
-            order,
-            input.actorType ?? "customer",
-            input.actorUserId,
-            eligibility,
-          );
-        }
-        await notify("subscription.cancelled_no_charge", order.payableAmount);
-        return { outcome: "no_charge" };
+      if (!intent) continue;
+      if (intent.newlySettled) settled++;
+      if (intent.row.outcome === "manual_review") {
+        this.logger.warn(
+          `Cancellation settlement ${id} requires review (order ${intent.row.order_id})`,
+        );
       }
-
-      await notify("subscription.cancelled_no_refund", order.payableAmount);
-      return { outcome: "no_refund" };
-    } catch (err) {
-      this.logger.error(
-        `settleAfterCancel failed (subscription=${input.subscriptionId}): ${String(err)} — ` +
-          `退订本身已生效，钱与消息需人工跟进`,
+      try {
+        await this.notifyCancellationSettlement(intent.row);
+      } catch (error) {
+        failed++;
+        this.logger.warn(
+          `Cancellation notice ${id} will retry: ${String(error)}`,
+        );
+        await this.orders
+          .deferCancellationSettlement(id, true)
+          .catch((backoffError: unknown) => {
+            this.logger.error(
+              `Cancellation notice ${id} backoff failed: ${String(backoffError)}`,
+            );
+          });
+      }
+    }
+    if (failed)
+      throw new Error(
+        `${failed} cancellation settlement or notice attempt(s) failed`,
       );
-      return { outcome: "no_order" };
+    return settled;
+  }
+
+  private async applyCancellationSettlement(
+    intent: CancellationSettlement,
+    transaction: PoolClient,
+  ): Promise<
+    CancellationSettlement & {
+      outcome: CancellationOutcome;
+      reason: string | null;
+    }
+  > {
+    const result = (
+      outcome: CancellationOutcome,
+      reason: string | null = null,
+      refundId: string | null = null,
+    ) => ({ ...intent, outcome, reason, refund_id: refundId });
+
+    // A domain conflict can follow a partial write. Roll back the effect before
+    // recording manual review while retaining the worker's intent lock.
+    await transaction.query("savepoint cancellation_effect");
+    try {
+      return await this.orders.withOrderTx(
+        intent.order_id,
+        async ({ client, order }) => {
+          const binding = (
+            await client.query<{ valid: boolean }>(
+              `select true as valid from metering.subscriptions
+            where id=$1 and current_order_id=$2 and tenant_id=$3 and workspace_id=$4
+              and status='cancelled' and deleted_at is null
+            for update`,
+              [
+                intent.subscription_id,
+                order.id,
+                order.tenantId,
+                order.workspaceId,
+              ],
+            )
+          ).rows[0];
+          if (!binding || order.subscriptionId !== intent.subscription_id) {
+            return result("manual_review", "order_binding_changed");
+          }
+          // A separate customer or operator application may already own the refund.
+          if (intent.had_refund || order.status === "refunded") {
+            return result("existing_refund");
+          }
+
+          if (
+            order.status !== "fulfilled" ||
+            !order.fulfilledAt ||
+            order.fulfilledAt.getTime() > intent.cancelled_at.getTime()
+          ) {
+            return result("manual_review", "fulfillment_evidence_invalid");
+          }
+
+          const basis = await this.orders.getRefundBasis(order.id, client);
+          if (!basis) return result("manual_review", "refund_basis_missing");
+          if (basis.existingRefundId) return result("existing_refund");
+          const eligibility = this.evaluateRefundEligibility(
+            order,
+            { windowHours: intent.window_hours, maxUsageRatio: 0.1 },
+            {
+              ...basis,
+              earlierFulfilledCount: intent.first_purchase ? 0 : 1,
+              usageRatio: intent.usage_ratio,
+              consumableShare: intent.consumable_share,
+            },
+            intent.cancelled_at.getTime(),
+          );
+          if (eligibility.eligible) {
+            const refund = await this.createEligibleRefund(
+              order,
+              basis,
+              eligibility,
+              {
+                userId: intent.actor_id,
+                actorType: intent.actor_type,
+                clientIp: intent.client_ip,
+                reason:
+                  eligibility.amount === eligibility.paidAmount
+                    ? "客户退订，退款窗口内全额退款"
+                    : `客户退订，按已消耗配额折算退款（实付 ${eligibility.paidAmount}，退 ${eligibility.amount}）`,
+              },
+              client,
+            );
+            return result("refund_requested", null, refund.id);
+          }
+          if (
+            eligibility.reasons.length === 1 &&
+            eligibility.reasons[0] === "zero_amount"
+          ) {
+            if (basis.sources?.some((source) => source.source === "voucher")) {
+              await this.reverseNonCashOrder(
+                order,
+                intent.actor_type,
+                intent.actor_id,
+                eligibility,
+                client,
+              );
+              return result("voucher_reversed");
+            }
+            return Number(order.payableAmount) === 0
+              ? result("no_charge")
+              : result("manual_review", "payment_evidence_missing");
+          }
+          if (
+            eligibility.reasons.length === 1 &&
+            eligibility.reasons[0] === "window_elapsed"
+          ) {
+            return result("window_elapsed");
+          }
+          return result("not_eligible", eligibility.reasons[0]);
+        },
+        transaction,
+      );
+    } catch (error) {
+      if (!(error instanceof ConflictException)) throw error;
+      await transaction.query("rollback to savepoint cancellation_effect");
+      return result("manual_review", "refund_source_or_capacity_conflict");
+    }
+  }
+
+  private async notifyCancellationSettlement(
+    intent: CancellationSettlement,
+  ): Promise<void> {
+    if (!this.notifier) return;
+    const recipients =
+      intent.actor_type === "customer" ? [intent.actor_id] : undefined;
+    const templateCode =
+      intent.outcome === "refund_requested"
+        ? "subscription.cancelled_refunded"
+        : intent.outcome === "voucher_reversed" ||
+            intent.outcome === "no_charge"
+          ? "subscription.cancelled_no_charge"
+          : intent.outcome === "window_elapsed" && intent.window_hours === 24
+            ? "subscription.cancelled_no_refund"
+            : null;
+    if (templateCode) {
+      const order = await this.getOrder(intent.order_id);
+      const display = await this.orders.getPlanDisplay(order.planVersionId);
+      let amount =
+        intent.outcome === "window_elapsed" ? order.payableAmount : "0.00";
+      if (intent.refund_id) {
+        const refund = await this.orders.getRefundById(intent.refund_id);
+        if (!refund) throw new Error("Cancellation refund evidence is missing");
+        amount = refund.amount;
+        await this.notifier.notify(
+          this.refundNotice(
+            "refund.requested",
+            refund,
+            order,
+            "requested",
+            recipients ? { recipients } : {},
+          ),
+        );
+      }
+      await this.notifier.notify({
+        tenantId: order.tenantId,
+        templateCode,
+        reference: { type: "subscription", id: intent.subscription_id },
+        params: {
+          productName: display.productName,
+          planName: display.planName,
+          orderNo: order.orderNo,
+          amount: formatNotifyMoney(amount, order.currency),
+        },
+        recipients,
+        link: `/subscribe/pay/${order.id}`,
+      });
+    }
+    if (templateCode || intent.outcome === "window_elapsed") {
+      await this.orders.recordCancellationNoticeAttempt(intent.subscription_id);
     }
   }
 
@@ -1594,31 +1761,12 @@ export class OrderService {
       this.getOrder(orderId),
       this.orders.getRefundBasis(orderId),
     ]);
-    if (!basis?.payRecordId || !basis.invoiceId) {
-      throw new ConflictException("订单没有可退的支付记录");
-    }
-    /*
-     * 金额取**资格判定算出来的那一个**，不在这里重算。重算一遍就会有两份公式，而两次读库
-     * 之间配额还可能又被消耗一点——客户看到的金额与最终落库的金额不一致，是最难解释的一
-     * 种不一致。类型按金额判（少于实付即 partial），不反过来用类型推金额。
-     */
-    const created = await this.orders.createRefundRequest({
+    const created = await this.createEligibleRefund(
       order,
-      invoiceId: basis.invoiceId,
-      payRecordId: basis.payRecordId,
-      amount: eligibility.amount,
-      refundType:
-        eligibility.amount === eligibility.paidAmount ? "normal" : "partial",
-      reason: input.reason,
-      userId: input.userId,
-      createdByType: input.actorType ?? "customer",
-      clientIp: input.clientIp ?? null,
-      recipient: input.recipient ?? null,
-      costPolicy: {
-        alpha: eligibility.consumableShare,
-        usage: eligibility.usageRatio,
-      },
-    });
+      basis,
+      eligibility,
+      input,
+    );
     await this.emit(`refund_requested ${created.refundNo}`, async () =>
       this.refundNotice("refund.requested", created, order, "requested", {
         /*
@@ -1632,6 +1780,50 @@ export class OrderService {
       }),
     );
     return created;
+  }
+
+  private async createEligibleRefund(
+    order: OrderRecord,
+    basis: RefundBasis | null,
+    eligibility: RefundEligibility,
+    input: {
+      userId: string;
+      reason: string | null;
+      actorType?: "customer" | "operator";
+      clientIp?: string | null;
+      recipient?: RefundRecipient | null;
+    },
+    transaction?: PoolClient,
+  ): Promise<RefundRecordView> {
+    if (!basis?.payRecordId || !basis.invoiceId) {
+      throw new ConflictException("订单没有可退的支付记录");
+    }
+    /*
+     * 金额取**资格判定算出来的那一个**，不在这里重算。重算一遍就会有两份公式，而两次读库
+     * 之间配额还可能又被消耗一点——客户看到的金额与最终落库的金额不一致，是最难解释的一
+     * 种不一致。类型按金额判（少于实付即 partial），不反过来用类型推金额。
+     */
+    return this.orders.createRefundRequest(
+      {
+        order,
+        invoiceId: basis.invoiceId,
+        payRecordId: basis.payRecordId,
+        amount: eligibility.amount,
+        refundType:
+          eligibility.amount === eligibility.paidAmount ? "normal" : "partial",
+        reason: input.reason,
+        userId: input.userId,
+        createdByType: input.actorType ?? "customer",
+        clientIp: input.clientIp ?? null,
+        recipient: input.recipient ?? null,
+        ...(!transaction ? { rejectCancellationIntent: true } : {}),
+        costPolicy: {
+          alpha: eligibility.consumableShare,
+          usage: eligibility.usageRatio,
+        },
+      },
+      ...(transaction ? [transaction] : []),
+    );
   }
 
   /**
@@ -1800,49 +1992,36 @@ export class OrderService {
    * @throws {ConflictException} When cash exists or effect ownership is uncertain.
    */
   private async reverseNonCashOrder(
-    original: OrderRecord,
+    order: OrderRecord,
     actorType: "customer" | "operator",
     actorId: string,
     eligibility: RefundEligibility,
+    client: PoolClient,
   ): Promise<void> {
-    await this.orders.withOrderTx(original.id, async ({ client, order }) => {
-      if (order.status === "refunded") return;
-      if (order.status !== "fulfilled" || !order.subscriptionId)
-        throw new ConflictException("非现金订单尚未完整撤销");
-      const sub = (
-        await client.query<{ status: string; current_order_id: string | null }>(
-          "select status,current_order_id from metering.subscriptions where id=$1 for update",
-          [order.subscriptionId],
-        )
-      ).rows[0];
-      if (
-        !sub ||
-        sub.current_order_id !== order.id ||
-        !["cancelled", "expired"].includes(sub.status)
+    if (order.status !== "fulfilled") {
+      throw new ConflictException("非现金订单尚未完整撤销");
+    }
+    const sources = await readRefundSources(client, order.id, true);
+    if (
+      !sources.length ||
+      sources.some(
+        (s) => s.source !== "voucher" || s.currency !== order.currency,
       )
-        throw new ConflictException("订阅效果尚未完整撤销");
-      const sources = await readRefundSources(client, order.id, true);
-      if (
-        !sources.length ||
-        sources.some(
-          (s) => s.source !== "voucher" || s.currency !== order.currency,
-        )
-      )
-        return;
-      const targets = allocateRefundSources(
-        sources,
-        eligibility.consumableShare,
-        eligibility.usageRatio,
-      );
-      await this.promotion.queueRefundCompensations(client, order.id, null, {
-        targets,
-        cashTargetCents: 0,
-        refundedCashCents: 0,
-      });
-      await this.orders.markNonCashReversedTx(client, order.id, {
-        actorType,
-        actorId,
-      });
+    )
+      throw new ConflictException("券退款来源与订单不一致");
+    const targets = allocateRefundSources(
+      sources,
+      eligibility.consumableShare,
+      eligibility.usageRatio,
+    );
+    await this.promotion.queueRefundCompensations(client, order.id, null, {
+      targets,
+      cashTargetCents: 0,
+      refundedCashCents: 0,
+    });
+    await this.orders.markNonCashReversedTx(client, order.id, {
+      actorType,
+      actorId,
     });
   }
 

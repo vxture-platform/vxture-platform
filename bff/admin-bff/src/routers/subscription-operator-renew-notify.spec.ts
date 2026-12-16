@@ -13,7 +13,7 @@
  *   3. 通知在 **commit 之后**才发：所以它不可能回滚一次已经生效的续期（发不出去那一半
  *      的隔离在服务层，见 @vxture/service-subscription 的 operator-renew-notify.spec）；
  *   4. suspend / resume / cancel 三档行为不变 —— 尤其 cancel：它的客户消息由
- *      `settleAfterCancel`（三态退订模板）发，这里**一条都不该发**，否则同一件事两条。
+ *      `recordCancellationSettlement`（三态退订模板）发，这里**一条都不该发**，否则同一件事两条。
  */
 import { describe, it, expect, vi } from "vitest";
 import type { Pool, PoolClient } from "pg";
@@ -87,7 +87,7 @@ function harness(options: HarnessOptions = {}) {
   const notifyOperatorStatusChange = vi.fn(async () => {
     txCallsWhenNotified.push([...txCalls]);
   });
-  const settleAfterCancel = vi.fn(async () => undefined);
+  const recordCancellationSettlement = vi.fn(async () => undefined);
   const complete = vi.fn(async () => {
     expect(txCalls).not.toContain("commit");
   });
@@ -97,7 +97,7 @@ function harness(options: HarnessOptions = {}) {
     settleSuspensionExtension: vi.fn(async () => 0),
     reanchorAfterPeriodRestart: vi.fn(async () => 0),
   } as unknown as SubscriptionService;
-  const orders = { settleAfterCancel } as unknown as OrderService;
+  const orders = { recordCancellationSettlement } as unknown as OrderService;
 
   const router = new SubscriptionsRouter(
     // 只读池回空行 ⇒ 详情读回 404；本线只看事务与提交之后那几次调用。
@@ -113,7 +113,7 @@ function harness(options: HarnessOptions = {}) {
     router,
     complete,
     notify: notifyOperatorStatusChange,
-    settleAfterCancel,
+    recordCancellationSettlement,
     txCalls,
     txCallsWhenNotified,
   };
@@ -196,21 +196,19 @@ describe("运营代客续期 → 客户通知", () => {
     expect(r.notify).toHaveBeenCalledWith(SUB_ID, "resumed");
   });
 
-  it("退订仍然只走结算：这里一条不发，三态退订模板由订单服务发", async () => {
+  it("退订仍然只走结算：这里一条不发，退订通知由恢复作业派发", async () => {
     // 同一件事两个写者就会发两条：退订的客户消息按**退款结果**分三条，那是
-    // settleAfterCancel 的职责（它还要决定发给谁）。这一层再发一条就是重复。
+    // recordCancellationSettlement 的职责（它还要决定发给谁）。这一层再发一条就是重复。
     const h = harness({ status: "active" });
 
     await run(h, { action: "cancel", reason: "客户不再续约" });
 
     expect(h.notify).not.toHaveBeenCalled();
-    expect(h.settleAfterCancel).toHaveBeenCalledTimes(1);
-    expect(h.settleAfterCancel).toHaveBeenCalledWith(
-      expect.objectContaining({
-        subscriptionId: SUB_ID,
-        tenantId: TENANT_ID,
-        actorType: "operator",
-      }),
+    expect(h.recordCancellationSettlement).toHaveBeenCalledTimes(1);
+    expect(h.recordCancellationSettlement).toHaveBeenCalledWith(
+      expect.anything(),
+      SUB_ID,
+      expect.objectContaining({ actorType: "operator" }),
     );
   });
   it("required product enqueue failure rolls back before customer notification", async () => {
@@ -221,6 +219,6 @@ describe("运营代客续期 → 客户通知", () => {
     expect(h.txCalls).toContain("rollback");
     expect(h.txCalls).not.toContain("commit");
     expect(h.notify).not.toHaveBeenCalled();
-    expect(h.settleAfterCancel).not.toHaveBeenCalled();
+    expect(h.recordCancellationSettlement).not.toHaveBeenCalled();
   });
 });
