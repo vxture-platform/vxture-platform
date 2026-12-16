@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# Run the approved N05 maintenance window independently of the SSH session.
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment-script
+# @author AI-Generated
+# @date 2026-12-16
+set -euo pipefail
+umask 077
+
+# ===========================================================================
+# The same offline scope check runs before approval and on worker-01.
+# ===========================================================================
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+migration=2026-12-16-subscription-cancellation-settlement.sql
+database=vxturestudio_platform_main
+export MIGRATE_FROM="$migration" MIGRATE_UNTIL="$migration"
+export MIGRATE_TIMEOUT_SECONDS=60 MIGRATE_RUN_TIMEOUT_SECONDS=180
+fail() { printf 'N05 cutover failed: %s\n' "$*" >&2; exit 1; }
+
+check_plan() {
+  [[ "${MIGRATE_PLAN_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || fail 'reviewed plan hash required'
+  [[ "${MIGRATE_TARGET_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || fail 'target fingerprint required'
+  local plan
+  plan=$(bash "$SCRIPT_DIR/28d-apply-migrations.sh" --plan)
+  grep -Fxq "MIGRATION_PLAN_SHA256=$MIGRATE_PLAN_SHA256" <<<"$plan" || fail 'plan hash changed'
+  grep -Fxq 'MIGRATION_SELECTED_COUNT=1' <<<"$plan" || fail 'expected one migration'
+  awk -v file="migrations/$migration" '$1=="run" && $3==file {ok=1} END {exit !ok}' <<<"$plan" || fail 'wrong migration selected'
+  printf 'N05_PLAN_OK=%s\n' "$MIGRATE_PLAN_SHA256"
+}
+check_plan
+case "${1:-apply}" in
+  --plan) exit 0 ;;
+  apply) ;;
+  *) fail 'expected --plan or apply' ;;
+esac
+[[ "${N05_RUN_ID:-}" =~ ^[0-9]+-[0-9]+$ ]] || fail 'missing workflow run and attempt'
+export RUNTIME_DIR="${RUNTIME_DIR:-/srv/vxture/runtime}"
+envfile="$RUNTIME_DIR/secrets/rds-owner.env"
+[[ -f "$envfile" ]] || envfile="$RUNTIME_DIR/secrets/platform.env"
+[[ -f "$envfile" && ! -L "$envfile" && -r "$envfile" ]] || fail 'database owner environment unavailable'
+image=$(docker image inspect postgres:18-alpine --format '{{.Id}}')
+[[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'PostgreSQL image not locally available'
+backup_root="$(dirname "$RUNTIME_DIR")/backups"
+evidence="$backup_root/n05-cutover-$N05_RUN_ID"
+sudo -n test -d "$backup_root" && sudo -n test ! -L "$backup_root" || fail 'backup directory unavailable'
+[[ "$(df -Pk "$backup_root" | awk 'NR==2 {print $4}')" -ge 1048576 ]] || fail 'backup disk space too low'
+exec 9>"$RUNTIME_DIR/.n05-cutover.lock"
+flock -n 9 || fail 'another N05 cutover is active'
+sudo -n mkdir -m 0700 -- "$evidence"
+printf 'N05_EVIDENCE=%s\n' "$evidence"
+
+writers=(vx-platform-auth-bff vx-platform-api vx-platform-admin-bff vx-platform-console-bff
+  vx-platform-opera-bff vx-platform-arche-bff vx-platform-website-bff vx-platform-workbench-bff
+  vx-product-edge-controller vx-customer-portal-bff-1)
+writer_ids=()
+for writer in "${writers[@]}"; do
+  record=$(docker inspect "$writer" --format '{{.State.Running}} {{.Id}}')
+  [[ "$record" =~ ^true[[:space:]]([a-f0-9]{64})$ ]] || fail "writer unavailable: $writer"
+  writer_ids+=("${BASH_REMATCH[1]}")
+done
+
+# ===========================================================================
+# Store production evidence only on the worker. Resume the captured containers.
+# ===========================================================================
+save() {
+  sudo -n tee "$evidence/$1" >/dev/null
+  sudo -n chmod 0600 "$evidence/$1"
+}
+health() {
+  docker inspect --format '{{.Id}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${writer_ids[@]}" |
+    awk -v total="${#writer_ids[@]}" '($2!="true" || ($3!="healthy" && $3!="none")) {bad=1} END {exit bad || NR!=total}'
+}
+stopping=no
+restore_id=
+cleanup() {
+  local result=$? writer rc=0
+  trap - EXIT
+  trap '' HUP INT TERM
+  set +e
+  if [[ -n "$restore_id" ]] &&
+      [[ "$(docker inspect --format '{{index .Config.Labels "vx.n05.cutover"}}' "$restore_id" 2>/dev/null)" == "$N05_RUN_ID" ]]; then
+    docker stop -t 2 "$restore_id" >/dev/null || rc=1
+  fi
+  if [[ "$stopping" == yes ]]; then
+    for writer in "${writer_ids[@]}"; do
+      if [[ "$(docker inspect --format '{{.State.Running}}' "$writer")" != true ]]; then
+        docker start "$writer" >/dev/null || rc=1
+      fi
+    done
+    for ((i=0;i<40;i++)); do
+      health && break
+      sleep 3
+    done
+    if health; then
+      printf 'N05_EXISTING_SERVICES_HEALTHY=%s\n' "${#writer_ids[@]}"
+    else
+      printf 'N05_SERVICE_RESTART_NEEDS_ATTENTION\n' >&2
+      rc=1
+    fi
+  fi
+  if (( rc )); then exit "$rc"; fi
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+production_sql() {
+  docker run --rm -i --pull=never --network vxture-prod --env-file "$envfile" \
+    --env 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=1500' \
+    --env "N05_TARGET=$MIGRATE_TARGET_SHA256" --entrypoint sh "$image" -eu -c \
+    'exec timeout 25 psql "$DATABASE_URL" -X --no-password -qAt -v ON_ERROR_STOP=1 -v target="$N05_TARGET"'
+}
+
+check_target() {
+  production_sql 2>&1 <<'SQL'
+BEGIN READ ONLY;
+SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
+ AND encode(sha256(convert_to(current_database() || E'\n' || coalesce(inet_server_addr()::text,'local') ||
+ E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8'))= :'target'
+ AND to_regclass('billing.subscription_cancellation_settlements') IS NULL
+ AND ((SELECT rolsuper FROM pg_roles WHERE rolname=current_user) OR pg_has_role(current_user,'pg_read_all_stats','USAGE'))
+ THEN 1 ELSE 0 END AS target_ok \gset
+SELECT 'DRAIN=' ||
+ count(*) FILTER (WHERE usename NOT IN ('reporting_ro','svc_identity_observer')) || ':' ||
+ count(*) FILTER (WHERE state IS DISTINCT FROM 'idle' OR xact_start IS NOT NULL) || ':' ||
+ (SELECT count(*) FROM pg_prepared_xacts WHERE database=current_database())
+ FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid();
+ROLLBACK;
+SQL
+}
+require_target() {
+  local probe
+  probe=$(check_target) || { save target.log <<<"$probe"; fail 'target or migration state mismatch'; }
+  grep -E '^DRAIN=[0-9]+:[0-9]+:[0-9]+$' <<<"$probe"
+}
+
+# ===========================================================================
+# Fresh logical backup from one database snapshot and disconnected restore.
+# ===========================================================================
+save count.sql <<'SQL'
+SELECT format('SELECT %L, count(*) FROM ONLY %I.%I;', n.nspname || '.' || c.relname, n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE c.relkind IN ('r','p') AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND n.nspname <> 'information_schema'
+ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
+\gexec
+SQL
+
+save backup.sql <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
+ AND encode(sha256(convert_to(current_database() || E'\n' || coalesce(inet_server_addr()::text,'local') ||
+ E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8'))= :'target'
+ AND to_regclass('billing.subscription_cancellation_settlements') IS NULL
+ THEN 1 ELSE 0 END AS target_ok \gset
+SELECT pg_export_snapshot() AS backup_snapshot \gset
+\setenv N05_BACKUP_SNAPSHOT :backup_snapshot
+\! pg_dump "$DATABASE_URL" --no-password --format=custom --lock-wait-timeout=5000 --snapshot="$N05_BACKUP_SNAPSHOT" --file=/evidence/platform.dump
+\if :SHELL_ERROR
+  SELECT 1/0;
+\endif
+\o /evidence/roles.sql
+SELECT 'CREATE ROLE n05_rds_superuser NOLOGIN;';
+SELECT format('CREATE ROLE %I NOLOGIN %s;', rolname, CASE WHEN rolinherit THEN 'INHERIT' ELSE 'NOINHERIT' END)
+FROM pg_roles WHERE rolname NOT LIKE 'pg\_%' ESCAPE '\' AND rolname <> 'postgres' ORDER BY rolname;
+SELECT format('GRANT %I TO %I WITH ADMIN %s, INHERIT %s, SET %s;',
+              CASE parent.rolname WHEN 'pg_rds_superuser' THEN 'n05_rds_superuser' ELSE parent.rolname END,
+              member.rolname, bool_or(m.admin_option)::text, bool_or(m.inherit_option)::text, bool_or(m.set_option)::text)
+FROM pg_auth_members m JOIN pg_roles parent ON parent.oid=m.roleid JOIN pg_roles member ON member.oid=m.member
+WHERE member.rolname NOT LIKE 'pg\_%' ESCAPE '\' AND member.rolname <> 'postgres'
+GROUP BY parent.rolname, member.rolname ORDER BY parent.rolname, member.rolname;
+\o
+\o /evidence/source-counts.txt
+\i /evidence/count.sql
+\o
+ROLLBACK;
+SQL
+
+save verify.sql <<'SQL'
+BEGIN READ ONLY;
+DO $$
+DECLARE
+  relation regclass := 'billing.subscription_cancellation_settlements'::regclass;
+  item record;
+  col text;
+  changeable text[] := ARRAY['failure_code','notification_attempted_at','outcome','refund_id','retry_at','settled_at'];
+BEGIN
+  IF (SELECT count(*) FROM pg_attribute WHERE attrelid=relation AND attnum>0 AND NOT attisdropped) <> 17
+     OR (SELECT count(*) FROM pg_index WHERE indrelid=relation AND indisvalid) <> 3
+     OR (SELECT count(*) FROM pg_constraint WHERE conrelid=relation AND contype='f' AND convalidated
+           AND confrelid IN ('billing.orders'::regclass,'billing.refunds'::regclass,'metering.subscriptions'::regclass)) <> 3
+     OR EXISTS (SELECT FROM billing.subscription_cancellation_settlements) THEN
+    RAISE EXCEPTION 'N05_SCHEMA_MISMATCH';
+  END IF;
+  FOR item IN SELECT * FROM (VALUES
+    ('platform_svc',true,true,true), ('svc_admin_bff',true,true,false),
+    ('svc_console_bff',true,true,false), ('svc_platform_api',true,false,true),
+    ('reporting_ro',true,false,false), ('svc_auth_bff',false,false,false),
+    ('svc_website_bff',false,false,false)
+  ) AS expected(role_name,can_select,can_insert,can_update) LOOP
+    IF has_table_privilege(item.role_name,relation,'SELECT') <> item.can_select
+       OR has_table_privilege(item.role_name,relation,'INSERT') <> item.can_insert
+       OR has_table_privilege(item.role_name,relation,'DELETE') OR has_table_privilege(item.role_name,relation,'UPDATE') THEN
+      RAISE EXCEPTION 'N05_TABLE_ACL_MISMATCH role=%', item.role_name;
+    END IF;
+    FOR col IN SELECT attname::text FROM pg_attribute WHERE attrelid=relation AND attnum>0 AND NOT attisdropped LOOP
+      IF has_column_privilege(item.role_name,relation,col,'UPDATE') <> (item.can_update AND col=ANY(changeable)) THEN
+        RAISE EXCEPTION 'N05_COLUMN_ACL_MISMATCH role=% column=%', item.role_name, col;
+      END IF;
+    END LOOP;
+  END LOOP;
+END $$;
+SELECT 'N05_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+SQL
+
+require_target >/dev/null
+health || fail 'existing services are not healthy'
+printf '%s\n' "${writer_ids[@]}" | save writers.txt
+stopping=yes
+docker stop -t 12 "${writer_ids[@]}" >/dev/null
+for writer in "${writer_ids[@]}"; do
+  [[ "$(docker inspect --format '{{.State.Running}}' "$writer")" == false ]] || fail 'writer did not stop'
+done
+drain=
+for ((i=0;i<6;i++)); do
+  drain=$(require_target)
+  [[ "$drain" == DRAIN=0:0:0 ]] && break
+  sleep 2
+done
+[[ "$drain" == DRAIN=0:0:0 ]] || fail 'write connections, transactions or prepared transactions remain'
+MIGRATE_QUIESCED_AT=$(date +%s)
+printf '%s\nQUIESCED_AT=%s\n' "$drain" "$MIGRATE_QUIESCED_AT" | save cutover.txt
+printf 'N05_WRITERS_DRAINED\n'
+
+if ! docker run --rm --pull=never --network vxture-prod --env-file "$envfile" \
+  --env 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=90000 -c lock_timeout=5000' \
+  --env "N05_TARGET=$MIGRATE_TARGET_SHA256" --mount "type=bind,src=$evidence,dst=/evidence" \
+  --entrypoint sh "$image" -eu -c 'umask 077; exec timeout 120 psql "$DATABASE_URL" -X --no-password -qAt -v ON_ERROR_STOP=1 -v target="$N05_TARGET" -f /evidence/backup.sql' \
+  </dev/null 2>&1 | save backup.log; then fail 'fresh backup failed; see private backup.log'; fi
+sudo -n test -s "$evidence/platform.dump"
+sudo -n test -s "$evidence/source-counts.txt"
+sudo -n sha256sum "$evidence/platform.dump" | save platform.dump.sha256
+sudo -n sha256sum -c "$evidence/platform.dump.sha256" >/dev/null
+MIGRATE_BACKUP_SHA256=$(sudo -n awk '{print $1}' "$evidence/platform.dump.sha256")
+
+restore_id=$(docker run -d --rm --pull=never --network none --cpus 1.5 --memory 768m \
+  --name "vx-n05-restore-$N05_RUN_ID" --label "vx.n05.cutover=$N05_RUN_ID" \
+  --env "POSTGRES_DB=$database" --env POSTGRES_HOST_AUTH_METHOD=trust \
+  --mount "type=bind,src=$evidence,dst=/evidence,readonly" "$image")
+[[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$restore_id")" == none ]]
+[[ -z "$(docker port "$restore_id")" ]]
+for ((i=0;i<40;i++)); do docker exec "$restore_id" pg_isready -q -h 127.0.0.1 -U postgres -d "$database" && break; sleep 1; done
+docker exec "$restore_id" pg_isready -q -h 127.0.0.1 -U postgres -d "$database"
+restore_psql() { docker exec "$restore_id" timeout 45 psql -U postgres -d "$database" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
+if ! {
+  restore_psql -f /evidence/roles.sql &&
+  docker exec "$restore_id" timeout 135 pg_restore -U postgres -d "$database" \
+    --no-password --exit-on-error --single-transaction /evidence/platform.dump
+} 2>&1 | save restore.log; then fail 'fresh restore failed; see private restore.log'; fi
+restore_psql -f /evidence/count.sql | save restored-counts.txt
+sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/restored-counts.txt" || fail 'restored counts differ'
+printf 'BACKUP_SHA256=%s\n' "$MIGRATE_BACKUP_SHA256" | save restore-receipt.txt
+printf 'N05_RESTORE_VERIFIED_TABLES=%s\n' "$(sudo -n awk 'END {print NR}' "$evidence/restored-counts.txt")"
+
+# ===========================================================================
+# Reuse the guarded migration entry and verify before restoring service.
+# ===========================================================================
+[[ "$(require_target)" == DRAIN=0:0:0 ]] || fail 'write connections returned during restore'
+export CONFIRM_MIGRATE=yes MIGRATE_QUIESCED_AT MIGRATE_BACKUP_SHA256
+export MIGRATE_WRITES_STOPPED=yes MIGRATE_RESTORE_VERIFIED=yes
+export MIGRATE_CUTOVER_EVIDENCE="n05-cutover-$N05_RUN_ID.cutover"
+export MIGRATE_RESTORE_EVIDENCE="n05-cutover-$N05_RUN_ID.restore-receipt"
+if ! bash "$SCRIPT_DIR/28d-apply-migrations.sh" 2>&1 | save migration.log; then fail 'migration did not complete; see private migration.log'; fi
+sudo -n grep -Fxq "MIGRATION_DONE=$migration" "$evidence/migration.log"
+sudo -n grep -Fxq "MIGRATION_CHANNEL_COMPLETE=$MIGRATE_PLAN_SHA256" "$evidence/migration.log"
+sudo -n cat "$evidence/verify.sql" | production_sql 2>&1 | save verification.log
+sudo -n grep -Fxq 'N05_SCHEMA_AND_ACL_OK' "$evidence/verification.log"
+sudo -n cat "$evidence/count.sql" | production_sql 2>&1 |
+  awk '!/^NOTICE:/ && $0 != "billing.subscription_cancellation_settlements|0"' | save after-counts.txt
+sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/after-counts.txt" || fail 'existing table counts changed'
+printf 'N05_MIGRATION_VERIFIED\n'

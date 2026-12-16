@@ -12,6 +12,7 @@ name: db-init
 #
 #   action=seed              -> 29-seed (reseed platform catalog + sample via the new DDL seed)
 #                               -> 30-verify (live baseline audit)
+#   action=n05-cutover       -> approve first, then back up, migrate and resume in one worker window.
 #   action=migrate           -> 28d replay migrations/*.sql (idempotent, POPULATED db)
 #                               -> cutover gate + session lock; keep writes stopped.
 #                               Structural review and baseline restamp are separate approvals.
@@ -63,6 +64,7 @@ on:
         options:
           - seed
           - migrate
+          - n05-cutover
           - migration-plan
           - migrate-seed
           - reset
@@ -82,7 +84,11 @@ on:
         required: false
         default: ""
       migration_plan_sha256:
-        description: "migrate only: reviewed MIGRATION_PLAN_SHA256 from migration-plan"
+        description: "migrate/n05-cutover: reviewed migration plan SHA-256"
+        required: false
+        default: ""
+      migration_target_sha256:
+        description: "n05-cutover only: live database fingerprint from the read-only inventory"
         required: false
         default: ""
       migration_evidence:
@@ -121,7 +127,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  n05-plan:
+    name: Review N05 scope before production approval
+    if: ${{ inputs.action == 'n05-cutover' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require confirmed immutable main commit
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRM" == yes && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify the exact N05 migration and target
+        env:
+          MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
+          MIGRATE_TARGET_SHA256: ${{ inputs.migration_target_sha256 }}
+          MIGRATE_FROM: ${{ inputs.migrate_from }}
+          MIGRATE_UNTIL: ${{ inputs.migrate_until }}
+          MIGRATION_EVIDENCE: ${{ inputs.migration_evidence }}
+        run: |
+          set -euo pipefail
+          [[ -z "$MIGRATE_FROM" && -z "$MIGRATE_UNTIL" && -z "$MIGRATION_EVIDENCE" ]]
+          bash deploy/scripts/28e-n05-cutover.sh --plan
+
   db-init:
+    needs: n05-plan
+    if: ${{ !cancelled() && ((inputs.action == 'n05-cutover' && needs.n05-plan.result == 'success') || (inputs.action != 'n05-cutover' && needs.n05-plan.result == 'skipped')) }}
     name: worker-01 DB ${{ inputs.action }}
     runs-on: ubuntu-latest
     # production 环境承接环境级 DEPLOY_HOST_* 秘钥（DEPLOY_HOST_TAILNET_IP / DEPLOY_HOST_USER /
@@ -138,7 +174,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.action == 'n05-cutover' && github.sha || inputs.ref }}
 
       # expected_sha gate (data_platform_320 §9.5-①): the only DB-mutating pipeline
       # must consume a PINNED version, not a floating ref. The 2026-07-04 cutover ran
@@ -153,7 +189,7 @@ jobs:
           HEAD_SHA="$(git rev-parse HEAD)"
           if [ -z "$EXPECTED_SHA" ]; then
             case "$DB_ACTION" in
-              reset|migrate|migrate-seed|seed|provision-secrets|test-delivery|restamp-ddl-baseline|opener-seats-repair)
+              reset|migrate|n05-cutover|migrate-seed|seed|provision-secrets|test-delivery|restamp-ddl-baseline|opener-seats-repair)
                 echo "::error::DB-mutating action '$DB_ACTION' requires expected_sha (ref tips move; pin the verified version). HEAD=$HEAD_SHA" >&2
                 exit 1
                 ;;
@@ -247,7 +283,7 @@ jobs:
           #   ssh-keyscan -t ed25519 <host> | ssh-keygen -lf - | awk '{print $2}'
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           source: "deploy/scripts,deploy/database,deploy/guardrails,deploy/.env.*.example,deploy/secrets/*.example"
-          target: "/tmp/vxture-deploy-${{ github.run_id }}"
+          target: "${{ inputs.action == 'n05-cutover' && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}"
           rm: true
           timeout: 120s
           command_timeout: 10m
@@ -263,6 +299,8 @@ jobs:
           MIGRATE_FROM: ${{ inputs.migrate_from }}
           MIGRATE_UNTIL: ${{ inputs.migrate_until }}
           MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
+          N05_APPROVED_TARGET: ${{ inputs.migration_target_sha256 }}
+          N05_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           TEST_DELIVERY_PRODUCT: ${{ inputs.test_delivery_product }}
           TEST_DELIVERY_ACCOUNT: ${{ inputs.test_delivery_account }}
           TEST_DELIVERY_WORKSPACE_ID: ${{ inputs.test_delivery_workspace_id }}
@@ -270,7 +308,7 @@ jobs:
           # Per-run staging dir (platform#223): a fixed /tmp path is shared state
           # between concurrent CD runs on the same host, and scp `rm: true` wipes
           # it before writing.
-          STAGE_DIR: /tmp/vxture-deploy-${{ github.run_id }}
+          STAGE_DIR: ${{ inputs.action == 'n05-cutover' && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}
         with:
           host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
           username: ${{ secrets.DEPLOY_HOST_USER }}
@@ -284,7 +322,7 @@ jobs:
           #   ssh-keyscan -t ed25519 <host> | ssh-keygen -lf - | awk '{print $2}'
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           command_timeout: 30m
-          envs: DB_ACTION,DEPLOY_DIR,DEPLOY_RUNTIME_DIR,MIGRATE_FROM,MIGRATE_UNTIL,MIGRATE_PLAN_SHA256,MIGRATE_TARGET_SHA256,MIGRATE_BACKUP_SHA256,MIGRATE_RESTORE_EVIDENCE,MIGRATE_CUTOVER_EVIDENCE,MIGRATE_QUIESCED_AT,MIGRATE_WRITES_STOPPED,MIGRATE_RESTORE_VERIFIED,TEST_DELIVERY_PRODUCT,TEST_DELIVERY_ACCOUNT,TEST_DELIVERY_WORKSPACE_ID,TEST_DELIVERY_EVENT,STAGE_DIR
+          envs: DB_ACTION,DEPLOY_DIR,DEPLOY_RUNTIME_DIR,MIGRATE_FROM,MIGRATE_UNTIL,MIGRATE_PLAN_SHA256,MIGRATE_TARGET_SHA256,MIGRATE_BACKUP_SHA256,MIGRATE_RESTORE_EVIDENCE,MIGRATE_CUTOVER_EVIDENCE,MIGRATE_QUIESCED_AT,MIGRATE_WRITES_STOPPED,MIGRATE_RESTORE_VERIFIED,N05_APPROVED_TARGET,N05_RUN_ID,TEST_DELIVERY_PRODUCT,TEST_DELIVERY_ACCOUNT,TEST_DELIVERY_WORKSPACE_ID,TEST_DELIVERY_EVENT,STAGE_DIR
           script: |
             set -e
             SRC="${STAGE_DIR:?}/deploy"
@@ -311,6 +349,19 @@ jobs:
               export RUNTIME_DIR="${DEPLOY_RUNTIME_DIR:-/srv/vxture/runtime}"
               bash "$SRC/scripts/30-verify-platform-baseline.sh"
               exit 0
+            fi
+            if [ "$DB_ACTION" = n05-cutover ]; then
+              # Keep the maintenance process independent of the runner's SSH session.
+              sudo -n systemd-run --quiet --wait --collect --unit="vx-$N05_RUN_ID-n05" \
+                --uid="$(id -u)" --gid="$(id -g)" --property=KillMode=mixed \
+                --property=TimeoutStopSec=360s \
+                --setenv=RUNTIME_DIR="${DEPLOY_RUNTIME_DIR:-/srv/vxture/runtime}" \
+                --setenv=MIGRATE_PLAN_SHA256="$MIGRATE_PLAN_SHA256" \
+                --setenv=MIGRATE_TARGET_SHA256="$N05_APPROVED_TARGET" \
+                --setenv=N05_RUN_ID="$N05_RUN_ID" \
+                /bin/bash "$SRC/scripts/28e-n05-cutover.sh" || status=$?
+              sudo -n journalctl -u "vx-$N05_RUN_ID-n05" --no-pager -o cat -n 40 || true
+              exit "${status:-0}"
             fi
             # Migration must not run the unrelated runtime-env shim or replace
             # the shared deployment bundle. The entry freezes this staged input.
