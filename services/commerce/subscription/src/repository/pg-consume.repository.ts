@@ -9,6 +9,11 @@ import type {
   ConsumeResult,
 } from "../types/consume.types";
 
+interface UsageEventReference {
+  id: string;
+  created_at: string;
+}
+
 /**
  * Single-writer usage consume path (platform-data-architecture-schema.md §8.3).
  * One READ COMMITTED transaction:
@@ -24,7 +29,7 @@ import type {
  *      waterfall, partial coverage allowed. **Either way the call is recorded.**
  *   5. UPDATE quota_used += took on the locked pools.
  *   6. INSERT usage_event(head) + usage_event_pools(detail); backfill
- *      usage_idempotency(event_id, consumed, per_pool).
+ *      usage_idempotency(event_id, event_created_at, consumed, per_pool).
  *
  * **2026-10-01（owner 裁定，收窄）**：下面这句只管 `intent="report"`。`reserve`
  * 档在硬限且额度不足时**拒且不记账**（见 consume() 里的 4a 段）——那一档调用方还没
@@ -314,7 +319,7 @@ export class PgConsumeRepository {
       // holds both: total_amount = used, and the per-pool detail = covered.
       // Writing only the covered part is how a workspace with no published plan
       // ended up metered as zero — the usage happened, the record did not.
-      const eventId = await this.writeUsageEvent(
+      const event = await this.writeUsageEvent(
         client,
         input,
         amount,
@@ -323,15 +328,17 @@ export class PgConsumeRepository {
       );
       await client.query(
         `update metering.usage_idempotencies
-            set event_id = $4, consumed = $5, per_pool = $6::jsonb
+            set event_id = $4, consumed = $5, per_pool = $6::jsonb,
+                event_created_at = $7::timestamptz
           where workspace_id = $1 and product_id = $2 and idempotency_key = $3`,
         [
           input.workspaceId,
           input.productId,
           input.idempotencyKey,
-          eventId ?? null,
+          event.id,
           amount.toString(),
           JSON.stringify(perPool),
+          event.created_at,
         ],
       );
 
@@ -345,7 +352,7 @@ export class PgConsumeRepository {
         status: observationOnly || covered >= amount ? "ok" : "insufficient",
         consumed: amount.toString(),
         perPool,
-        ...(eventId ? { eventId } : {}),
+        eventId: event.id,
         replayed: false,
       };
     } catch (err) {
@@ -362,24 +369,17 @@ export class PgConsumeRepository {
     amount: bigint,
     consumed: bigint,
     takes: { poolId: string; took: bigint }[],
-  ): Promise<string> {
-    // Head + detail in one CTE. tenant_usage_event is partitioned by created_at, so
-    // its PK (and the _pool composite FK) is (id, created_at); we must NOT round-trip
-    // created_at through JS (Date loses the microseconds of now() -> FK violation) —
-    // the detail rows read e.created_at straight from the head insert.
-    //
-    // Zero-take events (atomic over-limit: recorded, nothing deducted) go
-    // through the head-only branch: the CTE form cross-joins the head row with
-    // an EMPTY unnest, so its RETURNING yields no rows and the event id — which
-    // exists — would be unreadable (the head insert itself still ran inside the
-    // CTE, but the statement's result set is the detail insert's).
+  ): Promise<UsageEventReference> {
+    // The head's partition timestamp stays in SQL for the detail foreign key.
+    // Returning it as text preserves microseconds for the idempotency reference.
+    // A zero-take event uses the head insert directly since it has no detail to return.
     if (takes.length === 0) {
-      const head = await client.query<{ id: string }>(
+      const head = await client.query<UsageEventReference>(
         `insert into metering.usage_events
            (workspace_id, product_id, metric_key, total_amount, requested_amount,
             idempotency_key, request_id, end_user_id, created_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, now())
-         returning id`,
+         returning id, created_at::text as created_at`,
         [
           input.workspaceId,
           input.productId,
@@ -391,9 +391,9 @@ export class PgConsumeRepository {
           input.endUserId ?? null,
         ],
       );
-      return head.rows[0]!.id;
+      return head.rows[0]!;
     }
-    const res = await client.query<{ event_id: string }>(
+    const res = await client.query<UsageEventReference>(
       `with e as (
          insert into metering.usage_events
            (workspace_id, product_id, metric_key, total_amount, requested_amount,
@@ -405,7 +405,7 @@ export class PgConsumeRepository {
          (event_id, event_created_at, quota_pool_id, took)
        select e.id, e.created_at, d.pool_id, d.took
          from e, unnest($8::uuid[], $9::bigint[]) as d(pool_id, took)
-       returning event_id`,
+       returning event_id as id, event_created_at::text as created_at`,
       [
         input.workspaceId,
         input.productId,
@@ -419,6 +419,6 @@ export class PgConsumeRepository {
         input.endUserId ?? null,
       ],
     );
-    return res.rows[0]!.event_id;
+    return res.rows[0]!;
   }
 }

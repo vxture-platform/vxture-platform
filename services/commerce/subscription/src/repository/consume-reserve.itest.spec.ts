@@ -298,26 +298,81 @@ describe.skipIf(!RUN)("consume · intent=reserve（真库）", () => {
     expect(await eventCount(WORKSPACE_B)).toBe(beforeB + 1);
   });
 
-  it("同一工作空间内重放仍然幂等（收紧不许把这一半弄坏）", async () => {
-    await setPool(PROD_HARD, METRIC_HARD, 100, 0, WORKSPACE);
-    const before = await eventCount(WORKSPACE);
-    const input = {
+  // --- Exact event references and replay ------------------------------------
+  it.each([
+    {
+      scenario: "with quota details",
       workspaceId: WORKSPACE,
       productId: PROD_HARD,
       metricKey: METRIC_HARD,
-      amount: 5,
-      idempotencyKey: `replay-${RUN_ID}`,
-    } as const;
+      detailCount: 1,
+    },
+    {
+      scenario: "without quota details",
+      workspaceId: WORKSPACE_B,
+      productId: PROD_SOFT,
+      metricKey: METRIC_SOFT,
+      detailCount: 0,
+    },
+  ])(
+    "preserves the partition timestamp and replays usage $scenario",
+    async ({ workspaceId, productId, metricKey, detailCount }) => {
+      if (detailCount > 0)
+        await setPool(productId, metricKey, 100, 0, workspaceId);
+      const before = await eventCount(workspaceId);
+      const input = {
+        workspaceId,
+        productId,
+        metricKey,
+        amount: 5,
+        idempotencyKey: `replay-${metricKey}-${RUN_ID}`,
+      } as const;
+      const runtime = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        options: "-c role=svc_platform_api -c timezone=Asia/Shanghai",
+        max: 1,
+      });
+      try {
+        const consume = new PgConsumeRepository(runtime);
+        const first = await consume.consume(input);
+        const again = await consume.consume(input);
 
-    const first = await repo.consume({ ...input });
-    const again = await repo.consume({ ...input });
+        expect(first.replayed).toBe(false);
+        expect(first.eventId).toBeDefined();
+        expect(first.perPool).toHaveLength(detailCount);
+        expect(again).toMatchObject({
+          eventId: first.eventId,
+          consumed: first.consumed,
+          perPool: first.perPool,
+          replayed: true,
+        });
+        expect(await eventCount(workspaceId)).toBe(before + 1);
 
-    expect(first.replayed).toBe(false);
-    expect(again.replayed).toBe(true);
-    expect(again.consumed).toBe(first.consumed);
-    /* 第二次一行都不许多。 */
-    expect(await eventCount(WORKSPACE)).toBe(before + 1);
-  });
+        const links = await pool.query(
+          `select e.id, i.event_created_at = e.created_at as exact_timestamp,
+                  count(p.quota_pool_id)::int as detail_count
+             from metering.usage_idempotencies i
+             join metering.usage_events e on e.id = i.event_id
+              and e.workspace_id = i.workspace_id and e.product_id = i.product_id
+              and e.idempotency_key = i.idempotency_key
+             left join metering.usage_event_pools p
+               on p.event_id = e.id and p.event_created_at = e.created_at
+            where i.workspace_id = $1 and i.product_id = $2 and i.idempotency_key = $3
+            group by e.id, i.event_created_at, e.created_at`,
+          [workspaceId, productId, input.idempotencyKey],
+        );
+        expect(links.rows).toEqual([
+          {
+            id: first.eventId,
+            exact_timestamp: true,
+            detail_count: detailCount,
+          },
+        ]);
+      } finally {
+        await runtime.end();
+      }
+    },
+  );
 
   it("库级反例：pool 型不带成本档必须插不进去", async () => {
     await expect(
