@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import {
   DialogForm,
@@ -165,12 +165,14 @@ export function SubscriptionOperationDialog({
     reason: string,
     suspendReason: SuspensionReason | null,
     expectedResumeAt: string | null,
+    renewalRequestId: string | undefined,
   ) => void;
 }) {
   const tShared = useTranslations();
   const tSuspension = useTranslations("subscriptionSuspension");
   const suspensionReasonLabels = useSuspensionReasonLabels();
   const [reason, setReason] = useState("");
+  const renewalRequestId = useRef<string | undefined>(undefined);
   const [suspendReason, setSuspendReason] = useState<SuspensionReason | "">("");
   /* 预计恢复时间：选填。填了客户界面就倒计时，不填只显示已暂停多久——**不拿最长暂停期
      当终点**，那是内部处置阈值，不是对客户的承诺。 */
@@ -218,13 +220,17 @@ export function SubscriptionOperationDialog({
       }}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!trimmedReason || needsSuspendReason) return;
+        if (busy || !trimmedReason || needsSuspendReason) return;
+        // Keep the same ID while retrying this confirmation after a lost response.
+        if (action === "renew")
+          renewalRequestId.current ??= crypto.randomUUID();
         onSubmit(
           trimmedReason,
           suspendReason === "" ? null : suspendReason,
           /* datetime-local 是本地时区的无时区串，转成 ISO 再送——否则同一个「下午三点」
              在服务端会按 UTC 解析，客户看到的倒计时差好几个小时。 */
           expectedResumeAt ? new Date(expectedResumeAt).toISOString() : null,
+          renewalRequestId.current,
         );
       }}
     >

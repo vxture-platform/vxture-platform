@@ -8,10 +8,13 @@
  * Only voucher-admin.mjs supplies the isolated target and run marker.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { BadRequestException, ConflictException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Module } from "@nestjs/common";
+import type { INestApplication } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
 import { escapeLiteral, Pool } from "pg";
-import type { Request } from "express";
+import type { NextFunction, Request, Response } from "express";
 import { randomUUID } from "node:crypto";
+import { EventEmitter, once as waitForEvent } from "node:events";
 import {
   AddonService,
   OrderService,
@@ -36,6 +39,12 @@ import { OrdersRouter } from "./orders.router";
 import { AddonOrdersRouter } from "./addon-orders.router";
 import { PaymentsRouter } from "./payments.router";
 import { CommercialRouter } from "./commercial.router";
+import { SubscriptionsRouter } from "./subscriptions.router";
+import { ADMIN_BFF_RO_POOL, ADMIN_BFF_RW_POOL } from "../tokens";
+import {
+  ADMIN_ORDER_SERVICE,
+  ADMIN_SUBSCRIPTION_SERVICE,
+} from "../providers/commerce-services.provider";
 import type {
   OrderOperationDetailRecord,
   RequestContext,
@@ -981,6 +990,272 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     const events = await orderEvents(orderId, "refunded");
     expect(events.rows.length).toBe(1);
   }, 30_000);
+
+  describe("operator renewal retries over HTTP", () => {
+    let app: INestApplication;
+    let adminDb: Pool;
+    let lifecycle: SubscriptionService;
+    let baseUrl: string;
+    let notices = 0;
+
+    beforeAll(async () => {
+      adminDb = new Pool({
+        connectionString: DB,
+        options: "-c role=svc_admin_bff",
+        connectionTimeoutMillis: 10000,
+        statement_timeout: 20000,
+      });
+      const provisioning = new ProvisioningService(
+        new PgProvisioningRepository(adminDb),
+        {
+          maxAttempts: 1,
+          backoffBaseSec: 1,
+          backoffCapSec: 1,
+          leaseSeconds: 1,
+          batchSize: 1,
+          timeoutMs: 1000,
+        },
+        { resolve: () => null },
+        { deliveryFailed: () => {} },
+      );
+      lifecycle = new SubscriptionService(
+        new PgSubscriptionRepository(adminDb),
+        provisioning,
+      );
+      lifecycle.setCustomerNotifier({
+        notify: async () => {
+          notices++;
+        },
+      });
+
+      @Module({
+        controllers: [SubscriptionsRouter],
+        providers: [
+          { provide: ADMIN_BFF_RO_POOL, useValue: adminDb },
+          { provide: ADMIN_BFF_RW_POOL, useValue: adminDb },
+          { provide: ADMIN_SUBSCRIPTION_SERVICE, useValue: lifecycle },
+          { provide: ADMIN_ORDER_SERVICE, useValue: orderService },
+        ],
+      })
+      class RenewalTestModule {}
+
+      app = await NestFactory.create(RenewalTestModule, {
+        logger: false,
+        abortOnError: false,
+      });
+      app.use((request: Request, _response: Response, next: NextFunction) => {
+        Object.assign(request, {
+          user: { id: request.header("x-test-operator") ?? OPERATOR },
+          capabilities: ["commerce:subscription.manage"],
+        });
+        next();
+      });
+      await app.listen(0, "127.0.0.1");
+      baseUrl = await app.getUrl();
+    });
+
+    afterAll(async () => {
+      try {
+        await app?.close();
+      } finally {
+        await adminDb?.end();
+      }
+    });
+
+    async function fixture() {
+      const id = randomUUID();
+      const workspaceId = await mkWorkspace();
+      await pool.query(
+        `insert into metering.subscriptions (
+           id, tenant_id, workspace_id, plan_version_id, subscription_kind,
+           cycle_unit, start_at, end_at, created_by_type, created_by_id
+         ) values ($1,$2,$3,$4,'paid','month',
+           date_trunc('day',now()),date_trunc('day',now()) + interval '60 days',
+           'operator',$5)`,
+        [id, tenantId, workspaceId, planVersionId, OPERATOR],
+      );
+      const { rows } = await pool.query<{
+        before: Date;
+        once: Date;
+        twice: Date;
+      }>(
+        `select end_at as before, end_at + interval '1 month' as once,
+                end_at + interval '1 month' + interval '1 month' as twice
+           from metering.subscriptions where id = $1`,
+        [id],
+      );
+      return { id, ...rows[0]! };
+    }
+
+    async function expectRenewals(
+      id: string,
+      endAt: Date,
+      renewals: number,
+      keyed = renewals,
+    ) {
+      const { rows } = await pool.query<{
+        end_at: Date;
+        histories: number;
+        keyed: number;
+        events: number;
+      }>(
+        `select s.end_at,
+                (select count(*)::int from metering.subscription_histories h
+                   where h.subscription_id = s.id and h.change_type = 'renewed') as histories,
+                (select count(h.renewal_request_id)::int from metering.subscription_histories h
+                   where h.subscription_id = s.id) as keyed,
+                (select count(*)::int from provisioning.webhook_deliveries d
+                   where d.workspace_id = s.workspace_id
+                     and d.event_type = 'subscription_changed') as events
+           from metering.subscriptions s where s.id = $1`,
+        [id],
+      );
+      expect(rows[0]).toEqual({
+        end_at: endAt,
+        histories: renewals,
+        keyed,
+        events: renewals,
+      });
+    }
+
+    async function post(
+      id: string,
+      renewalRequestId?: string,
+      options: { reason?: string; signal?: AbortSignal; actor?: string } = {},
+    ) {
+      const headers = new Headers({ "content-type": "application/json" });
+      if (options.actor) headers.set("x-test-operator", options.actor);
+      const response = await fetch(
+        `${baseUrl}/api/subscriptions/${id}/actions`,
+        {
+          method: "POST",
+          headers,
+          signal: options.signal ?? AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            action: "renew",
+            reason: options.reason ?? "confirmed contract renewal",
+            renewalRequestId,
+          }),
+        },
+      );
+      await response.text();
+      return response.status;
+    }
+
+    it("replays a committed renewal when the first HTTP response is lost", async () => {
+      const { id, once } = await fixture();
+      const requestId = randomUUID();
+      const checkpoint = new EventEmitter();
+      const committed = waitForEvent(checkpoint, "committed");
+      const releaseFirst = waitForEvent(checkpoint, "release");
+      const controller = new AbortController();
+      const notify = lifecycle.notifyOperatorStatusChange.bind(lifecycle);
+      const delayed = vi
+        .spyOn(lifecycle, "notifyOperatorStatusChange")
+        .mockImplementationOnce(async (...args) => {
+          await notify(...args);
+          checkpoint.emit("committed");
+          await releaseFirst;
+        });
+      const count = notices;
+      const first = post(id, requestId, {
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(10000),
+        ]),
+      }).catch((error: unknown) => error);
+      try {
+        await Promise.race([
+          committed,
+          first.then(() => {
+            throw new Error(
+              "The first response finished before the commit checkpoint",
+            );
+          }),
+        ]);
+        controller.abort();
+        expect(await first).toMatchObject({ name: "AbortError" });
+        const replay = await post(id, requestId, {
+          reason: "  confirmed contract renewal  ",
+        });
+        expect(replay).toBe(201);
+        await expectRenewals(id, once, 1);
+        expect(notices).toBe(count + 1);
+      } finally {
+        controller.abort();
+        checkpoint.emit("release");
+        delayed.mockRestore();
+      }
+    });
+
+    it("serializes concurrent copies and applies a separate confirmed renewal", async () => {
+      const { id, once, twice } = await fixture();
+      const requestId = randomUUID();
+      const copies = await Promise.all([
+        post(id, requestId),
+        post(id, requestId),
+      ]);
+      expect(copies).toEqual([201, 201]);
+      await expectRenewals(id, once, 1);
+      expect(await post(id, randomUUID())).toBe(201);
+      await expectRenewals(id, twice, 2);
+    });
+
+    it("rejects a conflicting reason and an invalid renewal request ID", async () => {
+      const { id, once } = await fixture();
+      const requestId = randomUUID();
+      expect(await post(id, "invalid")).toBe(400);
+      expect(await post(id, requestId)).toBe(201);
+      expect(await post(id, requestId, { reason: "different renewal" })).toBe(
+        409,
+      );
+      await expectRenewals(id, once, 1);
+    });
+
+    it("allows the same request ID for another operator and subscription", async () => {
+      const first = await fixture();
+      const second = await fixture();
+      const requestId = randomUUID();
+      expect(await post(first.id, requestId)).toBe(201);
+      expect(await post(second.id, requestId)).toBe(201);
+      expect(await post(first.id, requestId, { actor: randomUUID() })).toBe(
+        201,
+      );
+      await expectRenewals(first.id, first.twice, 2);
+      await expectRenewals(second.id, second.once, 1);
+    });
+
+    it("allows a retry after the first transaction rolls back its history and event", async () => {
+      const { id, before, once } = await fixture();
+      const requestId = randomUUID();
+      const apply = lifecycle.applyExternalStatusChange.bind(lifecycle);
+      const fail = vi
+        .spyOn(lifecycle, "applyExternalStatusChange")
+        .mockImplementationOnce(async (...args) => {
+          await apply(...args);
+          throw new Error(
+            "Injected failure after writing the entitlement event",
+          );
+        });
+      const count = notices;
+      try {
+        expect(await post(id, requestId)).toBe(500);
+        await expectRenewals(id, before, 0);
+        expect(notices).toBe(count);
+        expect(await post(id, requestId)).toBe(201);
+        await expectRenewals(id, once, 1);
+        expect(notices).toBe(count + 1);
+      } finally {
+        fail.mockRestore();
+      }
+    });
+
+    it("continues accepting requests from older clients without a request ID", async () => {
+      const { id, once } = await fixture();
+      expect(await post(id)).toBe(201);
+      await expectRenewals(id, once, 1, 0);
+    });
+  });
 
   describe("manual refunds under the Admin runtime role", () => {
     let adminDb: Pool;

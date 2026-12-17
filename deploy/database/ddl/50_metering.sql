@@ -91,12 +91,17 @@ CREATE TABLE metering.subscription_histories (
     remark               varchar(512),                             -- 原 operator_remark，去前缀
     client_ip            varchar(64),
     created_at           timestamptz   NOT NULL DEFAULT now(),
-    CONSTRAINT chk_subscription_histories_actor_type CHECK (actor_type IN ('system','customer','operator'))
+    renewal_request_id   uuid,
+    CONSTRAINT chk_subscription_histories_actor_type CHECK (actor_type IN ('system','customer','operator')),
+    CONSTRAINT chk_subscription_histories_renewal_request CHECK (renewal_request_id IS NULL OR (actor_type = 'operator' AND change_type = 'renewed' AND actor_id IS NOT NULL))
 );
 CREATE INDEX idx_subscription_histories_change_type ON metering.subscription_histories (change_type);
 CREATE INDEX idx_subscription_histories_created_at  ON metering.subscription_histories (created_at);
 CREATE INDEX idx_subscription_histories_subscription ON metering.subscription_histories (subscription_id);
 CREATE INDEX idx_subscription_histories_tenant_id   ON metering.subscription_histories (tenant_id);
+CREATE UNIQUE INDEX uidx_subscription_histories_renewal_request
+    ON metering.subscription_histories (subscription_id, actor_id, renewal_request_id)
+    WHERE renewal_request_id IS NOT NULL;
 
 -- ── §2.1 自动续订执行 + 催款/重试（可变工作队列，非 append-only）。成功续订同写一条 §2 history。
 --   subscription_id 域内 FK→subscriptions（内联）；tenant_id 跨 schema→tenancy.tenants（90）；

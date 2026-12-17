@@ -86,12 +86,13 @@ import type {
 } from "../types/console.types";
 
 // 写路径请求契约（前端权威）：portals/admin/src/api/admin-bff.ts submitSubscriptionOperation
-//   POST /api/subscriptions/:id/actions  body { action, reason }  → SubscriptionOperationDetailRecord。
+// POST /api/subscriptions/:id/actions returns the current subscription detail.
 type SubscriptionActionType = "renew" | "suspend" | "resume" | "cancel";
 
 interface SubscriptionActionBody {
   action?: unknown;
   reason?: unknown;
+  renewalRequestId?: unknown;
   suspendReason?: unknown;
   /**
    * 预计恢复时间（选填，ISO）。客户界面据此倒计时；不填就只显示已暂停了多久。
@@ -229,11 +230,17 @@ export class SubscriptionsRouter {
     assertCanManageSubscriptions(req);
 
     const action = parseAction(body?.action);
+    const renewalRequestId = parseRenewalRequestId(
+      action,
+      body?.renewalRequestId,
+    );
     const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
     const remark = reason.length > 0 ? reason : null;
     const suspendReason = parseSuspendReason(action, body?.suspendReason);
     const expectedResumeAt = parseExpectedResumeAt(body?.expectedResumeAt);
     const actorId = req.user?.id ?? null;
+    if (renewalRequestId && !actorId)
+      throw new ForbiddenException("Operator identity is required");
     const clientIp = extractClientIp(req);
     const subscriptionId = await this.resolveSubscriptionId(id);
 
@@ -252,6 +259,26 @@ export class SubscriptionsRouter {
       const current = rows[0];
       if (!current) {
         throw new NotFoundException(`Subscription ${id} not found`);
+      }
+
+      // Check after taking the subscription lock so a concurrent retry sees the
+      // committed history before it can extend the term.
+      if (renewalRequestId) {
+        const { rows: previous } = await client.query<{
+          remark: string | null;
+        }>(SUBSCRIPTION_RENEWAL_REQUEST_SQL, [
+          subscriptionId,
+          actorId,
+          renewalRequestId,
+        ]);
+        if (previous[0]) {
+          if (previous[0].remark !== remark)
+            throw new ConflictException(
+              "Renewal request ID was already used with a different reason",
+            );
+          await client.query("commit");
+          return this.loadSubscriptionDetail(subscriptionId);
+        }
       }
 
       const fromStatus = current.status;
@@ -293,6 +320,7 @@ export class SubscriptionsRouter {
         actorId,
         remark,
         clientIp,
+        renewalRequestId,
       ]);
 
       /*
@@ -437,6 +465,7 @@ export class SubscriptionsRouter {
           ? `预计恢复时间改为 ${expectedResumeAt}`
           : "预计恢复时间已清空",
         clientIp,
+        null,
       ]);
       await client.query("commit");
     } catch (e) {
@@ -500,6 +529,16 @@ function parseAction(raw: unknown): SubscriptionActionType {
   throw new BadRequestException(
     "Invalid subscription action (expected renew/suspend/resume/cancel)",
   );
+}
+
+function parseRenewalRequestId(
+  action: SubscriptionActionType,
+  raw: unknown,
+): string | null {
+  if (raw === undefined) return null;
+  if (action !== "renew" || typeof raw !== "string" || !UUID_RE.test(raw))
+    throw new BadRequestException("renewalRequestId must be a UUID for renew");
+  return raw;
 }
 
 /**
@@ -1217,8 +1256,13 @@ set
 where s.id = $1 and s.deleted_at is null
 `;
 
-// append-only 快照（只 insert）。$1 tenant_id / $2 subscription_id / $3 change_type /
-//   $4 from_status / $5 to_status / $6 actor_id / $7 remark / $8 client_ip。actor_type 固定 operator。
+const SUBSCRIPTION_RENEWAL_REQUEST_SQL = `
+select remark
+from metering.subscription_histories
+where subscription_id = $1 and actor_id = $2 and renewal_request_id = $3
+`;
+
+// The append-only history records the committed request alongside its effect.
 const SUBSCRIPTION_HISTORY_INSERT_SQL = `
 insert into metering.subscription_histories (
   tenant_id,
@@ -1229,8 +1273,9 @@ insert into metering.subscription_histories (
   actor_type,
   actor_id,
   remark,
-  client_ip
-) values ($1, $2, $3, $4, $5, 'operator', $6, $7, $8)
+  client_ip,
+  renewal_request_id
+) values ($1, $2, $3, $4, $5, 'operator', $6, $7, $8, $9)
 `;
 
 /**

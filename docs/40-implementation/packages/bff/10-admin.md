@@ -219,13 +219,18 @@ middleware 顺序：`auth → capabilities → router`
 // Request
 {
   action: "renew" | "suspend" | "resume" | "cancel";
-  reason: string; // 必填，至少 4 个字符
+  reason?: string;
+  renewalRequestId?: string;
+  suspendReason?: string;
+  expectedResumeAt?: string;
 }
-
-// Response 200：SubscriptionOperationDetailRecord（操作后状态）
-// Error 400：操作原因为空 / 操作不合法（如续期已取消订阅）
-// 副作用：写入 commerce.tenant_subscription_history
 ```
+
+成功响应为 HTTP 201，返回 `SubscriptionOperationDetailRecord`。暂停需提供有效的 `suspendReason`，预计恢复时间使用 ISO 格式。
+
+`renewalRequestId` 是代客续期确认的可选 UUID。Admin 列表与详情在同一次确认重试时复用该值。对同一订阅和运营者，已提交的标识与相同的原因再次到达时，只返回当前详情。原因比较前去掉首尾空白。相同标识带不同原因返回 HTTP 409，新的标识可提交下一次续期。现有调用方可继续省略标识。
+
+服务期、`metering.subscription_histories` 中的请求记录和权益变更事件在同一事务提交。客户通知沿用提交后的发送路径。上线顺序为数据库迁移、Admin BFF、Admin 门户。
 
 ---
 
