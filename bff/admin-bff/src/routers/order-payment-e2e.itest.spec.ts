@@ -419,6 +419,32 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       ),
     ).toBe(true);
 
+    const ledgerRows = await payments.listPayments(
+      req(["commerce:payment.read"]),
+    );
+    const mixedPayments = ledgerRows.filter(
+      (row) => row.billId === facts.invoice?.id,
+    );
+    expect(mixedPayments).toHaveLength(2);
+    expect(mixedPayments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          paySource: "offline",
+          paidAmount: 860,
+          billPayableAmount: 960,
+          billPaidAmount: 960,
+          reconciliationStatus: "normal",
+        }),
+        expect.objectContaining({
+          paySource: "voucher",
+          paidAmount: 100,
+          billPayableAmount: 960,
+          billPaidAmount: 960,
+          reconciliationStatus: "normal",
+        }),
+      ]),
+    );
+
     const redemptions = await pool.query<{
       kind: string;
       invoice_item_id: string | null;
@@ -1648,7 +1674,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       ]);
     });
 
-    it("keeps an independent invoice payable from the ledger", async () => {
+    it("reconciles partial, exact and excess receipts across an independent invoice", async () => {
       const invoice = await pool.query<{ id: string }>(
         `insert into billing.invoices (
            tenant_id, bill_no, bill_cycle, cycle_start_date, cycle_end_date,
@@ -1657,19 +1683,60 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
                    15, 15, 0, 'CNY', 'unpaid', 'one_off', 'system') returning id`,
         [tenantId, `INV-${randomUUID()}`],
       );
-      const payment = await pool.query<{ id: string }>(
-        `insert into billing.payments (tenant_id, bill_id, pay_order_no, pay_source, total_amount, pay_status)
-         values ($1, $2, $3, 'offline', 15, 'pending_verify') returning id`,
-        [tenantId, invoice.rows[0]!.id, `PAY-${randomUUID()}`],
-      );
-      const paid = await ledger.verifyPayment(
-        req(ledgerCaps),
-        payment.rows[0]!.id,
-        {},
-      );
-      expect(paid).toMatchObject({
+      const invoiceId = invoice.rows[0]!.id;
+      async function addPayment(amount: number) {
+        const payment = await pool.query<{ id: string }>(
+          `insert into billing.payments (tenant_id, bill_id, pay_order_no, pay_source, total_amount, pay_status)
+           values ($1, $2, $3, 'offline', $4, 'pending_verify') returning id`,
+          [tenantId, invoiceId, `PAY-${randomUUID()}`, amount],
+        );
+        return payment.rows[0]!.id;
+      }
+      async function states() {
+        const rows = await ledger.listPayments(req(ledgerCaps));
+        return Object.fromEntries(
+          rows
+            .filter((row) => row.billId === invoiceId)
+            .map((row) => [row.id, row.reconciliationStatus]),
+        );
+      }
+
+      const first = await addPayment(5);
+      const second = await addPayment(10);
+      const excess = await addPayment(1);
+      const partial = await ledger.verifyPayment(req(ledgerCaps), first, {});
+      expect(partial).toMatchObject({
         paymentStatus: "paid",
+        billPaidAmount: 5,
+        reconciliationStatus: "partial",
         transactionId: expect.any(String),
+      });
+      expect(await states()).toEqual({
+        [first]: "partial",
+        [second]: "pending_verify",
+        [excess]: "pending_verify",
+      });
+
+      const exact = await ledger.verifyPayment(req(ledgerCaps), second, {});
+      expect(exact).toMatchObject({
+        billPaidAmount: 15,
+        reconciliationStatus: "normal",
+      });
+      expect(await states()).toEqual({
+        [first]: "normal",
+        [second]: "normal",
+        [excess]: "pending_verify",
+      });
+
+      const overpaid = await ledger.verifyPayment(req(ledgerCaps), excess, {});
+      expect(overpaid).toMatchObject({
+        billPaidAmount: 16,
+        reconciliationStatus: "overpaid",
+      });
+      expect(await states()).toEqual({
+        [first]: "overpaid",
+        [second]: "overpaid",
+        [excess]: "overpaid",
       });
     });
   });

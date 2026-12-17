@@ -2282,6 +2282,14 @@
     "other": "Other",
     "saveFailed": "Could not save"
   },
+  "paymentsPage": {
+    "cashReceived": "Cash received",
+    "cashSummaryHelp": "Confirmed online and offline receipts in the loaded records, totaled by currency. Filters apply to the table.",
+    "noCashReceived": "No cash receipts",
+    "offlineAmount": "Offline {amount}",
+    "refreshFailed": "Payment confirmed. Reload the list to see updated reconciliation for the other records on this bill.",
+    "loadedLimit": "The list loads up to the 500 most recent records. Totals and filters use those records."
+  },
   "columns": {
     "currency": "Currency",
     "kind": "Type",

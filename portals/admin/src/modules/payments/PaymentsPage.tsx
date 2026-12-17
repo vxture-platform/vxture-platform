@@ -82,6 +82,43 @@ function formatCurrency(
   }).format(value);
 }
 
+/** Sum confirmed cash receipts among the records returned by the ledger. */
+function cashReceivedByCurrency(payments: PaymentOperationRecord[]) {
+  const byCurrency = new Map<string, { received: number; offline: number }>();
+  for (const payment of payments) {
+    if (
+      payment.paymentStatus !== "paid" ||
+      (payment.paySource !== "online" && payment.paySource !== "offline")
+    )
+      continue;
+    const currency = payment.currency.trim().toUpperCase();
+    const totals = byCurrency.get(currency) ?? { received: 0, offline: 0 };
+    const cents = Math.round(payment.paidAmount * 100);
+    totals.received += cents;
+    if (payment.paySource === "offline") totals.offline += cents;
+    byCurrency.set(currency, totals);
+  }
+  return [...byCurrency.entries()].sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+}
+
+function formatCashTotal(cents: number, currency: string, locale: string) {
+  const fractionDigits = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+  if (/^[A-Z]{3}$/.test(currency))
+    return new Intl.NumberFormat(locale, {
+      ...fractionDigits,
+      style: "currency",
+      currency,
+      currencyDisplay: "code",
+    }).format(cents / 100);
+  // Some legacy rows can contain free-text currency values.
+  const amount = new Intl.NumberFormat(locale, fractionDigits).format(
+    cents / 100,
+  );
+  return [currency, amount].filter(Boolean).join(" ");
+}
+
 function offlineTypeLabel(type: OrderOfflinePaymentType | null) {
   if (type === "bank_transfer") return "银行转账";
   if (type === "cash") return "现金";
@@ -492,6 +529,8 @@ function usePaymentColumns(): DataTableColumn<PaymentOperationRecord>[] {
 
 export function PaymentsPage() {
   const t = useTranslations();
+  const tPage = useTranslations("paymentsPage");
+  const locale = useLocale();
   const paySourceLabel = usePaySourceLabel();
   const tableLabels = useTableLabels();
   const tShared = useTranslations();
@@ -511,6 +550,7 @@ export function PaymentsPage() {
   const [pageSize, setPageSize] = useState<PageSize>(20);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [selectedPaymentIds, setSelectedPaymentIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -582,6 +622,7 @@ export function PaymentsPage() {
        切语言时搜索匹配的是新语言的文案。这里没有 effect 依赖它。 */
     offlineTypeFilter,
     paymentStatusFilter,
+    paySourceLabel,
     payments,
     paySourceFilter,
     query,
@@ -595,14 +636,10 @@ export function PaymentsPage() {
     (activePage - 1) * pageSize,
     activePage * pageSize,
   );
-  const paidPayments = payments.filter((item) => item.paymentStatus === "paid");
-  const paidAmount = paidPayments.reduce(
-    (sum, item) => sum + item.paidAmount,
-    0,
+  const cashTotals = useMemo(
+    () => cashReceivedByCurrency(payments),
+    [payments],
   );
-  const offlineAmount = paidPayments
-    .filter((item) => item.paySource === "offline")
-    .reduce((sum, item) => sum + item.paidAmount, 0);
   const pendingVerifyCount = payments.filter(
     (item) => item.paymentStatus === "pending_verify",
   ).length;
@@ -668,6 +705,17 @@ export function PaymentsPage() {
       setPayments((current) =>
         current.map((p) => (p.id === updated.id ? updated : p)),
       );
+      if (verifyTarget) {
+        // Verification changes the invoice totals for all of its payment records.
+        try {
+          const records = await fetchPaymentOperations();
+          setPayments(records);
+          setPaymentsTruncated(isListTruncated(records));
+          setRefreshFailed(false);
+        } catch {
+          setRefreshFailed(true);
+        }
+      }
       handleCloseDialog();
     } catch (err) {
       if (isStepUpCancelled(err)) return;
@@ -725,11 +773,26 @@ export function PaymentsPage() {
                 },
                 {
                   id: "paid-amount",
-                  help: "已收款记录的金额合计。",
+                  help: tPage("cashSummaryHelp"),
                   icon: "chart-bar",
-                  label: tShared("columns.receivedAmount"),
-                  value: formatCurrency(paidAmount, "CNY"),
-                  tags: [`线下 ${formatCurrency(offlineAmount, "CNY")}`],
+                  label: tPage("cashReceived"),
+                  value:
+                    cashTotals
+                      .map(([currency, total]) =>
+                        formatCashTotal(total.received, currency, locale),
+                      )
+                      .join(" · ") || tPage("noCashReceived"),
+                  tags: cashTotals
+                    .filter(([, total]) => total.offline !== 0)
+                    .map(([currency, total]) =>
+                      tPage("offlineAmount", {
+                        amount: formatCashTotal(
+                          total.offline,
+                          currency,
+                          locale,
+                        ),
+                      }),
+                    ),
                   tone: "success",
                 },
                 {
@@ -753,11 +816,14 @@ export function PaymentsPage() {
                 },
               ]}
             />
+            {refreshFailed ? (
+              <Banner tone="warning" title={tPage("refreshFailed")} />
+            ) : null}
             {paymentsTruncated ? (
               <Banner
                 tone="warning"
                 title="当前收款列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标收款记录，请尝试缩小筛选范围（如按状态、来源等）重新查询。"
+                description={tPage("loadedLimit")}
               />
             ) : null}
           </>
@@ -837,6 +903,8 @@ export function PaymentsPage() {
                 <option value="all">全部来源</option>
                 <option value="offline">线下</option>
                 <option value="online">线上</option>
+                <option value="voucher">{paySourceLabel("voucher")}</option>
+                <option value="balance">{paySourceLabel("balance")}</option>
                 <option value="none">{tShared("common.none")}</option>
               </NativeSelect>
               <NativeSelect

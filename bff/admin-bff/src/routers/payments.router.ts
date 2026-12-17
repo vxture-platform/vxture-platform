@@ -404,18 +404,21 @@ function normalizePaymentStatus(value: string | null): OrderPaymentStatus {
     : "pending";
 }
 
-// 对账状态派生：无独立列，由账单状态 + 支付状态 + 金额比对推导。
+// Settlement uses the invoice total, including every payment source.
 function deriveReconciliationStatus(
   payStatus: OrderPaymentStatus,
   billStatus: BillingBillStatus | null,
-  paidAmount: number,
-  payableAmount: number,
+  paymentPaidAmount: number,
+  billPaidAmount: number,
+  billPayableAmount: number,
 ): PaymentReconciliationStatus {
   if (billStatus === "cancelled") return "bill_cancelled";
   if (payStatus === "failed") return "failed";
   if (payStatus === "pending_verify") return "pending_verify";
-  if (payableAmount > 0 && paidAmount > payableAmount) return "overpaid";
-  if (payStatus === "paid" && payableAmount > 0 && paidAmount < payableAmount)
+  // Keep flagging a single overpaid record even if a legacy invoice total is stale.
+  if (Math.max(paymentPaidAmount, billPaidAmount) > billPayableAmount)
+    return "overpaid";
+  if (payStatus === "paid" && billPaidAmount < billPayableAmount)
     return "partial";
   return "normal";
 }
@@ -425,6 +428,7 @@ function mapPaymentRow(row: PaymentRow): PaymentOperationRecord {
   const paymentStatus = normalizePaymentStatus(row.pay_status);
   const paidAmount = toNumber(row.paid_amount);
   const billPayableAmount = toNumber(row.bill_payable_amount);
+  const billPaidAmount = toNumber(row.bill_paid_amount);
   return {
     id: row.id,
     paymentNo: row.pay_order_no,
@@ -440,7 +444,7 @@ function mapPaymentRow(row: PaymentRow): PaymentOperationRecord {
     billStatus,
     billType: normalizeBillType(row.bill_type),
     billPayableAmount,
-    billPaidAmount: toNumber(row.bill_paid_amount),
+    billPaidAmount,
     subscriptionId: row.subscription_id,
     orderNo: null,
     servicePlanName: null,
@@ -458,6 +462,7 @@ function mapPaymentRow(row: PaymentRow): PaymentOperationRecord {
       paymentStatus,
       billStatus,
       paidAmount,
+      billPaidAmount,
       billPayableAmount,
     ),
     transactionId: row.transaction_id,

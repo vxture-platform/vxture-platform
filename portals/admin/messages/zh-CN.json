@@ -2282,6 +2282,14 @@
     "other": "其他",
     "saveFailed": "保存失败"
   },
+  "paymentsPage": {
+    "cashReceived": "现金实收",
+    "cashSummaryHelp": "按币种汇总已加载记录中的已确认线上与线下收款。筛选只影响列表。",
+    "noCashReceived": "暂无现金实收",
+    "offlineAmount": "线下 {amount}",
+    "refreshFailed": "收款已确认，重新载入收款列表后可查看同账单其他记录的最新对账状态。",
+    "loadedLimit": "本次最多加载最新 500 条记录。汇总和筛选均以这批记录为准。"
+  },
   "columns": {
     "currency": "币种",
     "kind": "类型",
