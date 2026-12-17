@@ -18,6 +18,7 @@ printf 'SELECT 1;\n' > "$T/deploy/database/ddl/98_column_locks.sql"
 printf 'SELECT 1;\n' > "$T/deploy/database/migrations/2026-12-16-subscription-cancellation-settlement.sql"
 printf 'SELECT 2;\n' > "$T/deploy/database/migrations/2026-12-17-other.sql"
 printf 'SELECT 3;\n' > "$T/deploy/database/migrations/2026-12-17-operator-subscription-renewal-idempotency.sql"
+printf 'SELECT 4;\n' > "$T/deploy/database/migrations/2026-12-17-subscription-operator-notice-outbox.sql"
 printf 'DATABASE_URL=fixture-secret-never-print\n' > "$T/runtime/secrets/platform.env"
 
 # ===========================================================================
@@ -36,7 +37,7 @@ set -euo pipefail
 event() { printf '%s\n' "$1" >> "$FIXTURE/events"; }
 source_counts() {
   printf 'billing.orders|5\n'
-  if [[ "$N05_CUTOVER_SCOPE" == operator-renewal ]]; then
+  if [[ "$N05_CUTOVER_SCOPE" != cancellation-settlement ]]; then
     printf 'billing.subscription_cancellation_settlements|0\n'
   fi
 }
@@ -132,6 +133,9 @@ case "$1" in
             event verify
             if [[ "$N05_CUTOVER_SCOPE" == operator-renewal ]]; then
               grep -Fq 'N05_RENEWAL_SCHEMA_MISMATCH' <<<"$sql"
+            elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-outbox ]]; then
+              grep -Fq 'N05_NOTICE_SCHEMA_MISMATCH' <<<"$sql"
+              grep -Fq 'N05_NOTICE_COLUMN_ACL_MISMATCH' <<<"$sql"
             fi
             [[ "${FAIL_PHASE:-}" != verify ]]
             echo N05_SCHEMA_AND_ACL_OK
@@ -140,6 +144,9 @@ case "$1" in
             source_counts
             if [[ "$N05_CUTOVER_SCOPE" == cancellation-settlement ]]; then
               printf 'billing.subscription_cancellation_settlements|0\n'
+            elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-outbox ]]; then
+              rows=0; [[ "${FAIL_PHASE:-}" != count ]] || rows=1
+              printf 'metering.operator_subscription_notices|%s\n' "$rows"
             elif [[ "${FAIL_PHASE:-}" == count ]]; then
               printf 'metering.subscription_histories|1\n'
             fi
@@ -211,6 +218,7 @@ run_case() {
     success)
       diff -u <(printf 'stop-writers\nbackup\nrestore\nmigrate\nverify\nrestart-writer\n') \
         <(grep -E '^(stop-writers|backup|restore|migrate|verify|restart-writer)$' "$T/events")
+      grep -Fxq N05_MIGRATION_VERIFIED "$T/output"
       grep -Fxq N05_EXISTING_SERVICES_HEALTHY=10 "$T/output"
       ;;
   esac
@@ -249,3 +257,15 @@ run_case migration 13
 run_case verify 14
 run_case success 15
 run_case count 16
+
+export N05_CUTOVER_SCOPE=operator-notice-outbox
+export FIXTURE_MIGRATION=2026-12-17-subscription-operator-notice-outbox.sql
+MIGRATE_PLAN_SHA256=$(plan_hash)
+bash "$SCRIPT" --plan | grep -Fxq 'N05_MIGRATION_FILE=2026-12-17-subscription-operator-notice-outbox.sql'
+if N05_CUTOVER_SCOPE=operator-renewal bash "$SCRIPT" --plan; then exit 1; fi
+run_case target 17
+run_case restore 18
+run_case migration 19
+run_case verify 20
+run_case count 21
+run_case success 22

@@ -1697,6 +1697,7 @@ if (process.argv[2] === "--seed-catalog") {
           )?.[1];
           const productionJob = workflow.match(/^  db-init:\n([\s\S]+)$/m)?.[1];
           assert.ok(planJob && productionJob);
+          assert.match(workflow, /^          - operator-notice-outbox$/m);
           assert.match(planJob, /\$EXPECTED_SHA" == "\$GITHUB_SHA"/);
           assert.match(
             planJob,
@@ -2068,7 +2069,11 @@ if (process.argv[2] === "--seed-catalog") {
             "target=" + target,
           ];
 
-          for (const scope of ["cancellation-settlement", "operator-renewal"]) {
+          for (const scope of [
+            "cancellation-settlement",
+            "operator-renewal",
+            "operator-notice-outbox",
+          ]) {
             assert.equal(
               ok(sql(db, check, options(scope, matching))),
               "DRAIN=0:0:0",
@@ -2100,9 +2105,28 @@ if (process.argv[2] === "--seed-catalog") {
               "ALTER TABLE metering.subscription_histories ADD COLUMN renewal_request_id uuid;",
             ),
           );
+          ok(
+            sql(
+              db,
+              "CREATE SEQUENCE metering.operator_subscription_notices_position_seq;",
+            ),
+          );
+          for (const source of [check, backup]) {
+            denied(
+              sql(db, source, options("operator-notice-outbox", matching)),
+              "division by zero",
+            );
+          }
+          ok(
+            sql(
+              db,
+              "ALTER SEQUENCE metering.operator_subscription_notices_position_seq RENAME TO isolated_sequence; CREATE TABLE metering.operator_subscription_notices (id uuid);",
+            ),
+          );
           for (const scope of [
             "cancellation-settlement",
             "operator-renewal",
+            "operator-notice-outbox",
             "unknown",
           ]) {
             for (const source of [check, backup]) {
@@ -2589,6 +2613,50 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
               ok(sql("upgraded", verification)),
               "N05_SCHEMA_AND_ACL_OK",
             );
+          },
+        );
+        await t.test(
+          "operator notice verification rejects drift in queue indexes and permissions",
+          () => {
+            const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
+              "\r\n",
+              "\n",
+            );
+            const verification = script.match(
+              /^  save verify\.sql <<'OUTBOX_SQL'\n([\s\S]*?)^OUTBOX_SQL$/m,
+            )?.[1];
+            assert.ok(verification, "N05 notice verification SQL missing");
+            const expected = "N05_SCHEMA_AND_ACL_OK";
+            assert.equal(ok(sql("upgraded", verification)), expected);
+
+            // Abort each injected change when the guard rejects it.
+            const cases = [
+              [
+                "ALTER INDEX metering.idx_operator_subscription_notices_due RENAME TO bad_pending_index;",
+                "N05_NOTICE_INDEX_MISMATCH",
+              ],
+              [
+                "GRANT UPDATE (action) ON metering.operator_subscription_notices TO svc_platform_api;",
+                "N05_NOTICE_COLUMN_ACL_MISMATCH",
+              ],
+              [
+                "REVOKE UPDATE (available_at) ON metering.operator_subscription_notices FROM svc_platform_api;",
+                "N05_NOTICE_COLUMN_ACL_MISMATCH",
+              ],
+              [
+                "GRANT DELETE ON metering.operator_subscription_notices TO svc_admin_bff;",
+                "N05_NOTICE_TABLE_ACL_MISMATCH",
+              ],
+            ];
+            for (const [change, error] of cases) {
+              const injected = verification.replace(
+                /^BEGIN READ ONLY;/,
+                () => "BEGIN;\n" + change,
+              );
+              assert.notEqual(injected, verification);
+              denied(sql("upgraded", injected), error);
+            }
+            assert.equal(ok(sql("upgraded", verification)), expected);
           },
         );
         await t.test(
