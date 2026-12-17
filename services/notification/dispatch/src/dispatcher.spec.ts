@@ -25,6 +25,7 @@ function fakePool(
     languages?: Record<string, string>;
     /** 让运营镜像的写入抛：证明客户消息不受影响。 */
     mirrorFails?: boolean;
+    inboxFails?: boolean;
   } = {},
 ) {
   const inbox = new Set<string>();
@@ -77,7 +78,14 @@ function fakePool(
       });
       return { rows: [{ id: `n-${notices.length}` }], rowCount: 1 };
     }
+    if (sql.includes("select 1 from support.inbox_messages")) {
+      return {
+        rows: [],
+        rowCount: inbox.has(params.slice(0, 4).join("|")) ? 1 : 0,
+      };
+    }
     if (sql.includes("insert into support.inbox_messages")) {
+      if (opts.inboxFails) throw new Error("inbox unavailable");
       const key = [params[1], params[2], params[6], params[7]].join("|");
       if (inbox.has(key)) return { rows: [], rowCount: 0 };
       inbox.add(key);
@@ -791,5 +799,54 @@ describe("tenant-independent security notifications", () => {
       tenantId: "personal",
     });
     expect(mirrorWrites(f)).toHaveLength(0);
+  });
+});
+
+describe("durable inbox delivery outcomes", () => {
+  it("distinguishes a preference skip, a missing owner, and a failed insert", async () => {
+    const preferenceGate = { allows: vi.fn().mockResolvedValue(false) };
+    const skipped = new NotificationDispatcher(fakePool().pool, {
+      prefs: preferenceGate,
+    });
+    await expect(skipped.notifyWithInboxOutcome(input)).resolves.toBe(
+      "preference_skipped",
+    );
+    const ownerless = new NotificationDispatcher(
+      fakePool({ owner: null }).pool,
+    );
+    await expect(ownerless.notifyWithInboxOutcome(input)).resolves.toBe(
+      "no_recipients",
+    );
+    const failed = new NotificationDispatcher(
+      fakePool({ inboxFails: true }).pool,
+    );
+    await expect(failed.notifyWithInboxOutcome(input)).resolves.toBe("retry");
+  });
+
+  it("retries preference lookup failure and retains a previous inbox success without resending email", async () => {
+    const options = { emails: { "owner-1": "fixture@example.invalid" } };
+    const f = fakePool(options);
+    const prefs = {
+      allows: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("preferences unavailable"))
+        .mockResolvedValue(true),
+    };
+    const mail = {
+      send: vi.fn().mockRejectedValue(new Error("SMTP unavailable")),
+    };
+    const d = new NotificationDispatcher(f.pool, { prefs, mail });
+    await expect(d.notifyWithInboxOutcome(input)).resolves.toBe("retry");
+    expect(f.inbox.size).toBe(0);
+    await expect(d.notifyWithInboxOutcome(input)).resolves.toBe("delivered");
+    prefs.allows.mockResolvedValue(false);
+    await expect(d.notifyWithInboxOutcome(input)).resolves.toBe("delivered");
+    expect(mail.send).toHaveBeenCalledTimes(1);
+    expect(f.inbox.size).toBe(1);
+    expect(f.logs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ channel: "email", status: "failed" }),
+      ]),
+    );
   });
 });

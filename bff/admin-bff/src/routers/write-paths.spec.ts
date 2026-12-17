@@ -62,7 +62,12 @@ function makeTxClient(responder?: Responder) {
   const query = vi.fn(async (sql: string) => {
     const text = String(sql);
     calls.push(text);
-    const rows = responder?.(text.toLowerCase());
+    const lower = text.toLowerCase();
+    const rows =
+      responder?.(lower) ??
+      (lower.trim().startsWith("insert into metering.subscription_histories")
+        ? [{ id: "history-1" }]
+        : []);
     return { rows: rows ?? [] };
   });
   const client = { query, release } as unknown as PoolClient;
@@ -80,13 +85,13 @@ function makeTxClient(responder?: Responder) {
 }
 
 /**
- * 假订阅服务：本 spec 只钉写路径的前置校验与事务收尾，通知是提交之后的事。
+ * 假订阅服务：本 spec 只钉写路径的前置校验与事务收尾，通知意图在事务里登记。
  * 用 `vi.fn()` 而不是 `undefined as never`——这样「什么情况下该发、什么情况下不该发」
  * 也能在这里断言（见下面 suspend 那两条）。
  */
 function stubSubscriptions() {
   return {
-    notifyOperatorStatusChange: vi.fn(async () => undefined),
+    enqueueOperatorStatusNotice: vi.fn(async () => undefined),
     /* 批 5：裸 SQL 写完之后补跑的写完成尾（provisioning / 权益缓存失效）。 */
     applyExternalStatusChange: vi.fn(async () => undefined),
     /* 2026-09-26：续期若重起服务期，提交后把配额周期锚点拨到现在。
@@ -94,7 +99,7 @@ function stubSubscriptions() {
        与被测的行为无关。 */
     reanchorAfterPeriodRestart: vi.fn(async () => 0),
   } as unknown as ConstructorParameters<typeof SubscriptionsRouter>[2] & {
-    notifyOperatorStatusChange: ReturnType<typeof vi.fn>;
+    enqueueOperatorStatusNotice: ReturnType<typeof vi.fn>;
     applyExternalStatusChange: ReturnType<typeof vi.fn>;
     reanchorAfterPeriodRestart: ReturnType<typeof vi.fn>;
   };
@@ -244,9 +249,11 @@ describe("subscriptions runSubscriptionAction", () => {
     expect(o.rolledBack).toBe(false);
     expect(o.released).toBe(true);
     // 2026-09-25：冻结要告诉客户（此前服务被停了，客户不知道为什么、不知道找谁）。
-    expect(subs.notifyOperatorStatusChange).toHaveBeenCalledWith(
+    expect(subs.enqueueOperatorStatusNotice).toHaveBeenCalledWith(
       UUID_A,
+      "history-1",
       "suspended",
+      tx.client,
     );
   });
 
@@ -274,10 +281,12 @@ describe("subscriptions runSubscriptionAction", () => {
        （UPDATE 里那段 make_interval），所以 2026-09-28 收尾起这一档要发一条代客续期
        通知。判据因此是**动作**而不是状态转移；按状态判的话这一档永远发不出去。
        这一条仍然钉住「别把 renew 误判成 resume」：动作码必须是 renewed，且只有一条。 */
-    expect(subs.notifyOperatorStatusChange).toHaveBeenCalledTimes(1);
-    expect(subs.notifyOperatorStatusChange).toHaveBeenCalledWith(
+    expect(subs.enqueueOperatorStatusNotice).toHaveBeenCalledTimes(1);
+    expect(subs.enqueueOperatorStatusNotice).toHaveBeenCalledWith(
       UUID_A,
+      "history-1",
       "renewed",
+      tx.client,
     );
   });
 
@@ -333,7 +342,7 @@ describe("subscriptions runSubscriptionAction", () => {
     expect(
       subs.applyExternalStatusChange.mock.invocationCallOrder[0],
     ).toBeLessThan(
-      subs.notifyOperatorStatusChange.mock.invocationCallOrder[0] ?? Infinity,
+      subs.enqueueOperatorStatusNotice.mock.invocationCallOrder[0] ?? Infinity,
     );
   });
 
@@ -374,7 +383,7 @@ describe("subscriptions runSubscriptionAction", () => {
         rolledBack: true,
         released: true,
       });
-      expect(subs.notifyOperatorStatusChange).not.toHaveBeenCalled();
+      expect(subs.enqueueOperatorStatusNotice).not.toHaveBeenCalled();
       expect(orders.recordCancellationSettlement).toHaveBeenCalledTimes(
         action === "cancel" ? 1 : 0,
       );
@@ -475,9 +484,11 @@ describe("subscriptions runSubscriptionAction", () => {
     await router.runSubscriptionAction(makeReq(MANAGE), UUID_A, {
       action: "resume",
     });
-    expect(subs.notifyOperatorStatusChange).toHaveBeenCalledWith(
+    expect(subs.enqueueOperatorStatusNotice).toHaveBeenCalledWith(
       UUID_A,
+      "history-1",
       "resumed",
+      tx.client,
     );
   });
 });

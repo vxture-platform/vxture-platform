@@ -14,7 +14,7 @@
  * 客户消息第一次落库成功后，按 OPERATOR_MIRROR 再写一条运营通告（operator-mirror.ts）：
  * 一个客户事件一条、失败只记日志——owner 2026-09-28「运营端收到的信息和客户侧要完整一致」。
  */
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { PgNoticeRepository } from "@vxture/service-notice";
 import { OperatorMirror, type OperatorMirrorPort } from "./operator-mirror";
 import {
@@ -147,6 +147,16 @@ export interface NotifyResult {
   skipped: number;
 }
 
+export type InboxDeliveryOutcome =
+  | "delivered"
+  | "preference_skipped"
+  | "no_recipients"
+  | "retry";
+
+type InboxWrite = <T>(
+  write: (client: Pick<PoolClient, "query">) => Promise<T>,
+) => Promise<T>;
+
 export class NotificationDispatcher {
   private readonly mail: MailSender | null;
   private readonly sms: SmsSender | null;
@@ -181,6 +191,22 @@ export class NotificationDispatcher {
   }
 
   async notify(input: NotifyInput): Promise<NotifyResult> {
+    return (await this.dispatch(input, false)).result;
+  }
+
+  /** Report the inbox outcome independently of ancillary channel attempts. */
+  async notifyWithInboxOutcome(
+    input: NotifyInput,
+    withInboxWrite?: InboxWrite,
+  ): Promise<InboxDeliveryOutcome> {
+    return (await this.dispatch(input, true, withInboxWrite)).inbox;
+  }
+
+  private async dispatch(
+    input: NotifyInput,
+    trackInbox: boolean,
+    withInboxWrite?: InboxWrite,
+  ): Promise<{ result: NotifyResult; inbox: InboxDeliveryOutcome }> {
     const result: NotifyResult = {
       inboxCreated: 0,
       emailsSent: 0,
@@ -203,7 +229,7 @@ export class NotificationDispatcher {
     ) {
       result.skipped++;
       this.logger.warn("notification rejected: invalid account/tenant scope");
-      return result;
+      return { result, inbox: "retry" };
     }
     const recipients = await this.resolveRecipients(input);
     if (recipients.length === 0) {
@@ -211,17 +237,25 @@ export class NotificationDispatcher {
       this.logger.warn(
         `${input.templateCode} ${input.reference.type}:${input.reference.id}: no recipient (tenant ${input.tenantId} has no owner)`,
       );
-      return result;
+      return { result, inbox: "no_recipients" };
     }
     const topic = topicOf(input.templateCode);
     const absoluteLink = this.absoluteLink(input.link, security);
     let mirrored = false;
+    let inboxDelivered = false;
+    let inboxFailed = false;
 
     for (const accountId of recipients) {
+      let inboxResolved = false;
       try {
+        if (trackInbox && (await this.hasInboxMessage(input, accountId))) {
+          inboxDelivered = true;
+          result.skipped += 1;
+          continue;
+        }
         if (
           !input.mandatory &&
-          !(await this.allows(accountId, topic, "inbox"))
+          !(await this.allows(accountId, topic, "inbox", trackInbox))
         ) {
           result.skipped += 1;
           continue;
@@ -233,23 +267,29 @@ export class NotificationDispatcher {
           absoluteLink,
           recipient.locale,
         );
-        const inserted = await this.pool.query<{ id: string }>(
-          `insert into support.inbox_messages
+        const insert = (db: Pick<PoolClient, "query">) =>
+          db.query<{ id: string }>(
+            `insert into support.inbox_messages
              (tenant_id, account_id, template_code, title, body, link, reference_type, reference_id)
            values ($1, $2, $3, $4, $5, $6, $7, $8)
            on conflict on constraint uq_inbox_messages_dedupe do nothing
            returning id`,
-          [
-            input.tenantId,
-            accountId,
-            input.templateCode,
-            rendered.title.slice(0, 256),
-            rendered.body,
-            security ? absoluteLink : (input.link ?? null),
-            input.reference.type,
-            input.reference.id,
-          ],
-        );
+            [
+              input.tenantId,
+              accountId,
+              input.templateCode,
+              rendered.title.slice(0, 256),
+              rendered.body,
+              security ? absoluteLink : (input.link ?? null),
+              input.reference.type,
+              input.reference.id,
+            ],
+          );
+        const inserted = await (withInboxWrite
+          ? withInboxWrite(insert)
+          : insert(this.pool));
+        inboxResolved = true;
+        inboxDelivered = true;
         if (inserted.rowCount === 0) {
           result.skipped += 1; // 已通知过（唯一键）
           continue;
@@ -296,13 +336,38 @@ export class NotificationDispatcher {
           );
         }
       } catch (err) {
+        if (!inboxResolved) inboxFailed = true;
         result.skipped += 1;
         this.logger.warn(
           `${input.templateCode} → account ${accountId}: ${String(err)}`,
         );
       }
     }
-    return result;
+    const inbox = inboxFailed
+      ? "retry"
+      : inboxDelivered
+        ? "delivered"
+        : "preference_skipped";
+    return { result, inbox };
+  }
+
+  private async hasInboxMessage(
+    input: NotifyInput,
+    accountId: string,
+  ): Promise<boolean> {
+    const existing = await this.pool.query(
+      `select 1 from support.inbox_messages
+        where account_id = $1 and template_code = $2 and reference_type = $3 and reference_id = $4
+          and tenant_id is not distinct from $5::uuid`,
+      [
+        accountId,
+        input.templateCode,
+        input.reference.type,
+        input.reference.id,
+        input.tenantId,
+      ],
+    );
+    return existing.rowCount === 1;
   }
 
   /**
@@ -471,11 +536,13 @@ export class NotificationDispatcher {
     userId: string,
     topic: NotificationTopic,
     channel: "inbox" | "email" | "sms",
+    requirePreference = false,
   ): Promise<boolean> {
     if (!this.prefs) return true;
     try {
       return await this.prefs.allows(userId, topic, channel);
     } catch (err) {
+      if (requirePreference) throw err;
       // 偏好读不到按允许处理：宁可多发一封事务性通知，也不让偏好服务故障吞掉到期提醒。
       this.logger.warn(`preferences for ${userId} unreadable — ${String(err)}`);
       return true;

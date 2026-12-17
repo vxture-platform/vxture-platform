@@ -10,7 +10,7 @@
  *   Operator writes retain the original history and calendar-cycle SQL. On the
  *   locked connection the domain service settles the closed episode, reanchors
  *   periodic quota when the term restarts, and persists required product events.
- *   Customer notices and independent refund settlement follow a successful commit.
+ *   Customer notice snapshots commit with the action for asynchronous delivery.
  *
  *   18-schema 备忘：旧 commerce.subscription → metering.subscriptions；tenant.tenant → tenancy.tenants
  *   （展示字段迁 tenancy.tenant_profiles）；套餐取 product.plans，方案归属经 product.solution_plans
@@ -58,11 +58,7 @@ import type { ComponentRole } from "@vxture-platform/shared";
 import { extractClientIp, industryLabel } from "@vxture/core-utils";
 import { assertAnyCapability } from "../auth/capability";
 import { ADMIN_BFF_RO_POOL, ADMIN_BFF_RW_POOL } from "../tokens";
-/*
- * `ADMIN_SUBSCRIPTION_SERVICE` 早就 provide 了、连 setCustomerNotifier 都调过，此前
- * **没有任何 router 注入它**（只被 ADMIN_ORDER_SERVICE 的工厂当依赖用）——本仓最常见的
- * 那种「做了没接」。本批只借它发冻结 / 恢复 / 代客续期通知；写路径归一见文件里那段已知缺口注释。
- */
+// ⚠️ 跨层引用: Compose the subscription transaction and its domain hooks.
 import {
   ADMIN_ORDER_SERVICE,
   ADMIN_SUBSCRIPTION_SERVICE,
@@ -244,10 +240,6 @@ export class SubscriptionsRouter {
     const clientIp = extractClientIp(req);
     const subscriptionId = await this.resolveSubscriptionId(id);
 
-    /* 提交成功后要发的那条通知（冻结 / 恢复 / 代客续期）。在事务外发：通知发不出去不该
-       回滚一次已经生效的运营动作，而事务里也没有它的位置（notify 会打网络）。
-       隔离在服务层那一侧（`SubscriptionService.emit` 吞异常只记日志），三档同一条路。 */
-    let notify: "suspended" | "resumed" | "renewed" | null = null;
     const client = await this.rwPool.connect();
     try {
       await client.query("begin");
@@ -311,17 +303,20 @@ export class SubscriptionsRouter {
         action,
       ]);
 
-      await client.query(SUBSCRIPTION_HISTORY_INSERT_SQL, [
-        current.tenant_id,
-        subscriptionId,
-        ACTION_CHANGE_TYPE[action],
-        fromStatus,
-        toStatus,
-        actorId,
-        remark,
-        clientIp,
-        renewalRequestId,
-      ]);
+      const history = await client.query<{ id: string }>(
+        SUBSCRIPTION_HISTORY_INSERT_SQL,
+        [
+          current.tenant_id,
+          subscriptionId,
+          ACTION_CHANGE_TYPE[action],
+          fromStatus,
+          toStatus,
+          actorId,
+          remark,
+          clientIp,
+          renewalRequestId,
+        ],
+      );
 
       /*
        * 暂停 episode（2026-09-25，原因轴）：判据是**状态转移**，不是动作名。
@@ -380,26 +375,26 @@ export class SubscriptionsRouter {
           reanchorPools,
         },
       );
-      await client.query("commit");
-
-      /*
-       * 冻结 / 恢复通知（2026-09-25，批 2）：此前客户服务被停了不知为何、恢复了也不知道。
-       * 只认真正发生了状态变化的那一次（幂等重放时 fromStatus === toStatus，不再发）。
-       *
-       * 代客续期（2026-09-28 收尾）判的是**动作**，不是状态转移——这一点与上面两档相反，
-       * 也正是这一档此前落空的原因：续期把状态置回 active，而绝大多数续期本来就在 active
-       * 上做，`fromStatus !== toStatus` 恒假。真正变了的是**服务期**（UPDATE 里那段
-       * make_interval），所以只要 renew 走到这里，客户就该知道续到了哪天。
-       * 模板另立一条（`subscription.renewed_by_operator`）：自助续费那条的正文要说实付
-       * 金额，而代客续期没有订单、没有付款。perpetual 周期没有新的到期日可说，那一档由
-       * 服务层按 endAt 收掉（见 notifyOperatorStatusChange）。
-       */
-      if (action === "renew") {
-        notify = "renewed";
-      } else if (fromStatus !== toStatus) {
-        if (toStatus === "suspended") notify = "suspended";
-        else if (action === "resume") notify = "resumed";
+      // Renewal changes the term even when the state stays active.
+      const notice =
+        action === "renew"
+          ? "renewed"
+          : fromStatus !== toStatus && action !== "cancel"
+            ? action === "suspend"
+              ? "suspended"
+              : "resumed"
+            : null;
+      if (notice) {
+        if (!history.rows[0])
+          throw new Error("Missing operator subscription history");
+        await this.subscriptions.enqueueOperatorStatusNotice(
+          subscriptionId,
+          history.rows[0].id,
+          notice,
+          client,
+        );
       }
+      await client.query("commit");
     } catch (e) {
       await client.query("rollback");
       throw e;
@@ -407,13 +402,6 @@ export class SubscriptionsRouter {
       client.release();
     }
 
-    // Non-cancellation notices follow the committed transition.
-    if (notify) {
-      await this.subscriptions.notifyOperatorStatusChange(
-        subscriptionId,
-        notify,
-      );
-    }
     return this.loadSubscriptionDetail(subscriptionId);
   }
 
@@ -1276,6 +1264,7 @@ insert into metering.subscription_histories (
   client_ip,
   renewal_request_id
 ) values ($1, $2, $3, $4, $5, 'operator', $6, $7, $8, $9)
+returning id
 `;
 
 /**

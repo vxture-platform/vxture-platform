@@ -103,6 +103,33 @@ CREATE UNIQUE INDEX uidx_subscription_histories_renewal_request
     ON metering.subscription_histories (subscription_id, actor_id, renewal_request_id)
     WHERE renewal_request_id IS NOT NULL;
 
+-- Operator subscription notices contain the immutable snapshot and worker state.
+CREATE TABLE metering.operator_subscription_notices (
+    history_id          uuid PRIMARY KEY REFERENCES metering.subscription_histories(id) ON DELETE CASCADE,
+    position            bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+    subscription_id     uuid NOT NULL,
+    tenant_id           uuid NOT NULL,
+    action              varchar(16) NOT NULL CHECK (action IN ('renewed', 'suspended', 'resumed')),
+    product_name        text NOT NULL,
+    plan_name           text NOT NULL,
+    end_at              timestamptz,
+    created_at          timestamptz NOT NULL DEFAULT clock_timestamp(),
+    available_at        timestamptz NOT NULL DEFAULT clock_timestamp(),
+    attempt_count       integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    outcome             varchar(24) NOT NULL DEFAULT 'pending' CHECK (
+        outcome IN ('pending', 'delivered', 'preference_skipped', 'no_recipients')
+    ),
+    completed_at        timestamptz,
+    CONSTRAINT chk_operator_subscription_notice_result CHECK (
+        (outcome = 'pending') = (completed_at IS NULL)
+    ),
+    CONSTRAINT chk_operator_subscription_notice_term CHECK (action <> 'renewed' OR end_at IS NOT NULL)
+);
+CREATE INDEX idx_operator_subscription_notices_due
+    ON metering.operator_subscription_notices (available_at, position) WHERE outcome = 'pending';
+CREATE INDEX idx_operator_subscription_notices_order
+    ON metering.operator_subscription_notices (subscription_id, position) WHERE outcome = 'pending';
+
 -- ── §2.1 自动续订执行 + 催款/重试（可变工作队列，非 append-only）。成功续订同写一条 §2 history。
 --   subscription_id 域内 FK→subscriptions（内联）；tenant_id 跨 schema→tenancy.tenants（90）；
 --   result_transaction_id→billing.transactions、result_invoice_id→billing.invoices（均见 90）。

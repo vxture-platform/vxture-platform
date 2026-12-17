@@ -1,19 +1,10 @@
 /**
- * subscription-operator-renew-notify.spec.ts — 运营代客续期要告诉客户（2026-09-28 收尾）。
+ * Verifies transactional customer notice scheduling for Admin subscription actions.
  * @package @vxture/bff-admin
- *
- * 缺口的形状是「守卫只长在一条分支」：`notify` 这个变量的类型此前只有
- * `"suspended" | "resumed"`，赋值也只发生在那两条分支上，于是 renew 一路静默——而客户
- * 自助续费与自动续费两条路（order.service 履约）一直在发。
- *
- * 这一组钉的是**路由的判据**，不是文案：
- *   1. renew 发**一条**通知，动作码是 "renewed"（不是 "resumed"，也不是发两条）；
- *   2. 判据是**动作**而不是状态转移 —— 续期把状态置回 active，而绝大多数续期本来就在
- *      active 上做，`fromStatus !== toStatus` 恒假。按状态判的话这一档永远发不出去；
- *   3. 通知在 **commit 之后**才发：所以它不可能回滚一次已经生效的续期（发不出去那一半
- *      的隔离在服务层，见 @vxture/service-subscription 的 operator-renew-notify.spec）；
- *   4. suspend / resume / cancel 三档行为不变 —— 尤其 cancel：它的客户消息由
- *      `recordCancellationSettlement`（三态退订模板）发，这里**一条都不该发**，否则同一件事两条。
+ * @layer Application
+ * @category test
+ * @author AI-Generated
+ * @date 2026-12-17
  */
 import { describe, it, expect, vi } from "vitest";
 import type { Pool, PoolClient } from "pg";
@@ -49,7 +40,7 @@ interface HarnessOptions {
 
 function harness(options: HarnessOptions = {}) {
   const status = options.status ?? "active";
-  /** 事务里已经跑过的语句；notify 被调用的那一刻抄一份，用来证明「发在 commit 之后」。 */
+  // Capture the transaction state at the time of enqueue.
   const txCalls: string[] = [];
   const query = vi.fn(async (sql: string) => {
     const text = String(sql).trim().toLowerCase();
@@ -72,6 +63,9 @@ function harness(options: HarnessOptions = {}) {
         ],
       };
     }
+    if (text.startsWith("insert into metering.subscription_histories")) {
+      return { rows: [{ id: "history-1" }] };
+    }
     if (/update metering\.subscription_suspensions/.test(text)) {
       return { rows: [{ id: "episode-1", auto_renew_before: true }] };
     }
@@ -83,9 +77,9 @@ function harness(options: HarnessOptions = {}) {
     query: vi.fn(async () => ({ rows: [], rowCount: 0 })),
   } as unknown as Pool;
 
-  const txCallsWhenNotified: string[][] = [];
-  const notifyOperatorStatusChange = vi.fn(async () => {
-    txCallsWhenNotified.push([...txCalls]);
+  const txCallsWhenEnqueued: string[][] = [];
+  const enqueueOperatorStatusNotice = vi.fn(async () => {
+    txCallsWhenEnqueued.push([...txCalls]);
   });
   const recordCancellationSettlement = vi.fn(async () => undefined);
   const complete = vi.fn(async () => {
@@ -93,7 +87,7 @@ function harness(options: HarnessOptions = {}) {
   });
   const subscriptions = {
     applyExternalStatusChange: complete,
-    notifyOperatorStatusChange,
+    enqueueOperatorStatusNotice,
     settleSuspensionExtension: vi.fn(async () => 0),
     reanchorAfterPeriodRestart: vi.fn(async () => 0),
   } as unknown as SubscriptionService;
@@ -112,10 +106,11 @@ function harness(options: HarnessOptions = {}) {
   return {
     router,
     complete,
-    notify: notifyOperatorStatusChange,
+    notify: enqueueOperatorStatusNotice,
     recordCancellationSettlement,
+    client,
     txCalls,
-    txCallsWhenNotified,
+    txCallsWhenEnqueued,
   };
 }
 
@@ -136,7 +131,12 @@ describe("运营代客续期 → 客户通知", () => {
     await run(h, { action: "renew", reason: "合同已续签" });
 
     expect(h.notify).toHaveBeenCalledTimes(1);
-    expect(h.notify).toHaveBeenCalledWith(SUB_ID, "renewed");
+    expect(h.notify).toHaveBeenCalledWith(
+      SUB_ID,
+      "history-1",
+      "renewed",
+      expect.anything(),
+    );
   });
 
   it("状态一点没变也要发 —— 判据是动作，不是状态转移", async () => {
@@ -147,7 +147,12 @@ describe("运营代客续期 → 客户通知", () => {
     await run(h, { action: "renew" });
 
     expect(h.notify).toHaveBeenCalledTimes(1);
-    expect(h.notify).toHaveBeenCalledWith(SUB_ID, "renewed");
+    expect(h.notify).toHaveBeenCalledWith(
+      SUB_ID,
+      "history-1",
+      "renewed",
+      expect.anything(),
+    );
   });
 
   it("冻结中续期发的是 renewed，不是 resumed（别把两件事混成一件）", async () => {
@@ -156,17 +161,34 @@ describe("运营代客续期 → 客户通知", () => {
     await run(h, { action: "renew", reason: "合同已续签" });
 
     expect(h.notify).toHaveBeenCalledTimes(1);
-    expect(h.notify).toHaveBeenCalledWith(SUB_ID, "renewed");
+    expect(h.notify).toHaveBeenCalledWith(
+      SUB_ID,
+      "history-1",
+      "renewed",
+      expect.anything(),
+    );
   });
 
-  it("通知发在 commit 之后 —— 它不可能回滚一次已经生效的续期", async () => {
+  it("enqueues the notice between history and commit on the same client", async () => {
     const h = harness();
 
     await run(h, { action: "renew" });
 
-    expect(h.txCallsWhenNotified).toHaveLength(1);
-    expect(h.txCallsWhenNotified[0]).toContain("commit");
-    expect(h.txCallsWhenNotified[0]).not.toContain("rollback");
+    expect(h.txCallsWhenEnqueued).toHaveLength(1);
+    expect(h.txCallsWhenEnqueued[0]).not.toContain("commit");
+    expect(
+      h.txCallsWhenEnqueued[0]?.some((sql) =>
+        sql.startsWith("insert into metering.subscription_histories"),
+      ),
+    ).toBe(true);
+    expect(h.notify).toHaveBeenCalledWith(
+      SUB_ID,
+      "history-1",
+      "renewed",
+      h.client,
+    );
+    expect(h.txCalls.at(-1)).toBe("commit");
+    expect(h.txCallsWhenEnqueued[0]).not.toContain("rollback");
   });
 
   it("事务回滚 → 一条不发（续期没发生，就没有可通知的事）", async () => {
@@ -188,12 +210,22 @@ describe("运营代客续期 → 客户通知", () => {
       suspendReason: "platform_ops",
     });
     expect(s.notify).toHaveBeenCalledTimes(1);
-    expect(s.notify).toHaveBeenCalledWith(SUB_ID, "suspended");
+    expect(s.notify).toHaveBeenCalledWith(
+      SUB_ID,
+      "history-1",
+      "suspended",
+      expect.anything(),
+    );
 
     const r = harness({ status: "suspended" });
     await run(r, { action: "resume", reason: "复核完成" });
     expect(r.notify).toHaveBeenCalledTimes(1);
-    expect(r.notify).toHaveBeenCalledWith(SUB_ID, "resumed");
+    expect(r.notify).toHaveBeenCalledWith(
+      SUB_ID,
+      "history-1",
+      "resumed",
+      expect.anything(),
+    );
   });
 
   it("退订仍然只走结算：这里一条不发，退订通知由恢复作业派发", async () => {

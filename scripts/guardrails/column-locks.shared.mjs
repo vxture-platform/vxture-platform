@@ -80,6 +80,14 @@ export const EXTRA_ANCHOR = new Set([
   "promotion.voucher_events.reason",
   "promotion.voucher_events.metadata",
   "metering.token_usage_idempotencies.end_user_id",
+  // The worker may only advance an operator notice's delivery state.
+  "metering.operator_subscription_notices.position",
+  "metering.operator_subscription_notices.subscription_id",
+  "metering.operator_subscription_notices.tenant_id",
+  "metering.operator_subscription_notices.action",
+  "metering.operator_subscription_notices.product_name",
+  "metering.operator_subscription_notices.plan_name",
+  "metering.operator_subscription_notices.end_at",
   "metering.subscription_histories.renewal_request_id",
   // A deletion request retains its original owner and request timestamp.
   "account.lifecycle_operations.user_id",

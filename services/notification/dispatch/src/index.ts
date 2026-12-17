@@ -1,5 +1,6 @@
 export {
   NotificationDispatcher,
+  type InboxDeliveryOutcome,
   type MailSender,
   type NotificationDispatcherOptions,
   type NotifyInput,

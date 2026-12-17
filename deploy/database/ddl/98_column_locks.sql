@@ -788,6 +788,19 @@ REVOKE UPDATE ON product.edge_route_control FROM platform_svc;
 REVOKE UPDATE ON product.edge_route_nodes FROM platform_svc;
 GRANT UPDATE(applied_revision,applied_digest,status,error_code,heartbeat_at,probe_ok,probe_at,updated_at) ON product.edge_route_nodes TO svc_product_edge;
 
+-- Admin records the snapshot. The worker may only advance the delivery state.
+REVOKE UPDATE ON metering.operator_subscription_notices FROM platform_svc;
+REVOKE DELETE ON metering.operator_subscription_notices FROM platform_svc;
+REVOKE ALL ON metering.operator_subscription_notices
+  FROM svc_auth_bff, svc_console_bff, svc_admin_bff, svc_platform_api;
+REVOKE ALL ON SEQUENCE metering.operator_subscription_notices_position_seq
+  FROM svc_auth_bff, svc_console_bff, svc_admin_bff, svc_platform_api, platform_svc;
+GRANT SELECT, INSERT ON metering.operator_subscription_notices TO platform_svc;
+GRANT INSERT ON metering.operator_subscription_notices TO svc_admin_bff;
+GRANT SELECT ON metering.operator_subscription_notices TO svc_platform_api, reporting_ro;
+GRANT UPDATE (available_at, attempt_count, outcome, completed_at) ON metering.operator_subscription_notices TO platform_svc;
+GRANT UPDATE (available_at, attempt_count, outcome, completed_at) ON metering.operator_subscription_notices TO svc_platform_api;
+
 -- Keep the cancellation inputs immutable. Only the recovery worker advances the record.
 REVOKE UPDATE, DELETE ON billing.subscription_cancellation_settlements
   FROM platform_svc, svc_platform_api, svc_admin_bff, svc_console_bff;

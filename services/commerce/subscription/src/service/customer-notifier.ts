@@ -69,9 +69,7 @@ export const CUSTOMER_NOTIFICATION_TEMPLATES = [
   "addon.expiring_soon",
   "addon.exhausted",
   "addon.expired",
-  /* 2026-09-28 收尾：运营代客续期。写入方在本包——`notifyOperatorStatusChange` 的第三
-     档（admin-bff 的裸 SQL 事务提交后调它）。不复用 `subscription.renewed`：那条的正文
-     要说实付金额，而代客续期没有订单、没有付款。 */
+  // Operator renewal has no payment. Its notice uses the committed term snapshot.
   "subscription.renewed_by_operator",
   /* 2026-09-28 收尾：产品升级维护的暂停。写入方在本包——`sweepProductMaintenance` 的第 1
      段（进窗口）。人工暂停仍发 `subscription.suspended`（那条的「联系客服」对人工暂停是

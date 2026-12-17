@@ -74,6 +74,7 @@ type Episode = {
 type State = {
   row: ReturnType<typeof rowFixture>;
   history: unknown[][];
+  notices: unknown[][];
   episodes: Episode[];
   pools: {
     id: string;
@@ -125,6 +126,7 @@ function build(
       cycle_count: options.cycleCount ?? 1,
     },
     history: [],
+    notices: [],
     episodes:
       status === "suspended" && options.episode !== false
         ? [
@@ -276,7 +278,20 @@ function build(
       expect(values[5]).toBe(ACTOR);
       expect(sql).toContain("'operator'");
       pending.history.push(values);
+      return { rows: [{ id: "history-new" }], rowCount: 1 };
+    }
+    if (sql.startsWith("insert into metering.operator_subscription_notices")) {
+      expect(values.slice(0, 3)).toEqual(["history-new", ID, TENANT]);
+      pending.notices.push(values);
       return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith("select s.id, s.tenant_id, s.end_at")) {
+      return {
+        rows: [
+          { ...pending.row, plan_name: "Pro", product_name: "Test product" },
+        ],
+        rowCount: 1,
+      };
     }
     if (sql.startsWith("insert into metering.subscription_suspensions")) {
       if (pending.episodes.some((e) => e.resumed_at === null))
@@ -452,15 +467,6 @@ function build(
     { deliveryFailed: vi.fn() },
   );
   const service = new SubscriptionService(repo, provisioning);
-  const notices: State[] = [];
-  const notifier = {
-    notify: vi.fn(async () => {
-      expect(pending).toBeNull();
-      expect(commitCount).toBe(1);
-      notices.push(structuredClone(committed));
-    }),
-  };
-  service.setCustomerNotifier(notifier);
   const settlements: State[] = [];
   // Capture the pre-cancellation state and the transaction used to record the intent.
   const recordCancellationSettlement = vi.fn(async (writer: PoolClient) => {
@@ -535,8 +541,6 @@ function build(
     commands,
     faults,
     baseline,
-    notifier,
-    notices,
     recordCancellationSettlement,
     settlements,
     state: () => committed,
@@ -605,7 +609,7 @@ describe("operator action and required product outbox atomicity", () => {
           END.getTime() + 172_800_000,
         );
         expect(h.state().row.auto_renew).toBe(true);
-        expect(h.notices[0]?.row.end_at).toEqual(h.state().row.end_at);
+        expect(h.state().notices[0]?.[6]).toEqual(h.state().row.end_at);
       }
       if (action === "suspend") {
         expect(h.state().row.auto_renew).toBe(false);
@@ -619,9 +623,7 @@ describe("operator action and required product outbox atomicity", () => {
           }),
         );
       }
-      expect(h.notifier.notify).toHaveBeenCalledTimes(
-        action === "cancel" ? 0 : 1,
-      );
+      expect(h.state().notices).toHaveLength(action === "cancel" ? 0 : 1);
       expect(h.recordCancellationSettlement).toHaveBeenCalledTimes(
         action === "cancel" ? 1 : 0,
       );
@@ -639,6 +641,8 @@ describe("operator action and required product outbox atomicity", () => {
       "delivery-2",
       "commit",
     ];
+    if (action !== "cancel")
+      failures.push("insert into metering.operator_subscription_notices");
     if (action === "suspend")
       failures.push("insert into metering.subscription_suspensions");
     if (action === "resume")
@@ -674,7 +678,7 @@ describe("operator action and required product outbox atomicity", () => {
           expect(h.commands).not.toContain("commit");
         }
         expect(h.client.release).toHaveBeenCalledOnce();
-        expect(h.notifier.notify).not.toHaveBeenCalled();
+        expect(h.state().notices).toEqual([]);
         expect(h.recordCancellationSettlement).toHaveBeenCalledTimes(
           action === "cancel" && !failure.includes("for update") ? 1 : 0,
         );
@@ -828,7 +832,7 @@ describe("operator term and protection regression", () => {
     h.faults.sql = "update metering.quota_pools";
     await expect(h.run()).rejects.toThrow("injected SQL failure");
     expect(h.state()).toEqual(h.baseline);
-    expect(h.notifier.notify).not.toHaveBeenCalled();
+    expect(h.state().notices).toEqual([]);
     h.faults.sql = "";
     await h.run();
     expect(h.state().pools[0]?.anchor).toEqual(NOW);
@@ -844,7 +848,7 @@ describe("operator term and protection regression", () => {
         p.id === "periodic" ? { ...p, anchor: NOW } : p,
       ),
     );
-    expect(h.notifier.notify).not.toHaveBeenCalled();
+    expect(h.state().notices).toEqual([]);
   });
   it.each(["day", "week", "month", "year"])(
     "retains the database calendar-cycle %s renewal SQL",

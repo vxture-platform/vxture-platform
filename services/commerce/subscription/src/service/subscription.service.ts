@@ -13,6 +13,11 @@ import {
   type SubscriptionStatus,
 } from "@vxture-platform/shared";
 import {
+  enqueueOperatorSubscriptionNotice,
+  type OperatorSubscriptionNotice,
+  type OperatorSubscriptionNoticeAction,
+} from "../repository/operator-subscription-notice.repository";
+import {
   PgSubscriptionRepository,
   type NotifyDisplay,
 } from "../repository/pg-subscription.repository";
@@ -108,22 +113,9 @@ function heldCoverage(status: string): boolean {
   return cls === "held";
 }
 
-/**
- * 运营代客动作的三档（`notifyOperatorStatusChange` 的入参）。
- *
- * 导出是为了让 `.d.ts` 能指名这个联合（本类型不进包 barrel，调用方传字面量即可）。
- */
-export type OperatorSubscriptionAction = "suspended" | "resumed" | "renewed";
-
-/**
- * 动作 → 客户模板。用 `Record` 而不是三目：加一档忘了配模板**编译不过**，不会静默
- * 落进某个兜底（与 dispatch 侧 TOPIC_OF 同一手法）。
- *
- * 续期这一档另立模板码：`subscription.renewed` 的正文要说「实付 {{amount}}」，而代客
- * 续期是订阅侧的直接动作，没有订单也没有付款——那个字段没有诚实的值可填。
- */
+/** Customer templates for the three operator actions with a notice. */
 const OPERATOR_ACTION_TEMPLATE: Record<
-  OperatorSubscriptionAction,
+  OperatorSubscriptionNoticeAction,
   CustomerNotifyInput["templateCode"]
 > = {
   suspended: "subscription.suspended",
@@ -1215,31 +1207,47 @@ export class SubscriptionService {
   }
 
   /**
-   * 运营代客动作的通知（2026-09-25 冻结 / 恢复；2026-09-28 收尾补上续期）。
-   *
-   * 这三个动作今天走的是 admin-bff 里那条裸 SQL 事务（`subscriptions.router`），不经本
-   * service，所以拿不到 `updateSubscription` 的写完成尾。客户那边的后果是：服务被停了，
-   * 不知道为什么、不知道找谁；恢复了也不知道；**代客续期同样一句话都收不到**，而自助
-   * 续费与自动续费两条路一直在发。这里只补「告诉客户」那一半——事务提交后调用，发不
-   * 出去只记日志（`emit` 吞异常）：运营动作已经生效，通知失败不该让那个请求失败，更
-   * 不该回滚它。
-   *
-   * 把那条写路径整体搬进 service（顺带拿到 transition hooks 与退订结算）是批 4 的事：
-   * 那一批必须动它，改动与风险才配得上。
+   * Save the post-action snapshot using the caller's transaction and subscription lock.
+   * A perpetual renewal has no new end date to announce.
    */
-  async notifyOperatorStatusChange(
+  async enqueueOperatorStatusNotice(
     subscriptionId: string,
-    action: OperatorSubscriptionAction,
+    historyId: string,
+    action: OperatorSubscriptionNoticeAction,
+    client: PoolClient,
   ): Promise<void> {
-    await this.emit(`${action} ${subscriptionId}`, async () => {
-      const d = await this.repo.getNotifyDisplay(subscriptionId);
-      if (!d) return null;
-      /* 续期而**没有新的到期日**：只可能是 perpetual 周期（那条 UPDATE 的 end_at 分支
-         明确跳过它），这一次续期没有挪动任何一个日子。「新周期至 —」不是一句话，宁可
-         不发；冻结 / 恢复两档不受此限——它们说的是服务在不在，与到期日无关。 */
-      if (action === "renewed" && d.endAt === null) return null;
-      return this.subscriptionNotice(OPERATOR_ACTION_TEMPLATE[action], d);
+    const display = await this.repo.getNotifyDisplay(subscriptionId, client);
+    if (!display)
+      throw new Error("Operator subscription notice has no display snapshot");
+    if (action === "renewed" && display.endAt === null) return;
+    await enqueueOperatorSubscriptionNotice(client, {
+      historyId,
+      subscriptionId,
+      tenantId: display.tenantId,
+      action,
+      productName: display.productName,
+      planName: display.planName,
+      endAt: display.endAt,
     });
+  }
+
+  /** Use the original action's snapshot and an event-specific inbox reference. */
+  operatorStatusNotice(
+    notice: OperatorSubscriptionNotice,
+  ): CustomerNotifyInput {
+    return {
+      ...this.subscriptionNotice(OPERATOR_ACTION_TEMPLATE[notice.action], {
+        id: notice.subscriptionId,
+        tenantId: notice.tenantId,
+        endAt: notice.endAt,
+        productName: notice.productName,
+        planName: notice.planName,
+      }),
+      reference: {
+        type: "subscription",
+        id: `${notice.subscriptionId}:${notice.historyId}`,
+      },
+    };
   }
 
   /**
