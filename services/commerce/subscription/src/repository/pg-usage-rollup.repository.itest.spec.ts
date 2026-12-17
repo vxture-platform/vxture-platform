@@ -25,6 +25,7 @@
  * Gated(需要一个已建库的平台 DB):
  *   SUBSCRIPTION_ITEST=1 DATABASE_URL=postgresql://... pnpm test
  */
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import {
@@ -175,6 +176,77 @@ describe.skipIf(!RUN)("usage rollup · 会话 TimeZone ≠ UTC(真库)", () => {
       expect(shown.rows[0]?.TimeZone).toBe("Asia/Shanghai");
     } finally {
       await pool.end();
+    }
+  });
+
+  it("rolls up in-window workspace usage when product operations share the ledger", async () => {
+    const metric = `rollup.scope.${randomUUID()}`;
+    await admin.query(
+      `insert into metering.cost_subjects (kind, product_id, environment, enabled)
+       values ('product_operations', $1, 'stable', true)
+       on conflict (product_id, environment) do nothing`,
+      [PRODUCT],
+    );
+    await admin.query(
+      `with reference as (select date_trunc('hour', now(), 'UTC') as hour)
+       insert into metering.usage_events
+         (workspace_id, product_id, metric_key, total_amount, cost_subject_id, amount_scale, created_at)
+       select $1::uuid, $2::uuid, $3, entry.amount, null::uuid, 0, reference.hour - entry.age
+         from reference
+         cross join (values (3, interval '24 hours'), (4, interval '24 hours 10 minutes'),
+                            (11, interval '28 hours')) as entry(amount, age)
+       union all
+       select null::uuid, $2::uuid, $3, 160000000, subject.id, 6, reference.hour - interval '24 hours'
+         from reference
+         join metering.cost_subjects subject
+           on subject.product_id = $2 and subject.environment = 'stable'`,
+      [WORKSPACE, PRODUCT, metric],
+    );
+    const runtime = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      options: "-c role=svc_platform_api -c timezone=Asia/Shanghai",
+      max: 1,
+    });
+    try {
+      const repo = new PgUsageRollupRepository(runtime);
+      const snapshot = async () =>
+        (
+          await admin.query<{
+            hours: number;
+            hour_total: string;
+            day_total: string;
+          }>(
+            `select count(*)::int as hours, sum(total_amount)::text as hour_total,
+                  (select sum(total_amount)::text from metering.usage_summary_days
+                    where workspace_id = $1 and product_id = $2 and metric_key = $3) as day_total
+             from metering.usage_summary_hours
+            where workspace_id = $1 and product_id = $2 and metric_key = $3`,
+            [WORKSPACE, PRODUCT, metric],
+          )
+        ).rows[0];
+      expect((await runtime.query("select current_user as role")).rows).toEqual(
+        [{ role: "svc_platform_api" }],
+      );
+      await repo.rollup();
+      const first = await snapshot();
+      // The in-window events straddle two UTC buckets. The older event is outside the pass.
+      expect(first).toEqual({ hours: 2, hour_total: "7", day_total: "7" });
+      await repo.rollup();
+      expect(await snapshot()).toEqual(first);
+      const facts = await admin.query(
+        `select (workspace_id is null) as operations, count(*)::int as facts,
+                sum(total_amount)::text as total
+           from metering.usage_events
+          where product_id = $1 and metric_key = $2
+          group by 1 order by 1`,
+        [PRODUCT, metric],
+      );
+      expect(facts.rows).toEqual([
+        { operations: false, facts: 3, total: "18" },
+        { operations: true, facts: 1, total: "160000000" },
+      ]);
+    } finally {
+      await runtime.end();
     }
   });
 });
