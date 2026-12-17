@@ -1,5 +1,5 @@
 /**
- * voucher-admin.mjs - Isolated Admin action authorization and voucher acceptance.
+ * voucher-admin.mjs - Isolated Admin authorization and commerce database acceptance.
  * @package vxture-platform
  * @layer Application
  * @category test
@@ -21,6 +21,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readdirSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
+
+const args = process.argv.slice(2);
+const commerceDb = args.length === 1 && args[0] === "--commerce-db";
+if (args.length && !commerceDb) {
+  console.error("Usage: node scripts/tests/voucher-admin.mjs [--commerce-db]");
+  process.exit(2);
+}
 
 // ============================================================================
 // Only basic process settings survive; no existing database, Redis or secrets.
@@ -44,8 +51,23 @@ const id =
   new Date().toISOString().replaceAll(/[:.]/g, "-") +
   "-" +
   randomUUID().slice(0, 8);
-const output = join(root, "output/voucher-admin", id);
+const outputName = commerceDb ? "commerce-db-ci" : "voucher-admin";
+const output = join(root, "output", outputName, id);
 mkdirSync(output, { recursive: true });
+const commerceSuites = [
+  {
+    name: "wallet-balance",
+    file: "src/routers/order-wallet-balance.itest.spec.ts",
+    flag: "WALLET_BALANCE_ITEST",
+    marker: "S07_R2B",
+  },
+  {
+    name: "voucher-subscription",
+    file: "src/routers/voucher-subscription.itest.spec.ts",
+    flag: "VOUCHER_SUBSCRIPTION_ITEST",
+    marker: "S07_R2C2",
+  },
+];
 const scope = {
   files: [
     {
@@ -111,6 +133,9 @@ const scope = {
     {
       path: "packages/core/config/src/schemas/auth.schema.spec.ts",
     },
+    ...(commerceDb
+      ? commerceSuites.map(({ file }) => ({ path: "bff/admin-bff/" + file }))
+      : []),
   ],
 };
 const fingerprint = () =>
@@ -125,17 +150,19 @@ const fingerprint = () =>
     ]),
   );
 const report = {
-  batch: "S07-R3b",
+  batch: commerceDb ? "commerce-db" : "S07-R3b",
   runId: id,
   startedAt: new Date().toISOString(),
   groups: [],
   checks: [],
   sourceBefore: fingerprint(),
   containers: [],
-  limitations: [
-    "Uses disposable PostgreSQL and synthetic local IdP fixtures; no existing services or credentials.",
-    "Auth grant protection was verified in S07-R3a; this validates Admin integration and receipt enforcement. Console, UI and deployment remain later batches.",
-  ],
+  limitations: commerceDb
+    ? ["Uses disposable PostgreSQL and synthetic commerce data."]
+    : [
+        "Uses disposable PostgreSQL and synthetic local IdP fixtures; no existing services or credentials.",
+        "Auth grant protection was verified in S07-R3a; this validates Admin integration and receipt enforcement. Console, UI and deployment remain later batches.",
+      ],
 };
 const docker = (args) =>
   execFileSync("docker", args, {
@@ -208,7 +235,7 @@ async function run(name, args, cwd = root, extra = {}) {
 }
 /** Each required group must execute every selected file with no skipped tests. */
 async function group(name, directory, files, flags = {}) {
-  console.log("[S07-R3b] " + name);
+  console.log("[" + report.batch + "] " + name);
   const resultFile = join(output, name + ".json");
   const code = await run(
     name,
@@ -241,7 +268,8 @@ async function group(name, directory, files, flags = {}) {
     result?.success === true &&
     present &&
     result.numPassedTests > 0 &&
-    result.numPendingTests === 0;
+    result.numPendingTests === 0 &&
+    (!commerceDb || result.numPassedTests === result.numTotalTests);
   report.groups.push({
     name,
     ok,
@@ -249,18 +277,18 @@ async function group(name, directory, files, flags = {}) {
     passed: result?.numPassedTests ?? 0,
     failed: result?.numFailedTests ?? null,
     skipped: result?.numPendingTests ?? null,
+    ...(commerceDb ? { todo: result?.numTodoTests ?? null } : {}),
     selectedFilesPresent: present,
   });
   console.log(JSON.stringify(report.groups.at(-1)));
+  if (commerceDb && !ok)
+    console.error(readFileSync(join(output, name + ".log"), "utf8"));
 }
 
 // ============================================================================
-// Suites own their exact container ID + label; fallback cleanup repeats ownership.
+// Original authorization and voucher acceptance checks.
 // ============================================================================
-let failure;
-let ownedLegacy;
-let legacyPool;
-try {
+async function runVoucherAdminChecks() {
   await group("claim-config", "packages/core/config", [
     "src/schemas/auth.schema.spec.ts",
   ]);
@@ -318,6 +346,23 @@ try {
     report.checks.push({ name, ok: code === 0, exitCode: code });
     console.log(name + ": " + code);
   }
+}
+
+// ============================================================================
+// Suites own their exact container ID + label; fallback cleanup repeats ownership.
+// ============================================================================
+const containerMarkers = commerceDb
+  ? commerceSuites.map(({ name, marker }) => [name, marker])
+  : [
+      ["voucher-management", "S07_R3B"],
+      ["voucher-action", "S07_R3B"],
+    ];
+containerMarkers.push(["legacy-order", "S07_R3B"]);
+let failure;
+let ownedLegacy;
+let legacyPool;
+try {
+  if (!commerceDb) await runVoucherAdminChecks();
   const runId = randomUUID(),
     name = "codex-voucher-s07-r3b-legacy-" + runId.slice(0, 12);
   const containerId = docker([
@@ -380,7 +425,11 @@ try {
     root,
     { DATABASE_URL: databaseUrl },
   );
-  if (seed !== 0) throw new Error("Isolated catalog seed failed");
+  if (seed !== 0) {
+    if (commerceDb)
+      console.error(readFileSync(join(output, "catalog-fixture.log"), "utf8"));
+    throw new Error("Isolated catalog seed failed");
+  }
   const plans = await legacyPool.query(
     "select pl.plan_code from product.plans pl join product.plan_versions pv on pv.id=pl.current_version_id where pl.plan_code=any($1::text[])",
     [["arda-free", "arda-starter", "arda-pro", "arda-business"]],
@@ -404,24 +453,44 @@ try {
       VOUCHER_ADMIN_OWNED_RUN_ID: runId,
     },
   );
+  if (commerceDb) {
+    for (const { name, file, flag } of commerceSuites)
+      await group(name, "bff/admin-bff", [file], { [flag]: "1" });
+  }
 } catch (error) {
   failure = String(error);
 } finally {
-  await legacyPool?.end();
-  for (const name of ["voucher-management", "voucher-action", "legacy-order"]) {
+  try {
+    await legacyPool?.end();
+  } catch (error) {
+    failure ??= String(error);
+  }
+  for (const [name, marker] of containerMarkers) {
     const log = existsSync(join(output, name + ".log"))
       ? readFileSync(join(output, name + ".log"), "utf8")
       : "";
-    const owned = [
-      ...log.matchAll(/S07_R3B_CONTAINER_OWNERSHIP=(\{[^\r\n]+\})/g),
-    ].map((m) => JSON.parse(m[1]));
+    const owned = [];
+    for (const match of log.matchAll(
+      new RegExp(marker + "_CONTAINER_OWNERSHIP=(\\{[^\\r\\n]+\\})", "g"),
+    )) {
+      try {
+        owned.push(JSON.parse(match[1]));
+      } catch {
+        failure ??= "Malformed container ownership receipt for " + name;
+      }
+    }
     if (name === "legacy-order" && ownedLegacy) owned.push(ownedLegacy);
+    if (owned.length !== 1)
+      failure ??= "Expected one container ownership receipt for " + name;
     const cleaned = [
-      ...log.matchAll(/S07_R3B_CONTAINER_CLEANED=([a-z0-9-]+)/g),
+      ...log.matchAll(
+        new RegExp(marker + "_CONTAINER_CLEANED=([a-z0-9-]+)", "g"),
+      ),
     ].map((m) => m[1]);
     for (const container of owned) {
       const record = {
         ...container,
+        group: name,
         cleanedByOwnedSuite: cleaned.includes(container.name),
         fallbackCleaned: false,
         remaining: true,
@@ -472,11 +541,10 @@ try {
   report.finishedAt = new Date().toISOString();
   report.ok =
     !failure &&
-    report.groups.length === 5 &&
+    report.groups.length === (commerceDb ? commerceSuites.length + 1 : 5) &&
     report.groups.every((g) => g.ok) &&
-    report.checks.length === 3 &&
+    report.checks.length === (commerceDb ? 0 : 3) &&
     report.checks.every((c) => c.ok) &&
-    report.containers.length === 3 &&
     report.containers.every(
       (c) =>
         (c.cleanedByOwnedSuite || c.fallbackCleaned) &&
@@ -486,9 +554,15 @@ try {
     report.sourceUnchanged;
   writeFileSync(join(output, "report.json"), JSON.stringify(report, null, 2));
   writeFileSync(
-    join(root, "output/voucher-admin-current.json"),
+    join(root, "output", outputName + "-current.json"),
     JSON.stringify({ directory: output, ok: report.ok }, null, 2),
   );
   console.log("REPORT=" + join(output, "report.json"));
-  if (!report.ok) process.exitCode = 1;
+  if (!report.ok) {
+    if (commerceDb)
+      console.error(
+        JSON.stringify({ error: report.error, containers: report.containers }),
+      );
+    process.exitCode = 1;
+  }
 }
