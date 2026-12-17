@@ -87,6 +87,7 @@ jobs:
       docs_only: ${{ steps.changes.outputs.docs_only }}
       # 本次变更影响的镜像集（= 构建目标）；build/test 据此只处理受影响组件。
       affected_images: ${{ steps.changes.outputs.affected_images }}
+      changed_files: ${{ steps.changes.outputs.changed_files }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -834,6 +835,19 @@ jobs:
           INVOICE_TEST_ADMIN_URL: postgresql://postgres@127.0.0.1:5432/postgres
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/tests/run-invoice-receipts.mjs
+
+      - name: Commerce database regressions
+        if: needs.check.outputs.docs_only != 'true'
+        env:
+          AFFECTED: ${{ needs.check.outputs.affected_images }}
+          CHANGED_FILES: ${{ needs.check.outputs.changed_files }}
+        run: |
+          set -euo pipefail
+          if grep -Eq '"platform_(admin|console|bff-(admin|console|platform-api))"' <<< "$AFFECTED" ||
+             grep -Eq '^(deploy/database/|services/commerce/|\.github/actions/setup-node-pnpm/|scripts/workflows/(classify-changes|images)\.mjs$|scripts/tests/voucher-admin\.mjs$|\.github/workflows/ci\.yml$)' <<< "$CHANGED_FILES"; then
+            docker pull postgres:18-alpine
+            node scripts/tests/voucher-admin.mjs --commerce-db
+          fi
 
       - name: Product contract database acceptance
         if: needs.check.outputs.docs_only != 'true'
