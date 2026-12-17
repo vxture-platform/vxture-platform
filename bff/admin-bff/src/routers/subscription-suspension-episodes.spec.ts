@@ -70,6 +70,13 @@ function makeRwPool(
         ],
       };
     }
+    if (
+      text
+        .toLowerCase()
+        .startsWith("insert into metering.subscription_histories")
+    ) {
+      return { rows: [{ id: "history-1" }] };
+    }
     // 闭合 episode 会 returning 一行：续费意愿还原与「要不要结算」都看它。
     if (/update metering\.subscription_suspensions/i.test(text)) {
       return {
@@ -106,7 +113,7 @@ function makeRouter(
   });
   const subscriptions = {
     applyExternalStatusChange: complete,
-    notifyOperatorStatusChange: vi.fn(async () => undefined),
+    enqueueOperatorStatusNotice: vi.fn(async () => undefined),
   } as unknown as SubscriptionService;
   const orders = {
     recordCancellationSettlement: vi.fn(async () => undefined),

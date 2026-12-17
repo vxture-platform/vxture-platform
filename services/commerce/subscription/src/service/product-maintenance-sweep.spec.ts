@@ -433,36 +433,18 @@ describe("出窗口：产品不再打着那个窗口 → 恢复并结算", () =>
   });
 });
 
-/**
- * 两条暂停模板的分岔（2026-09-28 收尾）。判据是**暂停原因**：维护那条腿开的 episode 写
- * `platform_ops`，运营手工暂停走的是 admin-bff 那条裸 SQL 事务（原因由运营自己选），提交后
- * 调 `notifyOperatorStatusChange`。人工暂停仍发原来那条——它的「如需恢复请联系客服」对人工
- * 暂停是**对的**，只有运营放得开。
- */
-describe("人工暂停与维护暂停是两条模板", () => {
-  let m: SweepMocks;
-  beforeEach(() => {
-    m = buildSweepMocks(VXTPL);
+it("uses a distinct customer template for a manual suspension", () => {
+  const { service } = buildSweepMocks(VXTPL);
+  const row = display("suspended");
+  const notice = service.operatorStatusNotice({
+    ...row,
+    historyId: "history-1",
+    subscriptionId: row.id,
+    action: "suspended",
   });
-
-  it("运营人工暂停仍发 subscription.suspended（共同形状，引用按到期日）", async () => {
-    m.repo.getNotifyDisplay.mockResolvedValue(display("suspended"));
-    await m.service.notifyOperatorStatusChange("s-1", "suspended");
-    expect(m.notifier.notify).toHaveBeenCalledTimes(1);
-    expect(m.notifier.notify.mock.calls[0]?.[0]).toMatchObject({
-      templateCode: "subscription.suspended",
-      reference: { type: "subscription", id: "s-1:2026-10-20" },
-    });
-  });
-
-  it("人工暂停不会发成维护那条", async () => {
-    m.repo.getNotifyDisplay.mockResolvedValue(display("suspended"));
-    await m.service.notifyOperatorStatusChange("s-1", "suspended");
-    expect(m.notifier.notify).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        templateCode: "subscription.suspended_maintenance",
-      }),
-    );
+  expect(notice).toMatchObject({
+    templateCode: "subscription.suspended",
+    reference: { type: "subscription", id: "s-1:history-1" },
   });
 });
 

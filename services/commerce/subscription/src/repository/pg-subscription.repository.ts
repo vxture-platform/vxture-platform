@@ -756,8 +756,11 @@ export class PgSubscriptionRepository {
   }
 
   /** 通知展示用：订阅的租户 / 产品名 / 套餐名 / 到期（P2-g）。 */
-  async getNotifyDisplay(id: string): Promise<NotifyDisplay | null> {
-    const result = await this.pool.query<NotifyDisplayRow>(
+  async getNotifyDisplay(
+    id: string,
+    client?: PoolClient,
+  ): Promise<NotifyDisplay | null> {
+    const result = await (client ?? this.pool).query<NotifyDisplayRow>(
       `${NOTIFY_DISPLAY_SELECT} where s.id = $1`,
       [id],
     );

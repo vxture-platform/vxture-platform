@@ -996,7 +996,6 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     let adminDb: Pool;
     let lifecycle: SubscriptionService;
     let baseUrl: string;
-    let notices = 0;
 
     beforeAll(async () => {
       adminDb = new Pool({
@@ -1022,11 +1021,6 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         new PgSubscriptionRepository(adminDb),
         provisioning,
       );
-      lifecycle.setCustomerNotifier({
-        notify: async () => {
-          notices++;
-        },
-      });
 
       @Module({
         controllers: [SubscriptionsRouter],
@@ -1098,6 +1092,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         histories: number;
         keyed: number;
         events: number;
+        notices: Date[];
       }>(
         `select s.end_at,
                 (select count(*)::int from metering.subscription_histories h
@@ -1106,7 +1101,9 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
                    where h.subscription_id = s.id) as keyed,
                 (select count(*)::int from provisioning.webhook_deliveries d
                    where d.workspace_id = s.workspace_id
-                     and d.event_type = 'subscription_changed') as events
+                     and d.event_type = 'subscription_changed') as events,
+                array(select n.end_at from metering.operator_subscription_notices n
+                        where n.subscription_id = s.id order by n.position) as notices
            from metering.subscriptions s where s.id = $1`,
         [id],
       );
@@ -1115,7 +1112,9 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         histories: renewals,
         keyed,
         events: renewals,
+        notices: renewals ? expect.arrayContaining([endAt]) : [],
       });
+      expect(rows[0]?.notices).toHaveLength(renewals);
     }
 
     async function post(
@@ -1149,15 +1148,19 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       const committed = waitForEvent(checkpoint, "committed");
       const releaseFirst = waitForEvent(checkpoint, "release");
       const controller = new AbortController();
-      const notify = lifecycle.notifyOperatorStatusChange.bind(lifecycle);
-      const delayed = vi
-        .spyOn(lifecycle, "notifyOperatorStatusChange")
-        .mockImplementationOnce(async (...args) => {
-          await notify(...args);
-          checkpoint.emit("committed");
-          await releaseFirst;
-        });
-      const count = notices;
+      const prototype = SubscriptionsRouter.prototype as unknown as {
+        loadSubscriptionDetail(id: string): Promise<unknown>;
+      };
+      const original = prototype.loadSubscriptionDetail;
+      const readDetail = vi.spyOn(prototype, "loadSubscriptionDetail");
+      readDetail.mockImplementationOnce(async function (
+        this: SubscriptionsRouter,
+        id,
+      ) {
+        checkpoint.emit("committed");
+        await releaseFirst;
+        return original.call(this, id);
+      });
       const first = post(id, requestId, {
         signal: AbortSignal.any([
           controller.signal,
@@ -1180,11 +1183,10 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         });
         expect(replay).toBe(201);
         await expectRenewals(id, once, 1);
-        expect(notices).toBe(count + 1);
       } finally {
         controller.abort();
         checkpoint.emit("release");
-        delayed.mockRestore();
+        readDetail.mockRestore();
       }
     });
 
@@ -1237,17 +1239,34 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
             "Injected failure after writing the entitlement event",
           );
         });
-      const count = notices;
       try {
         expect(await post(id, requestId)).toBe(500);
         await expectRenewals(id, before, 0);
-        expect(notices).toBe(count);
         expect(await post(id, requestId)).toBe(201);
         await expectRenewals(id, once, 1);
-        expect(notices).toBe(count + 1);
       } finally {
         fail.mockRestore();
       }
+    });
+
+    it("rolls back the term, history, and product event when the notice insert fails", async () => {
+      const { id, before, once } = await fixture();
+      const requestId = randomUUID();
+      await pool.query(`
+        create function metering.spec_reject_operator_notice() returns trigger language plpgsql as $$
+        begin raise exception 'synthetic notice insert failure'; end $$;
+        create trigger spec_reject_operator_notice before insert on metering.operator_subscription_notices
+        for each row execute function metering.spec_reject_operator_notice();
+      `);
+      try {
+        expect(await post(id, requestId)).toBe(500);
+        await expectRenewals(id, before, 0);
+      } finally {
+        await pool.query(`drop trigger spec_reject_operator_notice on metering.operator_subscription_notices;
+                          drop function metering.spec_reject_operator_notice()`);
+      }
+      expect(await post(id, requestId)).toBe(201);
+      await expectRenewals(id, once, 1);
     });
 
     it("continues accepting requests from older clients without a request ID", async () => {

@@ -360,7 +360,10 @@ try {
   await group(
     "voucher-recovery",
     "bff/platform-api",
-    ["src/jobs/voucher-recovery.itest.spec.ts"],
+    [
+      "src/jobs/voucher-recovery.itest.spec.ts",
+      "src/jobs/subscription-operator-notice.job.itest.spec.ts",
+    ],
     {
       VOUCHER_RECOVERY_ITEST: "1",
       VOUCHER_RECOVERY_OWNED_DATABASE_URL: url,
