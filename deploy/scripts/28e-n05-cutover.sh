@@ -23,6 +23,10 @@ case "$scope" in
   operator-renewal)
     migration=2026-12-17-operator-subscription-renewal-idempotency.sql
     ;;
+  operator-notice-outbox)
+    migration=2026-12-17-subscription-operator-notice-outbox.sql
+    added_relation=metering.operator_subscription_notices
+    ;;
   *) fail 'unknown cutover scope' ;;
 esac
 database=vxturestudio_platform_main
@@ -161,6 +165,9 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
      AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('metering.subscription_histories')
                      AND attname='renewal_request_id' AND NOT attisdropped)
      AND to_regclass('metering.uidx_subscription_histories_renewal_request') IS NULL
+   WHEN 'operator-notice-outbox' THEN to_regclass('metering.subscription_histories') IS NOT NULL
+     AND to_regclass('metering.operator_subscription_notices') IS NULL
+     AND to_regclass('metering.operator_subscription_notices_position_seq') IS NULL
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset
@@ -242,6 +249,71 @@ $verify$;
 SELECT 'N05_SCHEMA_AND_ACL_OK';
 ROLLBACK;
 SQL
+elif [[ "$scope" == operator-notice-outbox ]]; then
+  save verify.sql <<'OUTBOX_SQL'
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+DO $verify$
+DECLARE
+  relation regclass := 'metering.operator_subscription_notices'::regclass;
+  expected record;
+  col text;
+  changeable text[] := ARRAY['available_at','attempt_count','outcome','completed_at'];
+BEGIN
+  IF (SELECT count(*) FROM pg_attribute WHERE attrelid=relation AND attnum>0 AND NOT attisdropped) <> 13
+     OR NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=relation AND attname='position'
+       AND atttypid='bigint'::regtype AND attidentity='a' AND attnotnull AND NOT attisdropped)
+     OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=relation AND contype='f'
+       AND convalidated AND confrelid='metering.subscription_histories'::regclass
+       AND pg_get_constraintdef(oid) = 'FOREIGN KEY (history_id) REFERENCES metering.subscription_histories(id) ON DELETE CASCADE')
+     OR (SELECT count(*) FROM pg_constraint WHERE conrelid=relation AND contype='c' AND convalidated) <> 5
+     OR EXISTS (SELECT FROM metering.operator_subscription_notices) THEN
+    RAISE EXCEPTION 'N05_NOTICE_SCHEMA_MISMATCH';
+  END IF;
+
+  FOR expected IN SELECT * FROM (VALUES
+    ('operator_subscription_notices_pkey', ARRAY['history_id'], true, true, NULL::text),
+    ('operator_subscription_notices_position_key', ARRAY['position'], true, false, NULL::text),
+    ('idx_operator_subscription_notices_due', ARRAY['available_at','position'], false, false, 'outcome::text = ''pending''::text'),
+    ('idx_operator_subscription_notices_order', ARRAY['subscription_id','position'], false, false, 'outcome::text = ''pending''::text')
+  ) AS indexes(name, columns, is_unique, is_primary, predicate) LOOP
+    IF NOT EXISTS (
+      SELECT FROM pg_index i
+      WHERE i.indrelid=relation AND i.indexrelid=to_regclass('metering.' || expected.name)
+        AND i.indisvalid AND i.indisready AND i.indnkeyatts=cardinality(expected.columns)
+        AND i.indisunique=expected.is_unique AND i.indisprimary=expected.is_primary
+        AND pg_get_expr(i.indpred,i.indrelid,true) IS NOT DISTINCT FROM expected.predicate
+        AND ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY AS key(attnum, position)
+          JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=key.attnum ORDER BY key.position)=expected.columns
+    ) THEN
+      RAISE EXCEPTION 'N05_NOTICE_INDEX_MISMATCH index=%', expected.name;
+    END IF;
+  END LOOP;
+
+  FOR expected IN SELECT * FROM (VALUES
+    ('platform_svc',true,true,true), ('svc_admin_bff',false,true,false),
+    ('svc_platform_api',true,false,true), ('reporting_ro',true,false,false),
+    ('svc_console_bff',false,false,false), ('svc_auth_bff',false,false,false),
+    ('svc_website_bff',false,false,false)
+  ) AS roles(name, can_select, can_insert, can_update) LOOP
+    IF has_table_privilege(expected.name,relation,'SELECT') <> expected.can_select
+       OR has_table_privilege(expected.name,relation,'INSERT') <> expected.can_insert
+       OR has_table_privilege(expected.name,relation,'UPDATE, DELETE, TRUNCATE') THEN
+      RAISE EXCEPTION 'N05_NOTICE_TABLE_ACL_MISMATCH role=%', expected.name;
+    END IF;
+    FOR col IN SELECT attname::text FROM pg_attribute WHERE attrelid=relation AND attnum>0 AND NOT attisdropped LOOP
+      IF has_column_privilege(expected.name,relation,col,'SELECT') <> expected.can_select
+         OR has_column_privilege(expected.name,relation,col,'INSERT') <> expected.can_insert
+         OR has_column_privilege(expected.name,relation,col,'UPDATE') <> (expected.can_update AND col=ANY(changeable)) THEN
+        RAISE EXCEPTION 'N05_NOTICE_COLUMN_ACL_MISMATCH role=% column=%', expected.name, col;
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$verify$;
+SELECT 'N05_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+OUTBOX_SQL
 else
   save verify.sql <<'SQL'
 BEGIN READ ONLY;

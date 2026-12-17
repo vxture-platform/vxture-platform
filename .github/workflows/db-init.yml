@@ -98,6 +98,7 @@ on:
         options:
           - cancellation-settlement
           - operator-renewal
+          - operator-notice-outbox
       migration_evidence:
         description: "migrate only: JSON {target_sha256,backup_sha256,restore_evidence,cutover_evidence,quiesced_at,writes_stopped:true,restore_verified:true}; operator attestations, not secrets"
         required: false
