@@ -75,6 +75,7 @@ export class PgUsageRollupRepository {
       let touched = 0;
 
       // events → hours (recompute last 26h of hourly buckets)
+      // Workspace summaries aggregate only events attributed to a workspace.
       touched += await this.exec(
         client,
         `insert into metering.usage_summary_hours
@@ -84,6 +85,7 @@ export class PgUsageRollupRepository {
                 sum(e.total_amount), now(), now()
            from metering.usage_events e
           where e.created_at >= (date_trunc('hour', now() at time zone 'UTC') - interval '26 hours') at time zone 'UTC'
+            and e.workspace_id is not null
           group by 1, 2, 3, 4
          on conflict (workspace_id, product_id, metric_key, period_hour)
          do update set total_amount = excluded.total_amount, updated_at = now()`,
