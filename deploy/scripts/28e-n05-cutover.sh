@@ -12,11 +12,22 @@ umask 077
 # The same offline scope check runs before approval and on worker-01.
 # ===========================================================================
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-migration=2026-12-16-subscription-cancellation-settlement.sql
+fail() { printf 'N05 cutover failed: %s\n' "$*" >&2; exit 1; }
+scope="${N05_CUTOVER_SCOPE-cancellation-settlement}"
+added_relation=
+case "$scope" in
+  cancellation-settlement)
+    migration=2026-12-16-subscription-cancellation-settlement.sql
+    added_relation=billing.subscription_cancellation_settlements
+    ;;
+  operator-renewal)
+    migration=2026-12-17-operator-subscription-renewal-idempotency.sql
+    ;;
+  *) fail 'unknown cutover scope' ;;
+esac
 database=vxturestudio_platform_main
 export MIGRATE_FROM="$migration" MIGRATE_UNTIL="$migration"
 export MIGRATE_TIMEOUT_SECONDS=60 MIGRATE_RUN_TIMEOUT_SECONDS=180
-fail() { printf 'N05 cutover failed: %s\n' "$*" >&2; exit 1; }
 
 check_plan() {
   [[ "${MIGRATE_PLAN_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || fail 'reviewed plan hash required'
@@ -26,6 +37,7 @@ check_plan() {
   grep -Fxq "MIGRATION_PLAN_SHA256=$MIGRATE_PLAN_SHA256" <<<"$plan" || fail 'plan hash changed'
   grep -Fxq 'MIGRATION_SELECTED_COUNT=1' <<<"$plan" || fail 'expected one migration'
   awk -v file="migrations/$migration" '$1=="run" && $3==file {ok=1} END {exit !ok}' <<<"$plan" || fail 'wrong migration selected'
+  printf 'N05_CUTOVER_SCOPE=%s\nN05_MIGRATION_FILE=%s\n' "$scope" "$migration"
   printf 'N05_PLAN_OK=%s\n' "$MIGRATE_PLAN_SHA256"
 }
 check_plan
@@ -111,19 +123,16 @@ trap 'exit 143' TERM
 production_sql() {
   docker run --rm -i --pull=never --network vxture-prod --env-file "$envfile" \
     --env 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=1500' \
-    --env "N05_TARGET=$MIGRATE_TARGET_SHA256" --entrypoint sh "$image" -eu -c \
-    'exec timeout 25 psql "$DATABASE_URL" -X --no-password -qAt -v ON_ERROR_STOP=1 -v target="$N05_TARGET"'
+    --env "N05_TARGET=$MIGRATE_TARGET_SHA256" --env "N05_SCOPE=$scope" \
+    --mount "type=bind,src=$evidence/target.sql,dst=/target.sql,readonly" \
+    --entrypoint sh "$image" -eu -c \
+    'exec timeout 25 psql "$DATABASE_URL" -X --no-password -qAt -v ON_ERROR_STOP=1 -v target="$N05_TARGET" -v scope="$N05_SCOPE"'
 }
 
 check_target() {
   production_sql 2>&1 <<'SQL'
 BEGIN READ ONLY;
-SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
- AND encode(sha256(convert_to(current_database() || E'\n' || coalesce(inet_server_addr()::text,'local') ||
- E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8')),'hex')= :'target'
- AND to_regclass('billing.subscription_cancellation_settlements') IS NULL
- AND ((SELECT rolsuper FROM pg_roles WHERE rolname=current_user) OR pg_has_role(current_user,'pg_read_all_stats','USAGE'))
- THEN 1 ELSE 0 END AS target_ok \gset
+\i /target.sql
 SELECT 'DRAIN=' ||
  count(*) FILTER (WHERE usename NOT IN ('reporting_ro','svc_identity_observer')) || ':' ||
  count(*) FILTER (WHERE state IS DISTINCT FROM 'idle' OR xact_start IS NOT NULL) || ':' ||
@@ -139,6 +148,25 @@ require_target() {
 }
 
 # ===========================================================================
+# The live preflight and backup snapshot enforce the same target and scope.
+# ===========================================================================
+save target.sql <<'SQL'
+SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
+ AND encode(sha256(convert_to(current_database() || E'\n' || coalesce(inet_server_addr()::text,'local') ||
+ E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8')),'hex') = :'target'
+ AND ((SELECT rolsuper FROM pg_roles WHERE rolname=current_user) OR pg_has_role(current_user,'pg_read_all_stats','USAGE'))
+ AND CASE :'scope'
+   WHEN 'cancellation-settlement' THEN to_regclass('billing.subscription_cancellation_settlements') IS NULL
+   WHEN 'operator-renewal' THEN to_regclass('metering.subscription_histories') IS NOT NULL
+     AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('metering.subscription_histories')
+                     AND attname='renewal_request_id' AND NOT attisdropped)
+     AND to_regclass('metering.uidx_subscription_histories_renewal_request') IS NULL
+   ELSE false
+ END
+ THEN 1 ELSE 0 END AS target_ok \gset
+SQL
+
+# ===========================================================================
 # Fresh logical backup from one database snapshot and disconnected restore.
 # ===========================================================================
 save count.sql <<'SQL'
@@ -151,11 +179,7 @@ SQL
 
 save backup.sql <<'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
-SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
- AND encode(sha256(convert_to(current_database() || E'\n' || coalesce(inet_server_addr()::text,'local') ||
- E'\n' || coalesce(inet_server_port()::text,'local') || E'\n' || current_user,'UTF8')),'hex')= :'target'
- AND to_regclass('billing.subscription_cancellation_settlements') IS NULL
- THEN 1 ELSE 0 END AS target_ok \gset
+\i /evidence/target.sql
 SELECT pg_export_snapshot() AS backup_snapshot \gset
 \setenv N05_BACKUP_SNAPSHOT :backup_snapshot
 \! pg_dump "$DATABASE_URL" --no-password --format=custom --lock-wait-timeout=5000 --snapshot="$N05_BACKUP_SNAPSHOT" --file=/evidence/platform.dump
@@ -179,7 +203,47 @@ GROUP BY parent.rolname, member.rolname ORDER BY parent.rolname, member.rolname;
 ROLLBACK;
 SQL
 
-save verify.sql <<'SQL'
+# ===========================================================================
+# Verify the database effects of the selected migration before resuming writes.
+# ===========================================================================
+if [[ "$scope" == operator-renewal ]]; then
+  save verify.sql <<'SQL'
+BEGIN READ ONLY;
+DO $verify$
+DECLARE
+  history regclass := 'metering.subscription_histories'::regclass;
+  receipt_index regclass := 'metering.uidx_subscription_histories_renewal_request'::regclass;
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=history AND attnum>0
+      AND attname='renewal_request_id' AND atttypid='uuid'::regtype
+      AND NOT attnotnull AND NOT attisdropped)
+     OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=history
+       AND conname='chk_subscription_histories_renewal_request' AND contype='c' AND convalidated
+       AND pg_get_constraintdef(oid) =
+         $check$CHECK (((renewal_request_id IS NULL) OR (((actor_type)::text = 'operator'::text) AND ((change_type)::text = 'renewed'::text) AND (actor_id IS NOT NULL))))$check$)
+     OR NOT EXISTS (SELECT FROM pg_index WHERE indexrelid=receipt_index AND indrelid=history
+       AND indisvalid AND indisready AND indisunique AND indnatts=3 AND indnkeyatts=3
+       AND pg_get_indexdef(indexrelid,1,true)='subscription_id'
+       AND pg_get_indexdef(indexrelid,2,true)='actor_id'
+       AND pg_get_indexdef(indexrelid,3,true)='renewal_request_id'
+       AND pg_get_expr(indpred,indrelid)='(renewal_request_id IS NOT NULL)')
+     OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=history
+       AND tgname='trg_subscription_histories_append_only' AND tgenabled IN ('O','A'))
+     OR EXISTS (SELECT FROM metering.subscription_histories WHERE renewal_request_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'N05_RENEWAL_SCHEMA_MISMATCH';
+  END IF;
+  IF NOT has_column_privilege('svc_admin_bff',history,'renewal_request_id','SELECT')
+     OR NOT has_column_privilege('svc_admin_bff',history,'renewal_request_id','INSERT')
+     OR has_column_privilege('platform_svc',history,'renewal_request_id','UPDATE') THEN
+    RAISE EXCEPTION 'N05_RENEWAL_COLUMN_ACL_MISMATCH';
+  END IF;
+END
+$verify$;
+SELECT 'N05_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+SQL
+else
+  save verify.sql <<'SQL'
 BEGIN READ ONLY;
 DO $$
 DECLARE
@@ -216,6 +280,7 @@ END $$;
 SELECT 'N05_SCHEMA_AND_ACL_OK';
 ROLLBACK;
 SQL
+fi
 
 require_target >/dev/null
 health || fail 'existing services are not healthy'
@@ -238,8 +303,9 @@ printf 'N05_WRITERS_DRAINED\n'
 
 if ! docker run --rm --pull=never --network vxture-prod --env-file "$envfile" \
   --env 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=90000 -c lock_timeout=5000' \
-  --env "N05_TARGET=$MIGRATE_TARGET_SHA256" --mount "type=bind,src=$evidence,dst=/evidence" \
-  --entrypoint sh "$image" -eu -c 'umask 077; exec timeout 120 psql "$DATABASE_URL" -X --no-password -qAt -v ON_ERROR_STOP=1 -v target="$N05_TARGET" -f /evidence/backup.sql' \
+  --env "N05_TARGET=$MIGRATE_TARGET_SHA256" --env "N05_SCOPE=$scope" \
+  --mount "type=bind,src=$evidence,dst=/evidence" \
+  --entrypoint sh "$image" -eu -c 'umask 077; exec timeout 120 psql "$DATABASE_URL" -X --no-password -qAt -v ON_ERROR_STOP=1 -v target="$N05_TARGET" -v scope="$N05_SCOPE" -f /evidence/backup.sql' \
   </dev/null 2>&1 | save backup.log; then fail 'fresh backup failed; see private backup.log'; fi
 sudo -n test -s "$evidence/platform.dump"
 sudo -n test -s "$evidence/source-counts.txt"
@@ -280,6 +346,6 @@ sudo -n grep -Fxq "MIGRATION_CHANNEL_COMPLETE=$MIGRATE_PLAN_SHA256" "$evidence/m
 sudo -n cat "$evidence/verify.sql" | production_sql 2>&1 | save verification.log
 sudo -n grep -Fxq 'N05_SCHEMA_AND_ACL_OK' "$evidence/verification.log"
 sudo -n cat "$evidence/count.sql" | production_sql 2>&1 |
-  awk '!/^NOTICE:/ && $0 != "billing.subscription_cancellation_settlements|0"' | save after-counts.txt
+  awk -v added="$added_relation" '!/^NOTICE:/ && (!length(added) || $0 != (added "|0"))' | save after-counts.txt
 sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/after-counts.txt" || fail 'existing table counts changed'
 printf 'N05_MIGRATION_VERIFIED\n'

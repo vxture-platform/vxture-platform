@@ -17,6 +17,7 @@ cp "$ROOT/database/verify/migration-cutover-preflight.sql" "$T/deploy/database/v
 printf 'SELECT 1;\n' > "$T/deploy/database/ddl/98_column_locks.sql"
 printf 'SELECT 1;\n' > "$T/deploy/database/migrations/2026-12-16-subscription-cancellation-settlement.sql"
 printf 'SELECT 2;\n' > "$T/deploy/database/migrations/2026-12-17-other.sql"
+printf 'SELECT 3;\n' > "$T/deploy/database/migrations/2026-12-17-operator-subscription-renewal-idempotency.sql"
 printf 'DATABASE_URL=fixture-secret-never-print\n' > "$T/runtime/secrets/platform.env"
 
 # ===========================================================================
@@ -33,6 +34,12 @@ cat > "$T/bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 event() { printf '%s\n' "$1" >> "$FIXTURE/events"; }
+source_counts() {
+  printf 'billing.orders|5\n'
+  if [[ "$N05_CUTOVER_SCOPE" == operator-renewal ]]; then
+    printf 'billing.subscription_cancellation_settlements|0\n'
+  fi
+}
 id=$(printf 'a%.0s' {1..64})
 second=$(printf 'b%.0s' {1..64})
 case "$1 $2" in
@@ -77,7 +84,7 @@ case "$1" in
       *'pg_isready'*) : ;;
       *'pg_restore'*) event restore; [[ "${FAIL_PHASE:-}" != restore ]] ;;
       *'/evidence/roles.sql'*) : ;;
-      *'/evidence/count.sql'*) printf 'billing.orders|5\n' ;;
+      *'/evidence/count.sql'*) source_counts ;;
       *) exit 90 ;;
     esac ;;
   run)
@@ -88,8 +95,10 @@ case "$1" in
         mount_pattern='src=([^,]+),dst=/evidence'
         [[ "$*" =~ $mount_pattern ]]
         dest="${BASH_REMATCH[1]}"
+        grep -Fxq '\i /evidence/target.sql' "$dest/backup.sql"
+        [[ "$*" == *"N05_SCOPE=${N05_CUTOVER_SCOPE}"* ]]
         for item in platform.dump roles.sql; do printf 'fixture\n' > "$dest/$item"; done
-        printf 'billing.orders|5\n' > "$dest/source-counts.txt"
+        source_counts > "$dest/source-counts.txt"
         ;;
       *'--network none'*)
         event sandbox-started
@@ -101,8 +110,7 @@ case "$1" in
         [[ "${MIGRATE_RESTORE_VERIFIED}" == yes ]]
         [[ "${MIGRATE_BACKUP_SHA256}" =~ ^[a-f0-9]{64}$ ]]
         sql=$(cat)
-        grep -Fq '\i /migrations/2026-12-16-subscription-cancellation-settlement.sql' <<<"$sql"
-        if grep -Fq '/migrations/2026-12-17-other.sql' <<<"$sql"; then exit 91; fi
+        [[ "$(grep '^\\i /migrations/' <<<"$sql")" == "\\i /migrations/$FIXTURE_MIGRATION" ]] || exit 91
         case "${FAIL_PHASE:-}" in
           migration) exit 82 ;;
           signal) sleep 2 ;;
@@ -114,16 +122,28 @@ case "$1" in
         case "$sql" in
           *"'DRAIN='"*)
             event target-probe
+            grep -Fxq '\i /target.sql' <<<"$sql"
+            [[ "$*" == *"N05_SCOPE=${N05_CUTOVER_SCOPE}"* ]]
             [[ "${FAIL_PHASE:-}" != target ]]
             if [[ ! -e "$FIXTURE/stopped" ]] || [[ "${FAIL_PHASE:-}" == drain ]]; then echo DRAIN=9:0:0
             else echo DRAIN=0:0:0; fi
             ;;
           *'N05_SCHEMA_AND_ACL_OK'*)
             event verify
+            if [[ "$N05_CUTOVER_SCOPE" == operator-renewal ]]; then
+              grep -Fq 'N05_RENEWAL_SCHEMA_MISMATCH' <<<"$sql"
+            fi
             [[ "${FAIL_PHASE:-}" != verify ]]
             echo N05_SCHEMA_AND_ACL_OK
             ;;
-          *'count(*) FROM ONLY'*) printf 'billing.orders|5\nbilling.subscription_cancellation_settlements|0\n' ;;
+          *'count(*) FROM ONLY'*)
+            source_counts
+            if [[ "$N05_CUTOVER_SCOPE" == cancellation-settlement ]]; then
+              printf 'billing.subscription_cancellation_settlements|0\n'
+            elif [[ "${FAIL_PHASE:-}" == count ]]; then
+              printf 'metering.subscription_histories|1\n'
+            fi
+            ;;
           *) exit 92 ;;
         esac ;;
     esac ;;
@@ -138,20 +158,28 @@ SH
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" RUNTIME_DIR="$T/runtime" FIXTURE="$T"
 export MIGRATE_TARGET_SHA256="$(printf 'a%.0s' {1..64})"
-export MIGRATE_FROM=2026-12-16-subscription-cancellation-settlement.sql MIGRATE_UNTIL=2026-12-16-subscription-cancellation-settlement.sql
 export MIGRATE_TIMEOUT_SECONDS=60 MIGRATE_RUN_TIMEOUT_SECONDS=180
+export N05_CUTOVER_SCOPE=cancellation-settlement
+export FIXTURE_MIGRATION=2026-12-16-subscription-cancellation-settlement.sql
 export MIGRATE_PLAN_SHA256
-MIGRATE_PLAN_SHA256=$(bash "$T/deploy/scripts/28d-apply-migrations.sh" --plan | sed -n 's/^MIGRATION_PLAN_SHA256=//p')
+plan_hash() {
+  MIGRATE_FROM="$FIXTURE_MIGRATION" MIGRATE_UNTIL="$FIXTURE_MIGRATION" \
+    bash "$T/deploy/scripts/28d-apply-migrations.sh" --plan | sed -n 's/^MIGRATION_PLAN_SHA256=//p'
+}
+MIGRATE_PLAN_SHA256=$(plan_hash)
 SCRIPT="$T/deploy/scripts/28e-n05-cutover.sh"
 
 # ===========================================================================
 # Preview cannot touch Docker, and failed windows restart the old containers.
 # ===========================================================================
-bash "$SCRIPT" --plan
+bash "$SCRIPT" --plan | grep -Fxq 'N05_MIGRATION_FILE=2026-12-16-subscription-cancellation-settlement.sql'
+env -u N05_CUTOVER_SCOPE bash "$SCRIPT" --plan
 [[ ! -e "$T/events" ]]
 if MIGRATE_PLAN_SHA256="$(printf '0%.0s' {1..64})" bash "$SCRIPT" --plan; then exit 1; fi
+if N05_CUTOVER_SCOPE=operator-renewal bash "$SCRIPT" --plan; then exit 1; fi
+if N05_CUTOVER_SCOPE=2026-12-17-other.sql bash "$SCRIPT" --plan; then exit 1; fi
 [[ ! -e "$T/events" ]]
-printf 'ok - offline plan and changed hash never reach Docker\n'
+printf 'ok - offline plan rejects an unknown scope and a hash from another scope\n'
 
 run_case() {
   local phase=$1 number=$2
@@ -176,7 +204,7 @@ run_case() {
     stop|drain|backup|restore)
       grep -Fxq restart-writer "$T/events"
       reject_events "^migrate$" ;;
-    migration|verify)
+    migration|verify|count)
       grep -Fxq migrate "$T/events"
       grep -Fxq restart-writer "$T/events"
       if grep -q N05_MIGRATION_VERIFIED "$T/output"; then exit 1; fi ;;
@@ -186,7 +214,7 @@ run_case() {
       grep -Fxq N05_EXISTING_SERVICES_HEALTHY=10 "$T/output"
       ;;
   esac
-  printf 'ok - %s window behavior\n' "$phase"
+  printf 'ok - %s %s window behavior\n' "$N05_CUTOVER_SCOPE" "$phase"
 }
 run_case target 1
 run_case stop 2
@@ -210,3 +238,14 @@ if wait "$pid"; then echo 'TERM must fail the operation'; exit 1; else [[ "$?" =
 grep -Fxq restart-writer "$T/events"
 if grep -q N05_MIGRATION_VERIFIED "$T/output"; then exit 1; fi
 printf 'ok - interrupted migration resumes existing services\n'
+
+export N05_CUTOVER_SCOPE=operator-renewal
+export FIXTURE_MIGRATION=2026-12-17-operator-subscription-renewal-idempotency.sql
+MIGRATE_PLAN_SHA256=$(plan_hash)
+bash "$SCRIPT" --plan | grep -Fxq 'N05_MIGRATION_FILE=2026-12-17-operator-subscription-renewal-idempotency.sql'
+run_case target 11
+run_case restore 12
+run_case migration 13
+run_case verify 14
+run_case success 15
+run_case count 16

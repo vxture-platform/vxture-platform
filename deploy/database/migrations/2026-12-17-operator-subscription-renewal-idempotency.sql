@@ -5,6 +5,8 @@
 -- @author AI-Generated
 -- @date 2026-12-17
 
+BEGIN;
+
 ALTER TABLE metering.subscription_histories
     ADD COLUMN IF NOT EXISTS renewal_request_id uuid
     CONSTRAINT chk_subscription_histories_renewal_request CHECK (
@@ -14,3 +16,5 @@ ALTER TABLE metering.subscription_histories
 CREATE UNIQUE INDEX IF NOT EXISTS uidx_subscription_histories_renewal_request
     ON metering.subscription_histories (subscription_id, actor_id, renewal_request_id)
     WHERE renewal_request_id IS NOT NULL;
+
+COMMIT;
