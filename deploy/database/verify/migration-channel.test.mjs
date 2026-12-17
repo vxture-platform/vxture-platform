@@ -1690,6 +1690,35 @@ if (process.argv[2] === "--seed-catalog") {
       );
       const workflow = read(".github/workflows/db-init.yml");
       await t.test(
+        "N05 carries the reviewed cutover scope through production approval",
+        () => {
+          const planJob = workflow.match(
+            /^  n05-plan:\n([\s\S]*?)(?=^  db-init:)/m,
+          )?.[1];
+          const productionJob = workflow.match(/^  db-init:\n([\s\S]+)$/m)?.[1];
+          assert.ok(planJob && productionJob);
+          assert.match(planJob, /\$EXPECTED_SHA" == "\$GITHUB_SHA"/);
+          assert.match(
+            planJob,
+            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.n05_cutover_scope \}\}/,
+          );
+          assert.match(planJob, /28e-n05-cutover\.sh --plan/);
+          assert.doesNotMatch(planJob, /environment:|via SSH|systemd-run/);
+          assert.match(productionJob, /needs: n05-plan/);
+          assert.match(productionJob, /needs\.n05-plan\.result == 'success'/);
+          assert.match(productionJob, /environment: production/);
+          assert.match(
+            productionJob,
+            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.n05_cutover_scope \}\}/,
+          );
+          assert.match(productionJob, /envs:[^\n]*,N05_CUTOVER_SCOPE,/);
+          assert.match(
+            productionJob,
+            /--setenv=N05_CUTOVER_SCOPE="\$N05_CUTOVER_SCOPE"/,
+          );
+        },
+      );
+      await t.test(
         "existing opener seat actions keep their staged execution and write gate",
         () => {
           const branch = workflow.match(
@@ -1989,12 +2018,16 @@ if (process.argv[2] === "--seed-catalog") {
         await setTimeout(250);
       }
       await t.test(
-        "N05 preflight and backup require the reviewed database fingerprint",
+        "N05 preflight and backup require the reviewed database and a pending migration",
         () => {
           const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
             "\r\n",
             "\n",
           );
+          const targetGuard = script.match(
+            /^save target\.sql <<'SQL'\n([\s\S]*?)^SQL$/m,
+          )?.[1];
+          assert.ok(targetGuard, "N05 shared target guard SQL missing");
           const preflight = script.match(
             /^check_target\(\) \{\n[^\n]*<<'SQL'\n([\s\S]*?)^SQL$/m,
           )?.[1];
@@ -2007,29 +2040,78 @@ if (process.argv[2] === "--seed-catalog") {
 
           const db = "vxturestudio_platform_main";
           ok(sql("postgres", "CREATE DATABASE vxturestudio_platform_main;"));
-          ok(sql(db, "CREATE SCHEMA billing;"));
+          ok(
+            sql(
+              db,
+              "CREATE SCHEMA billing; CREATE SCHEMA metering; CREATE TABLE metering.subscription_histories (id uuid);",
+            ),
+          );
+          assert.match(preflight, /^\\i \/target\.sql$/m);
+          assert.match(backupGuard, /^\\i \/evidence\/target\.sql$/m);
+          const check = preflight.replace(
+            /^\\i \/target\.sql$/m,
+            () => targetGuard,
+          );
           const backup =
-            backupGuard + "SELECT 'BACKUP_TARGET_OK';\nROLLBACK;\n";
+            backupGuard.replace(
+              /^\\i \/evidence\/target\.sql$/m,
+              () => targetGuard,
+            ) + "SELECT 'BACKUP_TARGET_OK';\nROLLBACK;\n";
           const host = ["-h", "127.0.0.1"];
           const matching = ok(sql(db, identitySql, host));
           const different = ok(sql("postgres", identitySql, host));
+          const options = (scope, target) => [
+            ...host,
+            "-v",
+            "scope=" + scope,
+            "-v",
+            "target=" + target,
+          ];
 
+          for (const scope of ["cancellation-settlement", "operator-renewal"]) {
+            assert.equal(
+              ok(sql(db, check, options(scope, matching))),
+              "DRAIN=0:0:0",
+            );
+            assert.equal(
+              ok(sql(db, backup, options(scope, matching))),
+              "BACKUP_TARGET_OK",
+            );
+            for (const source of [check, backup]) {
+              denied(
+                sql(db, source, options(scope, different)),
+                "division by zero",
+              );
+            }
+          }
+          ok(
+            sql(
+              db,
+              "CREATE TABLE billing.subscription_cancellation_settlements (id uuid);",
+            ),
+          );
           assert.equal(
-            ok(sql(db, preflight, [...host, "-v", `target=${matching}`])),
+            ok(sql(db, check, options("operator-renewal", matching))),
             "DRAIN=0:0:0",
           );
-          assert.equal(
-            ok(sql(db, backup, [...host, "-v", `target=${matching}`])),
-            "BACKUP_TARGET_OK",
+          ok(
+            sql(
+              db,
+              "ALTER TABLE metering.subscription_histories ADD COLUMN renewal_request_id uuid;",
+            ),
           );
-          denied(
-            sql(db, preflight, [...host, "-v", `target=${different}`]),
-            "division by zero",
-          );
-          denied(
-            sql(db, backup, [...host, "-v", `target=${different}`]),
-            "division by zero",
-          );
+          for (const scope of [
+            "cancellation-settlement",
+            "operator-renewal",
+            "unknown",
+          ]) {
+            for (const source of [check, backup]) {
+              denied(
+                sql(db, source, options(scope, matching)),
+                "division by zero",
+              );
+            }
+          }
         },
       );
       ok(
@@ -2098,6 +2180,17 @@ if (process.argv[2] === "--seed-catalog") {
         )
           continue;
         let source = read(`deploy/database/ddl/${file}`);
+        if (file === "50_metering.sql")
+          source = source
+            .replace(/^    renewal_request_id[^\n]*\n/m, "")
+            .replace(
+              /,\r?\n    CONSTRAINT chk_subscription_histories_renewal_request[^\n]*/,
+              "",
+            )
+            .replace(
+              /^CREATE UNIQUE INDEX uidx_subscription_histories_renewal_request[\s\S]*?;\r?\n/m,
+              "",
+            );
         if (file === "52_billing.sql")
           source = source
             .split("-- B02 refund allocation foundation:")[0]
@@ -2418,6 +2511,45 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
       );
       let fullPassed = false;
       await t.test(
+        "operator renewal rolls back its column when index creation fails",
+        () => {
+          const migration =
+            "2026-12-17-operator-subscription-renewal-idempotency.sql";
+          const source = read("deploy/database/migrations/" + migration);
+          const broken = source.replace(
+            "ON metering.subscription_histories (subscription_id, actor_id, renewal_request_id)",
+            "ON metering.subscription_histories (missing_subscription_id, actor_id, renewal_request_id)",
+          );
+          assert.notEqual(broken, source);
+          const renewalStream = ok(
+            command(
+              bash,
+              ["deploy/scripts/lib/migration-plan.sh", "sql", "deploy"],
+              undefined,
+              60000,
+              {
+                MIGRATE_FROM: migration,
+                MIGRATE_UNTIL: migration,
+              },
+            ),
+          );
+          const beforeColumn =
+            "SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='metering.subscription_histories'::regclass AND attname='renewal_request_id' AND NOT attisdropped);";
+          assert.equal(ok(sql("upgraded", beforeColumn)), "f");
+          denied(
+            apply(
+              "upgraded",
+              renewalStream.replace(
+                "\\i /migrations/" + migration,
+                () => broken,
+              ),
+            ),
+            'column "missing_subscription_id" does not exist',
+          );
+          assert.equal(ok(sql("upgraded", beforeColumn)), "f");
+        },
+      );
+      await t.test(
         `replays all ${migrations.length} historical files through the real session`,
         () => {
           const result = apply("upgraded");
@@ -2442,6 +2574,23 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
         },
       );
       if (fullPassed) {
+        await t.test(
+          "operator renewal verification accepts the migrated audit history",
+          () => {
+            const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
+              "\r\n",
+              "\n",
+            );
+            const verification = script.match(
+              /^  save verify\.sql <<'SQL'\n([\s\S]*?)^SQL$/m,
+            )?.[1];
+            assert.ok(verification, "N05 renewal verification SQL missing");
+            assert.equal(
+              ok(sql("upgraded", verification)),
+              "N05_SCHEMA_AND_ACL_OK",
+            );
+          },
+        );
         await t.test(
           "S08-R4a actual catalog and legacy partition safety",
           schemaParityRegression,
