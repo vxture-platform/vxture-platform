@@ -80,6 +80,7 @@ export const EXTRA_ANCHOR = new Set([
   "promotion.voucher_events.reason",
   "promotion.voucher_events.metadata",
   "metering.token_usage_idempotencies.end_user_id",
+  "metering.subscription_histories.renewal_request_id",
   // A deletion request retains its original owner and request timestamp.
   "account.lifecycle_operations.user_id",
   "account.lifecycle_operations.deletion_requested_at",

@@ -542,6 +542,7 @@ export function SubscriptionDetailPage({
     reason: string,
     suspendReason: string | null,
     expectedResumeAt: string | null,
+    renewalRequestId: string | undefined,
   ) {
     if (!subscription || !pendingAction) return;
 
@@ -556,6 +557,7 @@ export function SubscriptionDetailPage({
           reason,
           suspendReason,
           expectedResumeAt,
+          renewalRequestId,
         },
       );
 
@@ -736,6 +738,7 @@ export function SubscriptionDetailPage({
 
       {subscription && pendingAction ? (
         <SubscriptionOperationDialog
+          key={`${subscription.id}:${pendingAction}`}
           action={pendingAction}
           subscriptionName={`${subscription.tenantName} / ${subscription.tierName}`}
           busy={submittingAction}

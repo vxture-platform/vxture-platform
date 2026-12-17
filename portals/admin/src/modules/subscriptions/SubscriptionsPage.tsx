@@ -505,6 +505,7 @@ export function SubscriptionsPage() {
     reason: string,
     suspendReason: string | null,
     expectedResumeAt: string | null,
+    renewalRequestId: string | undefined,
   ) {
     if (!actionTarget) return;
 
@@ -517,6 +518,7 @@ export function SubscriptionsPage() {
         reason,
         suspendReason,
         expectedResumeAt,
+        renewalRequestId,
       });
       const records = await fetchSubscriptionOperations();
       setSubscriptions(records);
@@ -787,6 +789,7 @@ export function SubscriptionsPage() {
 
       {actionTarget ? (
         <SubscriptionOperationDialog
+          key={`${actionTarget.subscription.id}:${actionTarget.action}`}
           action={actionTarget.action}
           subscriptionName={`${actionTarget.subscription.tenantName} / ${actionTarget.subscription.tierName}`}
           busy={submittingAction}
