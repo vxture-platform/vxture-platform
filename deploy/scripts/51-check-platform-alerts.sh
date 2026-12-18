@@ -17,6 +17,8 @@ COMPOSE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # 空默认（会绑定全网卡）也不能缺值即炸（排障脚本正是最需要能跑的时候）。
 . "$COMPOSE_DIR/scripts/lib/compose-env.sh"
 . "$COMPOSE_DIR/scripts/lib/nginx-idp-port.sh"
+. "$COMPOSE_DIR/scripts/lib/env-values.sh"
+. "$COMPOSE_DIR/scripts/lib/partition-defaults.sh"
 load_compose_env
 load_workbench_desktop_env
 COMPOSE_FILE="$COMPOSE_DIR/compose.platform.yml"
@@ -415,6 +417,7 @@ check_compose_images
 check_docker_runtime
 check_host_memory
 check_container_health
+check_partition_defaults "$RUNTIME_DIR/secrets/platform-app.env"
 check_nginx_and_tls
 check_tailnet_alias_publisher
 check_firewall
