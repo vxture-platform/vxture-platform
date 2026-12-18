@@ -1,0 +1,130 @@
+name: n06-usage-reference-repair
+
+# @package @vxture/repo
+# @layer Infrastructure
+# @category deployment
+# @author AI-Generated
+# @date 2026-12-18
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full reviewed main commit containing the fixed repair
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: n06-usage-reference-repair
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Verify reviewed main commit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the pinned main commit
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$EXPECTED_SHA" --jq '.commit.verification.verified')" = true
+
+  repair:
+    name: Repair reviewed usage references
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Checkout reviewed source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify source, host fingerprint, and script digest
+        id: source
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          HOST_FINGERPRINT: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          test -n "$HOST_FINGERPRINT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          script_sha256="$(sha256sum deploy/scripts/47-repair-usage-event-references.sh | cut -d ' ' -f1)"
+          echo "script_sha256=$script_sha256" >> "$GITHUB_OUTPUT"
+
+      # --- Stage and execute on the approved production host ------------------
+      - name: Join tailnet
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+          tags: ${{ vars.TAILSCALE_OAUTH_CLIENT_TAG }}
+
+      - name: Stage the reviewed script
+        id: stage
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          source: deploy/scripts/47-repair-usage-event-references.sh
+          target: /tmp/vxture-n06-usage-reference-repair-${{ github.run_id }}-${{ github.run_attempt }}
+          timeout: 120s
+          command_timeout: 2m
+
+      - name: Verify and run the staged repair
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          STAGE_DIR: /tmp/vxture-n06-usage-reference-repair-${{ github.run_id }}-${{ github.run_attempt }}
+          SCRIPT_SHA256: ${{ steps.source.outputs.script_sha256 }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          command_timeout: 2m
+          envs: STAGE_DIR,SCRIPT_SHA256
+          script: |
+            bash -seuo pipefail <<'N06_REPAIR'
+            test "$(hostname -s)" = vx-worker-01
+            [[ "$STAGE_DIR" =~ ^/tmp/vxture-n06-usage-reference-repair-[0-9]+-[0-9]+$ ]]
+            [[ "$SCRIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            cd "$STAGE_DIR"
+            printf '%s  %s\n' "$SCRIPT_SHA256" deploy/scripts/47-repair-usage-event-references.sh | sha256sum --check --status
+            sudo -n bash deploy/scripts/47-repair-usage-event-references.sh --apply
+            N06_REPAIR
+
+      - name: Remove this run's staged script
+        if: ${{ always() && steps.stage.outcome != 'skipped' }}
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          STAGE_DIR: /tmp/vxture-n06-usage-reference-repair-${{ github.run_id }}-${{ github.run_attempt }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
+          username: ${{ secrets.DEPLOY_HOST_USER }}
+          key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
+          passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
+          fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          command_timeout: 1m
+          envs: STAGE_DIR
+          script: |
+            bash -seuo pipefail <<'N06_CLEANUP'
+            test "$(hostname -s)" = vx-worker-01
+            [[ "$STAGE_DIR" =~ ^/tmp/vxture-n06-usage-reference-repair-[0-9]+-[0-9]+$ ]]
+            test ! -d "$STAGE_DIR" || {
+              rm -f -- "$STAGE_DIR/deploy/scripts/47-repair-usage-event-references.sh"
+              for dir in "$STAGE_DIR/deploy/scripts" "$STAGE_DIR/deploy" "$STAGE_DIR"; do
+                if [ -d "$dir" ]; then rmdir -- "$dir"; fi
+              done
+            }
+            N06_CLEANUP
