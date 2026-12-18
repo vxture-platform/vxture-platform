@@ -1325,6 +1325,9 @@ importers:
       eslint-plugin-react-hooks:
         specifier: 5.2.0
         version: 5.2.0(eslint@9.39.3(jiti@2.6.1))
+      jsdom:
+        specifier: 30.0.1
+        version: 30.0.1
       postcss:
         specifier: ^8.5.23
         version: 8.5.26
