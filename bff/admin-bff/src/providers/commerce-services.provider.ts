@@ -23,8 +23,10 @@ import {
   smsTemplatesFromEnv,
 } from "@vxture/service-notification";
 import { SmsService } from "@vxture/service-sms";
+// ⚠️ 跨层引用: Compose Admin write services with the role-scoped pool.
 import {
   AddonService,
+  OperatorSubscriptionService,
   OrderService,
   PgAddonRepository,
   PgOrderRepository,
@@ -43,6 +45,8 @@ import { ADMIN_BFF_RW_POOL } from "../tokens";
 
 export const ADMIN_SUBSCRIPTION_SERVICE = "ADMIN_SUBSCRIPTION_SERVICE";
 export const ADMIN_ORDER_SERVICE = "ADMIN_ORDER_SERVICE";
+export const ADMIN_OPERATOR_SUBSCRIPTION_SERVICE =
+  "ADMIN_OPERATOR_SUBSCRIPTION_SERVICE";
 export const ADMIN_PROMOTION_SERVICE = "ADMIN_PROMOTION_SERVICE";
 export const ADMIN_ADDON_SERVICE = "ADMIN_ADDON_SERVICE";
 /**
@@ -111,6 +115,17 @@ export const orderServiceProvider: Provider = {
     orders.setCustomerNotifier(customerNotifier(pool, mail));
     return orders;
   },
+};
+
+export const operatorSubscriptionServiceProvider: Provider = {
+  provide: ADMIN_OPERATOR_SUBSCRIPTION_SERVICE,
+  inject: [ADMIN_BFF_RW_POOL, ADMIN_SUBSCRIPTION_SERVICE, ADMIN_ORDER_SERVICE],
+  useFactory: (
+    pool: Pool,
+    subscriptions: SubscriptionService,
+    orders: OrderService,
+  ): OperatorSubscriptionService =>
+    new OperatorSubscriptionService(pool, subscriptions, orders),
 };
 
 /**

@@ -44,6 +44,7 @@ import { ADMIN_BFF_RO_POOL, ADMIN_BFF_RW_POOL } from "../tokens";
 import {
   ADMIN_ORDER_SERVICE,
   ADMIN_SUBSCRIPTION_SERVICE,
+  operatorSubscriptionServiceProvider,
 } from "../providers/commerce-services.provider";
 import type {
   OrderOperationDetailRecord,
@@ -991,7 +992,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     expect(events.rows.length).toBe(1);
   }, 30_000);
 
-  describe("operator renewal retries over HTTP", () => {
+  describe("operator subscription actions over HTTP", () => {
     let app: INestApplication;
     let adminDb: Pool;
     let lifecycle: SubscriptionService;
@@ -1029,6 +1030,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
           { provide: ADMIN_BFF_RW_POOL, useValue: adminDb },
           { provide: ADMIN_SUBSCRIPTION_SERVICE, useValue: lifecycle },
           { provide: ADMIN_ORDER_SERVICE, useValue: orderService },
+          operatorSubscriptionServiceProvider,
         ],
       })
       class RenewalTestModule {}
@@ -1267,6 +1269,57 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       }
       expect(await post(id, requestId)).toBe(201);
       await expectRenewals(id, once, 1);
+    });
+
+    it("audits estimate edits only while the subscription suspension is open", async () => {
+      const { id } = await fixture();
+      const expectedResumeAt = "2040-01-02T03:04:05.000Z";
+      const send = (method: "PATCH" | "POST", path: string, body: object) =>
+        fetch(`${baseUrl}/api/subscriptions/${id}/${path}`, {
+          method,
+          headers: { "content-type": "application/json" },
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify(body),
+        });
+
+      const suspend = await send("POST", "actions", {
+        action: "suspend",
+        suspendReason: "platform_ops",
+      });
+      expect(suspend.status, await suspend.text()).toBe(201);
+
+      const edit = await send("PATCH", "suspension", { expectedResumeAt });
+      expect(edit.status).toBe(200);
+      expect(await edit.json()).toMatchObject({
+        suspension: { expectedResumeAt },
+      });
+
+      const resume = await send("POST", "actions", { action: "resume" });
+      expect(resume.status, await resume.text()).toBe(201);
+
+      const closed = await send("PATCH", "suspension", {
+        expectedResumeAt: null,
+      });
+      expect(closed.status, await closed.text()).toBe(409);
+
+      const { rows } = await pool.query(
+        `select h.actor_type, h.actor_id, h.from_status, h.to_status, h.remark,
+                (select count(*)::int from metering.operator_subscription_notices n
+                  where n.subscription_id = h.subscription_id) as notices
+           from metering.subscription_histories h
+          where h.subscription_id = $1 and h.change_type = 'suspension_updated'`,
+        [id],
+      );
+      expect(rows).toEqual([
+        {
+          actor_type: "operator",
+          actor_id: OPERATOR,
+          from_status: "suspended",
+          to_status: "suspended",
+          remark: `预计恢复时间改为 ${expectedResumeAt}`,
+          notices: 2,
+        },
+      ]);
     });
 
     it("continues accepting requests from older clients without a request ID", async () => {

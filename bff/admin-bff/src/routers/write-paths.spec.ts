@@ -8,6 +8,8 @@ import {
 } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
 import type { Request } from "express";
+// ⚠️ 跨层引用: Verify the actual operator use case and its transaction.
+import { OperatorSubscriptionService } from "@vxture/service-subscription";
 import { SubscriptionsRouter } from "./subscriptions.router";
 import { PaymentsRouter } from "./payments.router";
 import { TenantsRouter } from "./tenants.router";
@@ -84,36 +86,17 @@ function makeTxClient(responder?: Responder) {
   return { pool, client, calls, release, connect, outcome };
 }
 
-/**
- * 假订阅服务：本 spec 只钉写路径的前置校验与事务收尾，通知意图在事务里登记。
- * 用 `vi.fn()` 而不是 `undefined as never`——这样「什么情况下该发、什么情况下不该发」
- * 也能在这里断言（见下面 suspend 那两条）。
- */
+/** Test doubles for the lifecycle and settlement work inside the transaction. */
 function stubSubscriptions() {
   return {
     enqueueOperatorStatusNotice: vi.fn(async () => undefined),
-    /* 批 5：裸 SQL 写完之后补跑的写完成尾（provisioning / 权益缓存失效）。 */
     applyExternalStatusChange: vi.fn(async () => undefined),
-    /* 2026-09-26：续期若重起服务期，提交后把配额周期锚点拨到现在。
-       桩里必须有它——少一个方法，续期那几条会以 TypeError 变红，而红的原因
-       与被测的行为无关。 */
-    reanchorAfterPeriodRestart: vi.fn(async () => 0),
-  } as unknown as ConstructorParameters<typeof SubscriptionsRouter>[2] & {
-    enqueueOperatorStatusNotice: ReturnType<typeof vi.fn>;
-    applyExternalStatusChange: ReturnType<typeof vi.fn>;
-    reanchorAfterPeriodRestart: ReturnType<typeof vi.fn>;
   };
 }
 
-/**
- * 假订单服务：退订之后的退款结算（2026-09-25 批 4）。真实实现自己吞异常，这里只要能
- * 断言「退订调了它、别的动作没调」。
- */
 function stubOrders() {
   return {
     recordCancellationSettlement: vi.fn(async () => undefined),
-  } as unknown as ConstructorParameters<typeof SubscriptionsRouter>[3] & {
-    recordCancellationSettlement: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -134,9 +117,11 @@ describe("subscriptions runSubscriptionAction", () => {
     const rw = noDbPool();
     const router = new SubscriptionsRouter(
       noDbPool().pool,
-      rw.pool,
-      stubSubscriptions(),
-      stubOrders(),
+      new OperatorSubscriptionService(
+        rw.pool,
+        stubSubscriptions(),
+        stubOrders(),
+      ),
     );
     await expect(
       router.runSubscriptionAction(
@@ -155,9 +140,11 @@ describe("subscriptions runSubscriptionAction", () => {
     const rw = noDbPool();
     const router = new SubscriptionsRouter(
       noDbPool().pool,
-      rw.pool,
-      stubSubscriptions(),
-      stubOrders(),
+      new OperatorSubscriptionService(
+        rw.pool,
+        stubSubscriptions(),
+        stubOrders(),
+      ),
     );
     await expect(
       router.runSubscriptionAction(makeReq(MANAGE), UUID_A, {
@@ -171,9 +158,11 @@ describe("subscriptions runSubscriptionAction", () => {
     const tx = makeTxClient(() => []); // lock returns no row
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      stubSubscriptions(),
-      stubOrders(),
+      new OperatorSubscriptionService(
+        tx.pool,
+        stubSubscriptions(),
+        stubOrders(),
+      ),
     );
     await expect(
       router.runSubscriptionAction(makeReq(MANAGE), UUID_A, {
@@ -203,9 +192,11 @@ describe("subscriptions runSubscriptionAction", () => {
       );
       const router = new SubscriptionsRouter(
         dummyRoPool(),
-        tx.pool,
-        stubSubscriptions(),
-        stubOrders(),
+        new OperatorSubscriptionService(
+          tx.pool,
+          stubSubscriptions(),
+          stubOrders(),
+        ),
       );
       await expect(
         router.runSubscriptionAction(makeReq(MANAGE), UUID_A, {
@@ -232,9 +223,7 @@ describe("subscriptions runSubscriptionAction", () => {
     const subs = stubSubscriptions();
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      subs,
-      stubOrders(),
+      new OperatorSubscriptionService(tx.pool, subs, stubOrders()),
     );
     (
       router as unknown as { loadSubscriptionDetail: unknown }
@@ -266,9 +255,7 @@ describe("subscriptions runSubscriptionAction", () => {
     const subs = stubSubscriptions();
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      subs,
-      stubOrders(),
+      new OperatorSubscriptionService(tx.pool, subs, stubOrders()),
     );
     (
       router as unknown as { loadSubscriptionDetail: unknown }
@@ -319,9 +306,7 @@ describe("subscriptions runSubscriptionAction", () => {
     const subs = stubSubscriptions();
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      subs,
-      stubOrders(),
+      new OperatorSubscriptionService(tx.pool, subs, stubOrders()),
     );
     (
       router as unknown as { loadSubscriptionDetail: unknown }
@@ -368,9 +353,7 @@ describe("subscriptions runSubscriptionAction", () => {
       );
       const router = new SubscriptionsRouter(
         dummyRoPool(),
-        tx.pool,
-        subs,
-        orders,
+        new OperatorSubscriptionService(tx.pool, subs, orders),
       );
       await expect(
         router.runSubscriptionAction(makeReq(MANAGE), UUID_A, {
@@ -399,9 +382,7 @@ describe("subscriptions runSubscriptionAction", () => {
     const subs = stubSubscriptions();
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      subs,
-      stubOrders(),
+      new OperatorSubscriptionService(tx.pool, subs, stubOrders()),
     );
     await expect(
       router.runSubscriptionAction(makeReq(MANAGE), UUID_A, {
@@ -422,9 +403,7 @@ describe("subscriptions runSubscriptionAction", () => {
     const orders = stubOrders();
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      subs,
-      orders,
+      new OperatorSubscriptionService(tx.pool, subs, orders),
     );
     (
       router as unknown as { loadSubscriptionDetail: unknown }
@@ -449,9 +428,7 @@ describe("subscriptions runSubscriptionAction", () => {
     const orders = stubOrders();
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      stubSubscriptions(),
-      orders,
+      new OperatorSubscriptionService(tx.pool, stubSubscriptions(), orders),
     );
     (
       router as unknown as { loadSubscriptionDetail: unknown }
@@ -473,9 +450,7 @@ describe("subscriptions runSubscriptionAction", () => {
     const subs = stubSubscriptions();
     const router = new SubscriptionsRouter(
       dummyRoPool(),
-      tx.pool,
-      subs,
-      stubOrders(),
+      new OperatorSubscriptionService(tx.pool, subs, stubOrders()),
     );
     (
       router as unknown as { loadSubscriptionDetail: unknown }
