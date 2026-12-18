@@ -2,10 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { BadRequestException } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
 import type { Request } from "express";
-import type {
-  OrderService,
-  SubscriptionService,
-} from "@vxture/service-subscription";
+// ⚠️ 跨层引用: Exercise the operator use case through the real HTTP handler.
+import { OperatorSubscriptionService } from "@vxture/service-subscription";
 import { SubscriptionsRouter } from "./subscriptions.router";
 import type { RequestContext } from "../types/console.types";
 
@@ -114,15 +112,13 @@ function makeRouter(
   const subscriptions = {
     applyExternalStatusChange: complete,
     enqueueOperatorStatusNotice: vi.fn(async () => undefined),
-  } as unknown as SubscriptionService;
+  };
   const orders = {
     recordCancellationSettlement: vi.fn(async () => undefined),
-  } as unknown as OrderService;
+  };
   const router = new SubscriptionsRouter(
     makeRoPool(),
-    rw.pool,
-    subscriptions,
-    orders,
+    new OperatorSubscriptionService(rw.pool, subscriptions, orders),
   );
   return { router, rw, complete };
 }

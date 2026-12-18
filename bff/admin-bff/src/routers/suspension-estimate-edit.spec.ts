@@ -22,10 +22,8 @@ import {
 } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
 import type { Request } from "express";
-import type {
-  OrderService,
-  SubscriptionService,
-} from "@vxture/service-subscription";
+// ⚠️ 跨层引用: Exercise the write transaction through the real operator use case.
+import { OperatorSubscriptionService } from "@vxture/service-subscription";
 import { SubscriptionsRouter } from "./subscriptions.router";
 import type { RequestContext } from "../types/console.types";
 
@@ -80,12 +78,18 @@ function makeRoPool() {
 
 function makeRouter(openEpisode = true) {
   const rw = makeRwPool(openEpisode);
-  const router = new SubscriptionsRouter(
-    makeRoPool(),
+  const unexpectedHook = () => {
+    throw new Error("Editing a suspension estimate must only write its audit");
+  };
+  const operatorSubscriptions = new OperatorSubscriptionService(
     rw.pool,
-    {} as unknown as SubscriptionService,
-    {} as unknown as OrderService,
+    {
+      applyExternalStatusChange: unexpectedHook,
+      enqueueOperatorStatusNotice: unexpectedHook,
+    },
+    { recordCancellationSettlement: unexpectedHook },
   );
+  const router = new SubscriptionsRouter(makeRoPool(), operatorSubscriptions);
   return { router, rw };
 }
 
