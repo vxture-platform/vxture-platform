@@ -9,10 +9,8 @@
 import { describe, it, expect, vi } from "vitest";
 import type { Pool, PoolClient } from "pg";
 import type { Request } from "express";
-import type {
-  OrderService,
-  SubscriptionService,
-} from "@vxture/service-subscription";
+// ⚠️ 跨层引用: Exercise the operator use case through the real HTTP handler.
+import { OperatorSubscriptionService } from "@vxture/service-subscription";
 import { SubscriptionsRouter } from "./subscriptions.router";
 import type { RequestContext } from "../types/console.types";
 
@@ -90,17 +88,15 @@ function harness(options: HarnessOptions = {}) {
     enqueueOperatorStatusNotice,
     settleSuspensionExtension: vi.fn(async () => 0),
     reanchorAfterPeriodRestart: vi.fn(async () => 0),
-  } as unknown as SubscriptionService;
-  const orders = { recordCancellationSettlement } as unknown as OrderService;
+  };
+  const orders = { recordCancellationSettlement };
 
   const router = new SubscriptionsRouter(
     // 只读池回空行 ⇒ 详情读回 404；本线只看事务与提交之后那几次调用。
     {
       query: vi.fn(async () => ({ rows: [] as unknown[] })),
     } as unknown as Pool,
-    rwPool,
-    subscriptions,
-    orders,
+    new OperatorSubscriptionService(rwPool, subscriptions, orders),
   );
 
   return {

@@ -14,6 +14,7 @@ import {
   addonServiceProvider,
   commerceServicesProvider,
   customerNotifierProvider,
+  operatorSubscriptionServiceProvider,
   orderServiceProvider,
   promotionServiceProvider,
 } from "./providers/commerce-services.provider";
@@ -109,6 +110,7 @@ import { SearchRouter } from "./routers/search.router";
     // 批 5：客户通知分发器有了名字，裸 SQL 的运营路由（租户实名审核）才能注入它。
     customerNotifierProvider,
     orderServiceProvider,
+    operatorSubscriptionServiceProvider,
     promotionServiceProvider,
     addonServiceProvider,
     { provide: APP_GUARD, useClass: OperatorStepUpGuard },

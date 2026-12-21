@@ -7,10 +7,8 @@
  *   聚合 metering.quota_pools 出配额快照；详情附 plan_components 权益、subscription_histories/
  *   subscription_renewals 运营时间线。
  *
- *   Operator writes retain the original history and calendar-cycle SQL. On the
- *   locked connection the domain service settles the closed episode, reanchors
- *   periodic quota when the term restarts, and persists required product events.
- *   Customer notice snapshots commit with the action for asynchronous delivery.
+ *   Operator writes run in the subscription domain. This router authorizes
+ *   requests, resolves subscription references, and reads back portal details.
  *
  *   18-schema 备忘：旧 commerce.subscription → metering.subscriptions；tenant.tenant → tenancy.tenants
  *   （展示字段迁 tenancy.tenant_profiles）；套餐取 product.plans，方案归属经 product.solution_plans
@@ -27,17 +25,14 @@
  */
 
 import {
-  renewalRestartsPeriod,
   SUBSCRIPTION_STATUSES,
   SUSPENSION_REASONS,
-  SUSPENSION_REASON_EXTENDS_TERM,
   isSuspensionReason,
   TIERS,
 } from "@vxture-platform/shared";
 import {
   BadRequestException,
   Body,
-  ConflictException,
   Controller,
   ForbiddenException,
   Get,
@@ -50,19 +45,16 @@ import {
 } from "@nestjs/common";
 import type { Request } from "express";
 import type { Pool } from "pg";
+// ⚠️ 跨层引用: The operator write use case belongs to the subscription domain.
 import type {
-  OrderService,
-  SubscriptionService,
+  OperatorSubscriptionAction,
+  OperatorSubscriptionService,
 } from "@vxture/service-subscription";
-import type { ComponentRole } from "@vxture-platform/shared";
+import type { ComponentRole, SuspensionReason } from "@vxture-platform/shared";
 import { extractClientIp, industryLabel } from "@vxture/core-utils";
 import { assertAnyCapability } from "../auth/capability";
-import { ADMIN_BFF_RO_POOL, ADMIN_BFF_RW_POOL } from "../tokens";
-// ⚠️ 跨层引用: Compose the subscription transaction and its domain hooks.
-import {
-  ADMIN_ORDER_SERVICE,
-  ADMIN_SUBSCRIPTION_SERVICE,
-} from "../providers/commerce-services.provider";
+import { ADMIN_BFF_RO_POOL } from "../tokens";
+import { ADMIN_OPERATOR_SUBSCRIPTION_SERVICE } from "../providers/commerce-services.provider";
 import { UUID_RE } from "./governance.shared";
 import type {
   ProductSolutionCapabilityType,
@@ -83,8 +75,6 @@ import type {
 
 // 写路径请求契约（前端权威）：portals/admin/src/api/admin-bff.ts submitSubscriptionOperation
 // POST /api/subscriptions/:id/actions returns the current subscription detail.
-type SubscriptionActionType = "renew" | "suspend" | "resume" | "cancel";
-
 interface SubscriptionActionBody {
   action?: unknown;
   reason?: unknown;
@@ -97,41 +87,12 @@ interface SubscriptionActionBody {
   expectedResumeAt?: unknown;
 }
 
-/**
- * 暂停原因轴（owner 2026-09-25）。**值域与「顺不顺延」的派生都在
- * `@vxture-platform/shared` 的 catalog-domains**，不在这里——那一份同时是
- * `chk_subscription_suspensions_reason` 的对账源（lint:catalog-domains），也是 admin
- * 界面那段提示的依据。三个消费方挑一份当权威，剩下两份引用它：只改一处不会报错，只会
- * 让运营在不知道后果的情况下按下按钮。
- *
- * 为什么必须有这根轴：owner 定了三条——不做退钱、客户不承担暂停期间的代价、暂停是平台
- * 动作。前两条合起来意味着**暂停要顺延服务期**；但「一律顺延」是错的，平台因客户违规
- * 暂停时顺延等于让违规者白得那些天。所以顺不顺延取决于「那一次是谁的错」，而在此之前
- * `suspended` 就是 `suspended`，无从判断。
- *
- * 派生值写进 episode 行而不是每次从 reason 现算：政策以后可能改，但**已经发生的那一次
- * 暂停不该被改写**（同 plan_versions 不可变的道理）。
- */
-type SuspendReason = (typeof SUSPENSION_REASONS)[number];
-
-// change_type（open varchar32，写审计快照口径，见 50_metering.sql §2）。
-const ACTION_CHANGE_TYPE: Record<SubscriptionActionType, string> = {
-  renew: "renewed",
-  suspend: "suspended",
-  resume: "resumed",
-  cancel: "cancelled",
-};
-
 @Controller("api/subscriptions")
 export class SubscriptionsRouter {
   constructor(
     @Inject(ADMIN_BFF_RO_POOL) private readonly pool: Pool,
-    @Inject(ADMIN_BFF_RW_POOL) private readonly rwPool: Pool,
-    @Inject(ADMIN_SUBSCRIPTION_SERVICE)
-    private readonly subscriptions: SubscriptionService,
-    /* 退订要结算退款（2026-09-25 批 4）。与 orders.router 用的是同一个 provider。 */
-    @Inject(ADMIN_ORDER_SERVICE)
-    private readonly orders: OrderService,
+    @Inject(ADMIN_OPERATOR_SUBSCRIPTION_SERVICE)
+    private readonly operatorSubscriptions: OperatorSubscriptionService,
   ) {}
 
   /**
@@ -213,10 +174,8 @@ export class SubscriptionsRouter {
     };
   }
 
-  // ─── 写路径：订阅动作（renew/suspend/resume/cancel，事务） ────────────────────
-  // 事务内：SELECT ... FOR UPDATE 锁行 + 前置状态校验（幂等/终态不变量）→ UPDATE
-  //   metering.subscriptions（status/auto_renew/end_at）→ append metering.subscription_histories
-  //   （append-only 快照，只 insert）。读回详情走 RO 池，映射同 getSubscription。
+  // ── Operator writes ───────────────────────────────────────────────────
+
   @Post(":id/actions")
   async runSubscriptionAction(
     @Req() req: Request & RequestContext,
@@ -240,168 +199,15 @@ export class SubscriptionsRouter {
     const clientIp = extractClientIp(req);
     const subscriptionId = await this.resolveSubscriptionId(id);
 
-    const client = await this.rwPool.connect();
-    try {
-      await client.query("begin");
-
-      const { rows } = await client.query<SubscriptionActionRow>(
-        SUBSCRIPTION_LOCK_SQL,
-        [subscriptionId],
-      );
-      const current = rows[0];
-      if (!current) {
-        throw new NotFoundException(`Subscription ${id} not found`);
-      }
-
-      // Check after taking the subscription lock so a concurrent retry sees the
-      // committed history before it can extend the term.
-      if (renewalRequestId) {
-        const { rows: previous } = await client.query<{
-          remark: string | null;
-        }>(SUBSCRIPTION_RENEWAL_REQUEST_SQL, [
-          subscriptionId,
-          actorId,
-          renewalRequestId,
-        ]);
-        if (previous[0]) {
-          if (previous[0].remark !== remark)
-            throw new ConflictException(
-              "Renewal request ID was already used with a different reason",
-            );
-          await client.query("commit");
-          return this.loadSubscriptionDetail(subscriptionId);
-        }
-      }
-
-      const fromStatus = current.status;
-      const toStatus = resolveTargetStatus(action, current);
-      const hooksBefore = {
-        status: fromStatus,
-        planVersionId: current.plan_version_id,
-        endAt: current.end_at === null ? null : new Date(current.end_at),
-      };
-
-      // A renewal within the current term keeps the existing quota refresh dates.
-      const reanchorPools =
-        action === "renew" &&
-        renewalRestartsPeriod(hooksBefore.endAt, new Date());
-      let settleSuspensionId: string | undefined;
-
-      if (action === "cancel") {
-        if (!actorId)
-          throw new ForbiddenException("Operator identity is required");
-        await this.orders.recordCancellationSettlement(client, subscriptionId, {
-          actorId,
-          actorType: "operator",
-          clientIp,
-        });
-      }
-
-      await client.query(SUBSCRIPTION_ACTION_UPDATE_SQL, [
-        subscriptionId,
-        toStatus,
-        action,
-      ]);
-
-      const history = await client.query<{ id: string }>(
-        SUBSCRIPTION_HISTORY_INSERT_SQL,
-        [
-          current.tenant_id,
-          subscriptionId,
-          ACTION_CHANGE_TYPE[action],
-          fromStatus,
-          toStatus,
-          actorId,
-          remark,
-          clientIp,
-          renewalRequestId,
-        ],
-      );
-
-      /*
-       * 暂停 episode（2026-09-25，原因轴）：判据是**状态转移**，不是动作名。
-       *   进 suspended → 开一条（带原因与「这次算不算顺延」）
-       *   离开 suspended → 闭合那一条（resume / renew / cancel 三条路都在这里）
-       * 幂等重放时 fromStatus === toStatus，两支都不进，不会开出第二条。
-       */
-      if (fromStatus !== "suspended" && toStatus === "suspended") {
-        if (!suspendReason) {
-          // 不可达（只有 suspend 会把状态推到 suspended，而它必带原因）。留着是因为
-          // 兜个默认值更糟：会让「顺延」悄悄发生在一次本该不顺延的暂停上。
-          throw new BadRequestException("Suspending requires suspendReason");
-        }
-        await client.query(SUSPENSION_OPEN_SQL, [
-          subscriptionId,
-          current.tenant_id,
-          suspendReason.reason,
-          remark,
-          suspendReason.extendsTerm,
-          /* 暂停会把 auto_renew 关掉（冻结期间不该自动续上一期），恢复时要还原成**暂停
-             那一刻**的值。锁行时读到的就是它——这句是在同一笔事务里、UPDATE 已经把它置
-             false 之前读的那份快照。 */
-          current.auto_renew,
-          expectedResumeAt,
-          actorId,
-          clientIp,
-        ]);
-      } else if (fromStatus === "suspended" && toStatus !== "suspended") {
-        const closed = await client.query<{
-          id: string;
-          auto_renew_before: boolean | null;
-        }>(SUSPENSION_CLOSE_SQL, [subscriptionId]);
-        const episode = closed.rows[0];
-        /* 还原续费意愿。顺序 load-bearing：状态 UPDATE 已经跑过（它把 suspend 时的 false
-           带到现在），这一句在它之后才赢。退订不还原——终态本来就不续。 */
-        if (
-          toStatus !== "cancelled" &&
-          episode &&
-          episode.auto_renew_before !== null
-        ) {
-          await client.query(SUSPENSION_RESTORE_AUTO_RENEW_SQL, [
-            subscriptionId,
-            episode.auto_renew_before,
-          ]);
-        }
-        // Settle this episode before enqueue; the job owns any historical backlog.
-        settleSuspensionId = episode?.id;
-      }
-
-      await this.subscriptions.applyExternalStatusChange(
-        subscriptionId,
-        hooksBefore,
-        client,
-        {
-          ...(settleSuspensionId === undefined ? {} : { settleSuspensionId }),
-          reanchorPools,
-        },
-      );
-      // Renewal changes the term even when the state stays active.
-      const notice =
-        action === "renew"
-          ? "renewed"
-          : fromStatus !== toStatus && action !== "cancel"
-            ? action === "suspend"
-              ? "suspended"
-              : "resumed"
-            : null;
-      if (notice) {
-        if (!history.rows[0])
-          throw new Error("Missing operator subscription history");
-        await this.subscriptions.enqueueOperatorStatusNotice(
-          subscriptionId,
-          history.rows[0].id,
-          notice,
-          client,
-        );
-      }
-      await client.query("commit");
-    } catch (e) {
-      await client.query("rollback");
-      throw e;
-    } finally {
-      client.release();
-    }
-
+    await this.operatorSubscriptions.applyAction(subscriptionId, id, {
+      action,
+      actorId,
+      clientIp,
+      expectedResumeAt,
+      remark,
+      renewalRequestId,
+      suspendReason,
+    });
     return this.loadSubscriptionDetail(subscriptionId);
   }
 
@@ -429,40 +235,11 @@ export class SubscriptionsRouter {
     const clientIp = extractClientIp(req);
     const subscriptionId = await this.resolveSubscriptionId(id);
 
-    const client = await this.rwPool.connect();
-    try {
-      await client.query("begin");
-      const { rows } = await client.query<{ tenant_id: string }>(
-        SUSPENSION_UPDATE_EXPECTED_SQL,
-        [subscriptionId, expectedResumeAt],
-      );
-      const episode = rows[0];
-      if (!episode) {
-        throw new ConflictException("该订阅当前没有进行中的暂停");
-      }
-      /* 留痕：不是状态转移，所以 from/to 都写 suspended——这一行回答的是「谁改了那个
-         估计」，不是「状态变了」。remark 记下改成了什么（清空时记「已清空」）。 */
-      await client.query(SUBSCRIPTION_HISTORY_INSERT_SQL, [
-        episode.tenant_id,
-        subscriptionId,
-        "suspension_updated",
-        "suspended",
-        "suspended",
-        actorId,
-        expectedResumeAt
-          ? `预计恢复时间改为 ${expectedResumeAt}`
-          : "预计恢复时间已清空",
-        clientIp,
-        null,
-      ]);
-      await client.query("commit");
-    } catch (e) {
-      await client.query("rollback");
-      throw e;
-    } finally {
-      client.release();
-    }
-
+    await this.operatorSubscriptions.updateSuspensionEstimate(subscriptionId, {
+      actorId,
+      clientIp,
+      expectedResumeAt,
+    });
     return this.loadSubscriptionDetail(subscriptionId);
   }
 
@@ -503,9 +280,9 @@ export class SubscriptionsRouter {
   }
 }
 
-// ─── 写路径辅助：动作解析 + 前置状态不变量 ───────────────────────────────────
+// ── Operator request parsing ───────────────────────────────────────────
 
-function parseAction(raw: unknown): SubscriptionActionType {
+function parseAction(raw: unknown): OperatorSubscriptionAction {
   if (
     raw === "renew" ||
     raw === "suspend" ||
@@ -520,7 +297,7 @@ function parseAction(raw: unknown): SubscriptionActionType {
 }
 
 function parseRenewalRequestId(
-  action: SubscriptionActionType,
+  action: OperatorSubscriptionAction,
   raw: unknown,
 ): string | null {
   if (raw === undefined) return null;
@@ -535,12 +312,12 @@ function parseRenewalRequestId(
  * 「顺延」悄悄发生在一次本该不顺延的违规暂停上，而运营根本没被问过。
  */
 function parseSuspendReason(
-  action: SubscriptionActionType,
+  action: OperatorSubscriptionAction,
   raw: unknown,
-): { reason: SuspendReason; extendsTerm: boolean } | null {
+): SuspensionReason | null {
   if (action !== "suspend") return null;
   if (isSuspensionReason(raw)) {
-    return { reason: raw, extendsTerm: SUSPENSION_REASON_EXTENDS_TERM[raw] };
+    return raw;
   }
   throw new BadRequestException(
     `Suspending requires suspendReason (expected ${SUSPENSION_REASONS.join("/")})`,
@@ -563,59 +340,6 @@ function parseExpectedResumeAt(raw: unknown): string | null {
     throw new BadRequestException("expectedResumeAt 不是合法时间");
   }
   return new Date(t).toISOString();
-}
-
-function isPastEndAt(endAt: Date | string | null): boolean {
-  if (!endAt) return false;
-  const t = endAt instanceof Date ? endAt.getTime() : new Date(endAt).getTime();
-  return Number.isFinite(t) && t < Date.now();
-}
-
-// 幂等/终态不变量守卫（前端 SubscriptionOperationDialog 的镜像，服务端强校验）。
-//   返回目标 status；违反前置条件抛 409。cancelled=终态；resume 仅对有效期内的 suspended。
-function resolveTargetStatus(
-  action: SubscriptionActionType,
-  current: SubscriptionActionRow,
-): string {
-  const status = current.status;
-  // 钱的一侧不在这张表：下单只建 billing.orders（product_330 P1-b2），订阅行只在
-  // 履约后才存在，所以这里的每一行都是权益实例，四个动作只看订阅态本身。
-  switch (action) {
-    case "renew":
-      if (status === "cancelled") {
-        throw new ConflictException(
-          "Cancelled subscription is terminal and cannot be renewed",
-        );
-      }
-      return "active";
-    case "suspend":
-      if (status === "suspended") {
-        throw new ConflictException("Subscription is already suspended");
-      }
-      if (status === "cancelled") {
-        throw new ConflictException(
-          "Cancelled subscription is terminal and cannot be suspended",
-        );
-      }
-      return "suspended";
-    case "resume":
-      if (status !== "suspended") {
-        throw new ConflictException("Only suspended subscriptions can resume");
-      }
-      // 按**有效到期日**判，不是 end_at（步骤三）：顺延在恢复时才结算进 end_at，照
-      // end_at 判会把「停期间到期了」的订阅挡在门外，而那些天本来就该还给客户。
-      if (isPastEndAt(current.effective_end_at)) {
-        throw new ConflictException(
-          "Suspended subscription has expired; renew before resuming",
-        );
-      }
-      return "active";
-    case "cancel":
-      if (status === "cancelled") {
-        throw new ConflictException("Subscription is already cancelled");
-      }
-      return "cancelled";
-  }
 }
 
 // TD-027: subscription domain codes. Actions (renew/suspend/resume/cancel) are
@@ -1173,100 +897,6 @@ interface RenewalRow {
   created_at: Date | string;
 }
 
-// ─── 写路径 SQL（列均逐列对照 50_metering.sql §1/§2） ─────────────────────────
-
-const SUBSCRIPTION_LOCK_SQL = `
-select
-  s.id,
-  s.tenant_id,
-  s.status,
-  s.auto_renew,
-  s.cycle_unit,
-  s.cycle_count,
-  s.end_at,
-  s.subscription_kind,
-  -- Capture the locked plan version alongside status and the original term.
-  s.plan_version_id,
-  /*
-   * **有效到期日**（2026-09-25 步骤三）：end_at 加上进行中那一次暂停已经累计的时长。
-   *
-   * 恢复的前置条件必须按它判，不是按 end_at。顺延在恢复时才结算进 end_at，所以冻结期间
-   * end_at 还是暂停前那个值——照它判，一条因平台故障停了一个月的订阅会被拒在门外
-   * （「暂停订阅已过期，请先做续期确认」），而客户明明还有剩余服务期。那正是 owner 说的
-   * 「不能为暂停期间的代价让客户承担」。
-   *
-   * extends_term = false（客户违规）不加：那一档本来就不顺延。
-   */
-  s.end_at + coalesce((
-    select now() - sus.paused_at
-      from metering.subscription_suspensions sus
-     where sus.subscription_id = s.id
-       and sus.resumed_at is null
-       and sus.extends_term
-     limit 1
-  ), interval '0') as effective_end_at
-from metering.subscriptions s
-where s.id = $1 and s.deleted_at is null
-for update of s
-`;
-
-// $1 id / $2 target status / $3 action。
-//   auto_renew：suspend/cancel 关闭，其余保持。
-// Bounded cancellations end now and renewals extend from max(end_at, now()).
-// Perpetual subscriptions keep a NULL end_at, even after cancellation.
-//   subscription_kind：renew 把 trial 行翻成 paid（D10 不变量，product_220 §3）——
-//     "试用转正必须新建 paid 行或翻转 kind"，否则续订后再流失会被 C2 的
-//     trial-exclusion 谓词误判回 null（付费流失口径污染）。非 trial 行不受影响。
-const SUBSCRIPTION_ACTION_UPDATE_SQL = `
-update metering.subscriptions s
-set
-  status = $2,
-  subscription_kind = case
-    when $3 = 'renew' and s.subscription_kind = 'trial' then 'paid'
-    else s.subscription_kind
-  end,
-  auto_renew = case
-    when $3 in ('suspend', 'cancel') then false
-    else s.auto_renew
-  end,
-  end_at = case
-    when $3 = 'cancel' and s.cycle_unit <> 'perpetual' then now()
-    when $3 = 'renew' and s.cycle_unit <> 'perpetual'
-      then coalesce(greatest(s.end_at, now()), now()) + make_interval(
-        years  => case when s.cycle_unit = 'year'  then s.cycle_count else 0 end,
-        months => case when s.cycle_unit = 'month' then s.cycle_count else 0 end,
-        weeks  => case when s.cycle_unit = 'week'  then s.cycle_count else 0 end,
-        days   => case when s.cycle_unit = 'day'   then s.cycle_count else 0 end
-      )
-    else s.end_at
-  end,
-  updated_at = now()
-where s.id = $1 and s.deleted_at is null
-`;
-
-const SUBSCRIPTION_RENEWAL_REQUEST_SQL = `
-select remark
-from metering.subscription_histories
-where subscription_id = $1 and actor_id = $2 and renewal_request_id = $3
-`;
-
-// The append-only history records the committed request alongside its effect.
-const SUBSCRIPTION_HISTORY_INSERT_SQL = `
-insert into metering.subscription_histories (
-  tenant_id,
-  subscription_id,
-  change_type,
-  from_status,
-  to_status,
-  actor_type,
-  actor_id,
-  remark,
-  client_ip,
-  renewal_request_id
-) values ($1, $2, $3, $4, $5, 'operator', $6, $7, $8, $9)
-returning id
-`;
-
 /**
  * 读「进行中的那一次暂停」。$1 subscription_id。
  *
@@ -1300,85 +930,4 @@ function mapSuspensionRow(
     pausedAt: toIso(row.paused_at),
     expectedResumeAt: toIsoNullable(row.expected_resume_at),
   };
-}
-
-/**
- * 开一次暂停 episode。$1 subscription_id / $2 tenant_id / $3 reason / $4 reason_note /
- *   $5 extends_term / $6 actor_id / $7 client_ip。
- *
- * 与状态变更同事务：`status = 'suspended'` 和「有一条未闭合的 episode」必须一起成立，
- * 否则顺延就会算在一条没人记得为什么被停的订阅上。表上那条部分唯一索引
- * （`uidx_subscription_suspensions_open`）兜住并发：同一条订阅同时只能有一次进行中。
- */
-const SUSPENSION_OPEN_SQL = `
-insert into metering.subscription_suspensions (
-  subscription_id, tenant_id, reason, reason_note, extends_term, auto_renew_before,
-  expected_resume_at, actor_type, actor_id, client_ip
-) values ($1, $2, $3, $4, $5, $6, $7, 'operator', $8, $9)
-`;
-
-/**
- * 闭合进行中的 episode。$1 subscription_id。
- *
- * 按**状态转移**闭合，不按动作名：离开 suspended 的路不止 `resume` 一条——`renew` 也会
- * 把冻结行翻回 active，`cancel` 会把它带进终态。只认 resume 就等于给另外两条留门，
- * 那条 episode 会永远挂着（而步骤三的到点处置正是按未闭合 episode 扫的）。
- *
- * `granted_seconds` 这一步不写：顺延的计算是下一步的事，CHECK 允许「已闭合但还没结算」。
- * 存量被冻结的行没有 episode（原因轴是今天才加的），更新 0 行是正常的，不是错误。
- */
-const SUSPENSION_CLOSE_SQL = `
-update metering.subscription_suspensions
-   set resumed_at = now(), updated_at = now()
- where subscription_id = $1 and resumed_at is null
-returning id, auto_renew_before
-`;
-
-/**
- * 恢复暂停前的续费意愿。$1 subscription_id / $2 auto_renew_before。
- *
- * 为什么不能无脑置 true：那会给一条本来就关着自动续费的订阅悄悄打开它，下个周期客户账上
- * 多一笔。为什么不能不管：暂停那一步把它关了，不还原等于运营暂停一次就替客户永久关掉了
- * 自动续费——两个方向都静默。
- *
- * 只在离开 suspended 且**不是**进终态时调（退订本来就不续）。存量 episode 的
- * auto_renew_before 为 NULL ⇒ 调用方不调这一句：那是「按设计没有」，猜一个比不动更糟。
- */
-const SUSPENSION_RESTORE_AUTO_RENEW_SQL = `
-update metering.subscriptions
-   set auto_renew = $2,
-       next_renewal_at = case when $2::boolean is false then null else next_renewal_at end,
-       updated_at = now()
- where id = $1 and deleted_at is null
-`;
-
-/**
- * 改进行中那一次暂停的「预计恢复时间」。$1 subscription_id / $2 expected_resume_at。
- *
- * 为什么必须有这个入口：这一列是按**可改**设计的（见 2026-11-12 的迁移：一个改不了的
- * 估计比没有更糟——维护拖长了运营该能改它）。可此前只有暂停那一刻能写它，列锁放开了
- * 却没有任何写入方——「做了没接」。
- *
- * 只认未闭合的那条：已经结束的暂停不该再被改（它的估计已经没有意义，改它只会让审计
- * 看起来像有人在事后修饰）。0 行 → 调用方 409。
- */
-const SUSPENSION_UPDATE_EXPECTED_SQL = `
-update metering.subscription_suspensions
-   set expected_resume_at = $2, updated_at = now()
- where subscription_id = $1 and resumed_at is null
-returning tenant_id
-`;
-
-interface SubscriptionActionRow {
-  id: string;
-  tenant_id: string;
-  status: string;
-  auto_renew: boolean;
-  /** end_at + 进行中那次暂停已累计的时长（顺延还没结算进 end_at）。NULL = 永久订阅。 */
-  effective_end_at: Date | string | null;
-  cycle_unit: string;
-  cycle_count: number;
-  end_at: Date | string | null;
-  subscription_kind: string;
-  plan_version_id: string;
 }

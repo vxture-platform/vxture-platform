@@ -12,9 +12,9 @@ import type { Pool, PoolClient } from "pg";
 import type { Request } from "express";
 // ⚠️ 跨层引用: Exercise the public domain/repository composition without network I/O.
 import {
+  OperatorSubscriptionService,
   PgSubscriptionRepository,
   SubscriptionService,
-  type OrderService,
 } from "@vxture/service-subscription";
 // ⚠️ 跨层引用: Required product events use the real durable queue implementation.
 import {
@@ -520,9 +520,9 @@ function build(
   };
   const router = new SubscriptionsRouter(
     ro as unknown as Pool,
-    pool as unknown as Pool,
-    service,
-    { recordCancellationSettlement } as unknown as OrderService,
+    new OperatorSubscriptionService(pool as unknown as Pool, service, {
+      recordCancellationSettlement,
+    }),
   );
   const body = {
     action,

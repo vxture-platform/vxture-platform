@@ -1,6 +1,10 @@
 export { SubscriptionModule } from "./module/subscription.module";
 export { SubscriptionService } from "./service/subscription.service";
 export {
+  OperatorSubscriptionService,
+  type OperatorSubscriptionAction,
+} from "./service/operator-subscription.service";
+export {
   OperatorSubscriptionNoticeRepository,
   type OperatorSubscriptionNoticeOutcome,
 } from "./repository/operator-subscription-notice.repository";
