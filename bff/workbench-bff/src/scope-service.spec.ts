@@ -117,6 +117,39 @@ describe("workbench live workspace authorization", () => {
     });
     await expect(service.assertCurrent(user)).rejects.toThrow();
   });
+  it("denies the previously allowed workspace without dropping another active workspace", async () => {
+    const other = await repo.createTeamOrg(user.userId, "Other workspace");
+    const otherContext: RpUser = {
+      ...user,
+      activeOrg: other.org.id,
+      activeWorkspace: other.workspace.id,
+    };
+    vi.spyOn(repo, "getEffectiveWorkspacePermissions").mockResolvedValue([
+      "tenant.quota.read",
+    ]);
+    const read = (context: RpUser) =>
+      service.assertRead(context, "tenant.quota.read");
+    await expect(read(user)).resolves.toBeUndefined();
+    await expect(read(otherContext)).resolves.toBeUndefined();
+
+    const resolveWorkspace = repo.resolveWorkspaceForSession.bind(repo);
+    vi.spyOn(repo, "resolveWorkspaceForSession").mockImplementation(
+      async (orgId, userId, hint) => {
+        const live = await resolveWorkspace(orgId, userId, hint);
+        if (orgId !== provisioned.org.id || !live) return live;
+        return { ...live, membershipRole: null };
+      },
+    );
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(read(user)).rejects.toMatchObject({
+        status: 403,
+        response: { code: "WORKBENCH_SCOPE_FORBIDDEN" },
+      });
+    }
+    await expect(read(otherContext)).resolves.toBeUndefined();
+  });
+
   it("denies removed organization membership and missing context", async () => {
     vi.spyOn(repo, "listOrgMembershipsForUser").mockResolvedValue([]);
     await expect(service.assertCurrent(user)).rejects.toThrow();
