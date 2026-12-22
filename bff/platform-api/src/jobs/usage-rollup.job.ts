@@ -15,7 +15,8 @@
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Interval } from "@nestjs/schedule";
-import { PgUsageRollupRepository } from "@vxture/service-subscription";
+import type { PgUsageRollupRepository } from "@vxture/service-subscription";
+import { USAGE_ROLLUP_REPOSITORY } from "./usage-rollup.provider";
 import { JobHeartbeatService } from "./job-heartbeat.service";
 import { sweepIntervalMs } from "./sweep-interval.util";
 
@@ -37,7 +38,7 @@ export class UsageRollupJob {
   private readonly intervalMs = rollupIntervalMs();
 
   constructor(
-    @Inject(PgUsageRollupRepository)
+    @Inject(USAGE_ROLLUP_REPOSITORY)
     private readonly rollup: PgUsageRollupRepository,
     @Inject(JobHeartbeatService)
     private readonly heartbeat: JobHeartbeatService,

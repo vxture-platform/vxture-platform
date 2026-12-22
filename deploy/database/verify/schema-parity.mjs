@@ -206,15 +206,28 @@ WITH namespaces AS (
       'using',pg_get_expr(p.polqual,p.polrelid,true),'check',pg_get_expr(p.polwithcheck,p.polrelid,true))
     FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN namespaces n ON n.oid=c.relnamespace
   UNION ALL
+  SELECT 'schema-rights:'||role.rolname||':'||n.nspname,
+    jsonb_build_object('usage',has_schema_privilege(role.oid,n.oid,'USAGE'),
+      'create',has_schema_privilege(role.oid,n.oid,'CREATE'))
+    FROM namespaces n CROSS JOIN pg_roles role
+    WHERE role.rolname IN ('svc_billing_settlement','svc_usage_rollup')
+  UNION ALL
   SELECT 'rights:'||role.rolname||':'||r.nspname||'.'||r.relname,
     jsonb_build_object('select',has_table_privilege(role.oid,r.oid,'SELECT'),
       'insert',has_table_privilege(role.oid,r.oid,'INSERT'),'update',has_table_privilege(role.oid,r.oid,'UPDATE'),
       'delete',has_table_privilege(role.oid,r.oid,'DELETE'),'truncate',has_table_privilege(role.oid,r.oid,'TRUNCATE'),
       'updateColumns',(SELECT coalesce(jsonb_agg(a.attname ORDER BY a.attname),'[]') FROM pg_attribute a
         WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped AND has_column_privilege(role.oid,r.oid,a.attnum,'UPDATE')))
+    || CASE WHEN role.rolname IN ('svc_billing_settlement','svc_usage_rollup') THEN
+      jsonb_build_object(
+        'selectColumns',(SELECT coalesce(jsonb_agg(a.attname ORDER BY a.attname),'[]') FROM pg_attribute a
+          WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped AND has_column_privilege(role.oid,r.oid,a.attnum,'SELECT')),
+        'insertColumns',(SELECT coalesce(jsonb_agg(a.attname ORDER BY a.attname),'[]') FROM pg_attribute a
+          WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped AND has_column_privilege(role.oid,r.oid,a.attnum,'INSERT')))
+      ELSE '{}'::jsonb END
     FROM relations r CROSS JOIN pg_roles role
     WHERE r.relkind IN ('r','p','v','m') AND r.nspname<>'public'
-      AND role.rolname IN ('platform_svc','reporting_ro','svc_admin_bff','svc_console_bff','svc_platform_api','svc_auth_bff')
+      AND role.rolname IN ('platform_svc','reporting_ro','svc_admin_bff','svc_console_bff','svc_platform_api','svc_auth_bff','svc_billing_settlement','svc_usage_rollup')
 )
 SELECT coalesce(jsonb_object_agg(key,value ORDER BY key),'{}') FROM records;
 `;

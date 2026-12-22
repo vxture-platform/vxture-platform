@@ -45,7 +45,7 @@ import {
   PgProvisioningRepository,
   ProvisioningService,
 } from "@vxture/service-provisioning";
-import { ADMIN_BFF_RW_POOL } from "../tokens";
+import { ADMIN_BFF_RW_POOL, ADMIN_BILLING_SETTLEMENT_POOL } from "../tokens";
 
 export const ADMIN_SUBSCRIPTION_SERVICE = "ADMIN_SUBSCRIPTION_SERVICE";
 export const ADMIN_ORDER_SERVICE = "ADMIN_ORDER_SERVICE";
@@ -104,7 +104,7 @@ export const customerNotifierProvider: Provider = {
 
 export const billingServiceProvider: Provider = {
   provide: ADMIN_BILLING_SERVICE,
-  inject: [ADMIN_BFF_RW_POOL],
+  inject: [ADMIN_BILLING_SETTLEMENT_POOL],
   useFactory: (pool: Pool): BillingService =>
     new BillingService(new PgBillingRepository(pool)),
 };

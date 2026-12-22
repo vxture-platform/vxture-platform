@@ -42,10 +42,16 @@ import { BillingService, PgBillingRepository } from "@vxture/service-billing";
 import { PaymentsRouter } from "./payments.router";
 import { CommercialRouter } from "./commercial.router";
 import { SubscriptionsRouter } from "./subscriptions.router";
-import { ADMIN_BFF_RO_POOL, ADMIN_BFF_RW_POOL } from "../tokens";
+import {
+  ADMIN_BFF_RO_POOL,
+  ADMIN_BFF_RW_POOL,
+  ADMIN_BILLING_SETTLEMENT_POOL,
+} from "../tokens";
+import { billingSettlementPoolProvider } from "../providers/pools.module";
 import {
   ADMIN_ORDER_SERVICE,
   ADMIN_SUBSCRIPTION_SERVICE,
+  billingServiceProvider,
   operatorSubscriptionServiceProvider,
 } from "../providers/commerce-services.provider";
 import type {
@@ -1955,8 +1961,12 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     let addons: AddonService;
     let addonOrders: AddonOrdersRouter;
     let ledger: PaymentsRouter;
+    let ledgerApp: INestApplication;
+    let settlementDb: Pool;
+    let ledgerUrl: string;
+    let capabilities = ledgerCaps;
 
-    beforeAll(() => {
+    beforeAll(async () => {
       const config = { connectionString: DB, statement_timeout: 20000 };
       consoleDb = new Pool({ ...config, options: "-c role=svc_console_bff" });
       adminDb = new Pool({ ...config, options: "-c role=svc_admin_bff" });
@@ -1964,14 +1974,49 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       addonOrders = new AddonOrdersRouter(
         new AddonService(new PgAddonRepository(adminDb)),
       );
-      ledger = new PaymentsRouter(
-        adminDb,
-        new BillingService(new PgBillingRepository(adminDb)),
+      const url = new URL(DB);
+      url.username = "svc_billing_settlement";
+      url.password = "";
+      vi.stubEnv("BILLING_SETTLEMENT_DATABASE_URL", url.href);
+
+      @Module({
+        controllers: [PaymentsRouter],
+        providers: [
+          { provide: ADMIN_BFF_RO_POOL, useValue: adminDb },
+          { provide: ADMIN_BFF_RW_POOL, useValue: adminDb },
+          billingSettlementPoolProvider,
+          billingServiceProvider,
+        ],
+      })
+      class LedgerTestModule {}
+
+      ledgerApp = await NestFactory.create(LedgerTestModule, {
+        logger: false,
+        abortOnError: false,
+      });
+      ledgerApp.use(
+        (request: Request, _response: Response, next: NextFunction) => {
+          Object.assign(request, { user: { id: OPERATOR }, capabilities });
+          next();
+        },
       );
+      await ledgerApp.listen(0, "127.0.0.1");
+      ledgerUrl = await ledgerApp.getUrl();
+      ledger = ledgerApp.get(PaymentsRouter);
+      settlementDb = ledgerApp.get<Pool>(ADMIN_BILLING_SETTLEMENT_POOL);
     });
 
     afterAll(async () => {
-      await Promise.all([consoleDb.end(), adminDb.end()]);
+      try {
+        await ledgerApp?.close();
+      } finally {
+        vi.unstubAllEnvs();
+        await Promise.all([
+          consoleDb?.end(),
+          adminDb?.end(),
+          settlementDb?.end(),
+        ]);
+      }
     });
 
     async function createAddon() {
@@ -2166,6 +2211,49 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       }
       return { invoiceId, addPayment };
     }
+
+    it("confirms an invoice over HTTP with the dedicated role and enforces route capabilities", async () => {
+      expect(
+        (await settlementDb.query("select current_user,session_user")).rows,
+      ).toEqual([
+        {
+          current_user: "svc_billing_settlement",
+          session_user: "svc_billing_settlement",
+        },
+      ]);
+      await expect(
+        settlementDb.query(
+          "update billing.orders set status=status where false",
+        ),
+      ).rejects.toMatchObject({ code: "42501" });
+      await expect(
+        settlementDb.query("delete from billing.transactions where false"),
+      ).rejects.toMatchObject({ code: "42501" });
+
+      const { addPayment } = await createIndependentInvoice();
+      const paymentId = await addPayment(15);
+      const verify = () =>
+        fetch(`${ledgerUrl}/api/payments/${paymentId}/verify`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
+
+      capabilities = [];
+      try {
+        expect((await verify()).status).toBe(403);
+      } finally {
+        capabilities = ledgerCaps;
+      }
+      const response = await verify();
+      expect(response.status).toBe(201);
+      await expect(response.json()).resolves.toMatchObject({
+        id: paymentId,
+        paymentStatus: "paid",
+        billPaidAmount: 15,
+        transactionId: expect.any(String),
+      });
+    });
 
     it("reconciles partial, exact and excess receipts across an independent invoice", async () => {
       const { invoiceId, addPayment } = await createIndependentInvoice();
