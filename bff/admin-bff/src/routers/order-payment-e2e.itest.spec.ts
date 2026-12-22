@@ -524,6 +524,118 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     expect(facts.subStatus).toBe("active");
   }, 30_000);
 
+  it("recovers a committed cash and voucher payment with a fresh worker", async () => {
+    const orderId = await mkOrder(150);
+    const voucher = await mkVoucher("credit_voucher", { amount_cents: 5000 });
+    await orderService.declarePayment({
+      orderId,
+      tenantId,
+      userId,
+      payChannel: "bank_transfer",
+      creditVoucherId: voucher.voucherId,
+    });
+
+    const ops = new Pool({
+      connectionString: DB,
+      options: "-c role=svc_admin_bff",
+    });
+    const workerPool = new Pool({
+      connectionString: DB,
+      options: "-c role=svc_platform_api",
+    });
+    try {
+      const router = new OrdersRouter(ops, ops, orderService, promotion);
+      const interrupted = vi
+        .spyOn(orderService, "fulfill")
+        .mockRejectedValueOnce(
+          new Error("controlled stop after payment commit"),
+        );
+      try {
+        await expect(
+          router.confirmOfflinePayment(req(CAPS_SETTLE), orderId, CONFIRM(100)),
+        ).rejects.toThrow("controlled stop after payment commit");
+      } finally {
+        interrupted.mockRestore();
+      }
+
+      const before = await orderFacts(orderId);
+      expect(before).toMatchObject({
+        orderStatus: "paid",
+        subscriptionId: null,
+        invoice: { bill_status: "paid", paid_amount: "150.00" },
+      });
+      expect(before.legs).toHaveLength(2);
+      expect(before.legs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            pay_source: "offline",
+            pay_status: "paid",
+            paid_amount: "100.00",
+          }),
+          expect.objectContaining({
+            pay_source: "voucher",
+            pay_status: "paid",
+            paid_amount: "50.00",
+          }),
+        ]),
+      );
+
+      const readSettlement = async () =>
+        (
+          await pool.query(
+            `select
+             (select count(*)::int from billing.transactions where bill_id = $1 and trade_type = 'adjust' and actor_type = 'operator' and amount = 100) as cash_rows,
+             (select count(*)::int from promotion.voucher_redemptions where voucher_id = $2) as redemptions,
+             (select status from promotion.vouchers where id = $2) as voucher_status`,
+            [before.invoice!.id, voucher.voucherId],
+          )
+        ).rows;
+      const settlement = await readSettlement();
+      expect(settlement).toEqual([
+        { cash_rows: 1, redemptions: 1, voucher_status: "redeemed" },
+      ]);
+      expect((await orderEvents(orderId, "fulfilled")).rows).toHaveLength(0);
+
+      const subscriptions = new PgSubscriptionRepository(workerPool);
+      const provisioner = new ProvisioningService(
+        new PgProvisioningRepository(workerPool),
+        {
+          maxAttempts: 1,
+          backoffBaseSec: 1,
+          backoffCapSec: 1,
+          leaseSeconds: 1,
+          batchSize: 1,
+          timeoutMs: 1000,
+        },
+        { resolve: () => null },
+        { deliveryFailed: () => {} },
+      );
+      const worker = new OrderService(
+        new PgOrderRepository(workerPool),
+        subscriptions,
+        new SubscriptionService(subscriptions, provisioner),
+        new PromotionService(new PgPromotionRepository(workerPool)),
+      );
+      await worker.reconcileHungPaid(0, 50);
+      const recovered = await orderFacts(orderId);
+      expect(recovered).toMatchObject({
+        orderStatus: "fulfilled",
+        subscriptionId: expect.any(String),
+        subStatus: "active",
+        invoice: before.invoice,
+      });
+      await worker.reconcileHungPaid(0, 50);
+      expect(await orderFacts(orderId)).toEqual(recovered);
+      expect((await orderEvents(orderId, "fulfilled")).rows).toHaveLength(1);
+      expect(
+        (await orderEvents(orderId, "payment_confirmed")).rows,
+      ).toHaveLength(1);
+      expect(await readSettlement()).toEqual(settlement);
+    } finally {
+      await Promise.all([ops.end(), workerPool.end()]);
+    }
+  }, 30_000);
+
   it("§8.4/8.5 驳回：invoice 还原原价、券释放、TTL 重锚；换券重申报金额正确", async () => {
     const orderId = await mkOrder(1200);
     const v1 = await mkVoucher("discount", {
