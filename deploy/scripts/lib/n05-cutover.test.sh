@@ -19,6 +19,7 @@ printf 'SELECT 1;\n' > "$T/deploy/database/migrations/2026-12-16-subscription-ca
 printf 'SELECT 2;\n' > "$T/deploy/database/migrations/2026-12-17-other.sql"
 printf 'SELECT 3;\n' > "$T/deploy/database/migrations/2026-12-17-operator-subscription-renewal-idempotency.sql"
 printf 'SELECT 4;\n' > "$T/deploy/database/migrations/2026-12-17-subscription-operator-notice-outbox.sql"
+cp "$ROOT/database/migrations/2027-01-16-bounded-payment-and-rollup-roles.sql" "$T/deploy/database/migrations/"
 printf 'DATABASE_URL=fixture-secret-never-print\n' > "$T/runtime/secrets/platform.env"
 
 # ===========================================================================
@@ -40,6 +41,12 @@ source_counts() {
   if [[ "$N05_CUTOVER_SCOPE" != cancellation-settlement ]]; then
     printf 'billing.subscription_cancellation_settlements|0\n'
   fi
+}
+role_grants() {
+  printf 'bounded|"svc_billing_settlement"\nbounded|"svc_usage_rollup"\n'
+}
+existing_grants() {
+  printf 'existing|platform_svc\n'
 }
 id=$(printf 'a%.0s' {1..64})
 second=$(printf 'b%.0s' {1..64})
@@ -86,6 +93,12 @@ case "$1" in
       *'pg_restore'*) event restore; [[ "${FAIL_PHASE:-}" != restore ]] ;;
       *'/evidence/roles.sql'*) : ;;
       *'/evidence/count.sql'*) source_counts ;;
+      *'/evidence/rehearsal.sql'*)
+        event rehearsal
+        [[ "${FAIL_PHASE:-}" != rehearsal ]]
+        ;;
+      *'/evidence/verify.sql'*) : ;;
+      *'/evidence/acl.sql'*) role_grants; existing_grants ;;
       *) exit 90 ;;
     esac ;;
   run)
@@ -100,6 +113,11 @@ case "$1" in
         [[ "$*" == *"N05_SCOPE=${N05_CUTOVER_SCOPE}"* ]]
         for item in platform.dump roles.sql; do printf 'fixture\n' > "$dest/$item"; done
         source_counts > "$dest/source-counts.txt"
+        if [[ "$N05_CUTOVER_SCOPE" == bounded-payment-and-rollup-roles ]]; then
+          grep -Fxq '  \i /evidence/acl.sql' "$dest/backup.sql"
+          cmp -s "$dest/rehearsal.sql" "$FIXTURE/deploy/database/migrations/$FIXTURE_MIGRATION"
+          existing_grants > "$dest/source-acl.txt"
+        fi
         ;;
       *'--network none'*)
         event sandbox-started
@@ -110,6 +128,10 @@ case "$1" in
         [[ -e "$FIXTURE/stopped" ]]
         [[ "${MIGRATE_RESTORE_VERIFIED}" == yes ]]
         [[ "${MIGRATE_BACKUP_SHA256}" =~ ^[a-f0-9]{64}$ ]]
+        if [[ "$N05_CUTOVER_SCOPE" == bounded-payment-and-rollup-roles ]]; then
+          grep -Fxq rehearsal "$FIXTURE/events"
+          [[ "$MIGRATE_RESTORE_EVIDENCE" == "n08-cutover-$N05_RUN_ID.restore-receipt" ]]
+        fi
         sql=$(cat)
         [[ "$(grep '^\\i /migrations/' <<<"$sql")" == "\\i /migrations/$FIXTURE_MIGRATION" ]] || exit 91
         case "${FAIL_PHASE:-}" in
@@ -128,6 +150,17 @@ case "$1" in
             [[ "${FAIL_PHASE:-}" != target ]]
             if [[ ! -e "$FIXTURE/stopped" ]] || [[ "${FAIL_PHASE:-}" == drain ]]; then echo DRAIN=9:0:0
             else echo DRAIN=0:0:0; fi
+            ;;
+          *'N08_SCHEMA_AND_ACL_OK'*)
+            event verify
+            grep -Fq 'N08_ROLE_ATTRIBUTES_OR_MEMBERSHIPS_MISMATCH' <<<"$sql"
+            [[ "${FAIL_PHASE:-}" != verify ]]
+            echo N08_SCHEMA_AND_ACL_OK
+            ;;
+          *'WITH grants AS ('*)
+            role_grants
+            if [[ "${FAIL_PHASE:-}" == acl ]]; then echo 'bounded|unexpected_grant'; fi
+            if [[ "${FAIL_PHASE:-}" != existing-acl ]]; then existing_grants; fi
             ;;
           *'N05_SCHEMA_AND_ACL_OK'*)
             event verify
@@ -189,7 +222,8 @@ if N05_CUTOVER_SCOPE=2026-12-17-other.sql bash "$SCRIPT" --plan; then exit 1; fi
 printf 'ok - offline plan rejects an unknown scope and a hash from another scope\n'
 
 run_case() {
-  local phase=$1 number=$2
+  local phase=$1 number=$2 batch=N05
+  if [[ "$N05_CUTOVER_SCOPE" == bounded-payment-and-rollup-roles ]]; then batch=N08; fi
   : > "$T/events"
   export N05_RUN_ID="$number-1" FAIL_PHASE="$phase"
   if bash "$SCRIPT" >"$T/output" 2>&1; then
@@ -205,21 +239,24 @@ run_case() {
   case "$phase" in
     target) reject_events '^(stop-writers|migrate)$' ;;
     unhealthy)
-      grep -Fxq 'N05 cutover failed: existing services are not healthy' "$T/output"
+      grep -Fxq "$batch cutover failed: existing services are not healthy" "$T/output"
       reject_events '^(stop-writers|backup|migrate|restart-writer)$'
       ;;
-    stop|drain|backup|restore)
+    stop|drain|backup|restore|rehearsal)
       grep -Fxq restart-writer "$T/events"
       reject_events "^migrate$" ;;
-    migration|verify|count)
+    migration|verify|count|acl|existing-acl)
       grep -Fxq migrate "$T/events"
       grep -Fxq restart-writer "$T/events"
-      if grep -q N05_MIGRATION_VERIFIED "$T/output"; then exit 1; fi ;;
+      if grep -q "${batch}_MIGRATION_VERIFIED" "$T/output"; then exit 1; fi ;;
     success)
       diff -u <(printf 'stop-writers\nbackup\nrestore\nmigrate\nverify\nrestart-writer\n') \
         <(grep -E '^(stop-writers|backup|restore|migrate|verify|restart-writer)$' "$T/events")
-      grep -Fxq N05_MIGRATION_VERIFIED "$T/output"
-      grep -Fxq N05_EXISTING_SERVICES_HEALTHY=10 "$T/output"
+      grep -Fxq "${batch}_MIGRATION_VERIFIED" "$T/output"
+      grep -Fxq "${batch}_EXISTING_SERVICES_HEALTHY=10" "$T/output"
+      if [[ "$batch" == N08 ]]; then
+        cmp -s "$T/backups/n08-cutover-$N05_RUN_ID/expected-acl.txt" "$T/backups/n08-cutover-$N05_RUN_ID/after-acl.txt"
+      fi
       ;;
   esac
   printf 'ok - %s %s window behavior\n' "$N05_CUTOVER_SCOPE" "$phase"
@@ -234,18 +271,22 @@ run_case verify 7
 run_case success 8
 run_case unhealthy 10
 
-: > "$T/events"
-export N05_RUN_ID=9-1 FAIL_PHASE=signal
-bash "$SCRIPT" >"$T/output" 2>&1 &
-pid=$!
-for ((i=0;i<200;i++)); do grep -Fxq migrate "$T/events" && break; /bin/sleep 0.05; done
-grep -Fxq migrate "$T/events"
-kill -TERM "$pid"
-if wait "$pid"; then echo 'TERM must fail the operation'; exit 1; else [[ "$?" == 143 ]]; fi
-[[ ! -e "$T/stopped" ]]
-grep -Fxq restart-writer "$T/events"
-if grep -q N05_MIGRATION_VERIFIED "$T/output"; then exit 1; fi
-printf 'ok - interrupted migration resumes existing services\n'
+run_interrupted() {
+  local pid
+  : > "$T/events"
+  export N05_RUN_ID="$1-1" FAIL_PHASE=signal
+  bash "$SCRIPT" >"$T/output" 2>&1 &
+  pid=$!
+  for ((i=0;i<200;i++)); do grep -Fxq migrate "$T/events" && break; /bin/sleep 0.05; done
+  grep -Fxq migrate "$T/events"
+  kill -TERM "$pid"
+  if wait "$pid"; then echo 'TERM must fail the operation'; exit 1; else [[ "$?" == 143 ]]; fi
+  [[ ! -e "$T/stopped" ]]
+  grep -Fxq restart-writer "$T/events"
+  if grep -q '_MIGRATION_VERIFIED' "$T/output"; then exit 1; fi
+  printf 'ok - interrupted %s migration resumes existing services\n' "$N05_CUTOVER_SCOPE"
+}
+run_interrupted 9
 
 export N05_CUTOVER_SCOPE=operator-renewal
 export FIXTURE_MIGRATION=2026-12-17-operator-subscription-renewal-idempotency.sql
@@ -269,3 +310,23 @@ run_case migration 19
 run_case verify 20
 run_case count 21
 run_case success 22
+
+export N05_CUTOVER_SCOPE=bounded-payment-and-rollup-roles
+export FIXTURE_MIGRATION=2027-01-16-bounded-payment-and-rollup-roles.sql
+legacy_hash=$MIGRATE_PLAN_SHA256
+MIGRATE_PLAN_SHA256=$(plan_hash)
+bash "$SCRIPT" --plan | grep -Fxq 'N08_MIGRATION_FILE=2027-01-16-bounded-payment-and-rollup-roles.sql'
+if MIGRATE_PLAN_SHA256="$legacy_hash" bash "$SCRIPT" --plan; then exit 1; fi
+run_case target 23
+run_case unhealthy 24
+run_case drain 25
+run_case backup 26
+run_case restore 27
+run_case rehearsal 28
+run_case migration 29
+run_case verify 30
+run_case acl 31
+run_case existing-acl 32
+run_case count 33
+run_case success 34
+run_interrupted 35

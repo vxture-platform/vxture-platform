@@ -13,6 +13,7 @@ name: db-init
 #   action=seed              -> 29-seed (reseed platform catalog + sample via the new DDL seed)
 #                               -> 30-verify (live baseline audit)
 #   action=n05-cutover       -> approve first, then back up, migrate and resume in one worker window.
+#   action=n08-cutover       -> same guarded window for the single settlement and rollup role migration.
 #   action=migrate           -> 28d replay migrations/*.sql (idempotent, POPULATED db)
 #                               -> cutover gate + session lock; keep writes stopped.
 #                               Structural review and baseline restamp are separate approvals.
@@ -65,6 +66,7 @@ on:
           - seed
           - migrate
           - n05-cutover
+          - n08-cutover
           - migration-plan
           - migrate-seed
           - reset
@@ -84,11 +86,11 @@ on:
         required: false
         default: ""
       migration_plan_sha256:
-        description: "migrate/n05-cutover: reviewed migration plan SHA-256"
+        description: "migrate/n05-cutover/n08-cutover: reviewed migration plan SHA-256"
         required: false
         default: ""
       migration_target_sha256:
-        description: "n05-cutover only: live database fingerprint from the read-only inventory"
+        description: "n05-cutover/n08-cutover: live database fingerprint from the read-only inventory"
         required: false
         default: ""
       n05_cutover_scope:
@@ -135,9 +137,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  n05-plan:
-    name: Review N05 scope before production approval
-    if: ${{ inputs.action == 'n05-cutover' }}
+  cutover-plan:
+    name: Review cutover scope before production approval
+    if: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover') }}
     runs-on: ubuntu-latest
     steps:
       - name: Require confirmed immutable main commit
@@ -151,9 +153,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
-      - name: Verify the exact N05 migration and target
+      - name: Verify the exact cutover migration and target
         env:
-          N05_CUTOVER_SCOPE: ${{ inputs.n05_cutover_scope }}
+          DB_ACTION: ${{ inputs.action }}
+          N05_CUTOVER_SCOPE: ${{ inputs.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' || inputs.n05_cutover_scope }}
           MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
           MIGRATE_TARGET_SHA256: ${{ inputs.migration_target_sha256 }}
           MIGRATE_FROM: ${{ inputs.migrate_from }}
@@ -162,11 +165,18 @@ jobs:
         run: |
           set -euo pipefail
           [[ -z "$MIGRATE_FROM" && -z "$MIGRATE_UNTIL" && -z "$MIGRATION_EVIDENCE" ]]
+          case "$DB_ACTION:$N05_CUTOVER_SCOPE" in
+            n05-cutover:cancellation-settlement|n05-cutover:operator-renewal|n05-cutover:operator-notice-outbox|n08-cutover:bounded-payment-and-rollup-roles) ;;
+            *) echo 'Cutover action and scope do not match' >&2; exit 1 ;;
+          esac
           bash deploy/scripts/28e-n05-cutover.sh --plan
 
   db-init:
-    needs: n05-plan
-    if: ${{ !cancelled() && ((inputs.action == 'n05-cutover' && needs.n05-plan.result == 'success') || (inputs.action != 'n05-cutover' && needs.n05-plan.result == 'skipped')) }}
+    needs: cutover-plan
+    if: >-
+      ${{ !cancelled() &&
+          (((inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover') && needs.cutover-plan.result == 'success') ||
+           (!(inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover') && needs.cutover-plan.result == 'skipped')) }}
     name: worker-01 DB ${{ inputs.action }}
     runs-on: ubuntu-latest
     # production 环境承接环境级 DEPLOY_HOST_* 秘钥（DEPLOY_HOST_TAILNET_IP / DEPLOY_HOST_USER /
@@ -183,7 +193,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.action == 'n05-cutover' && github.sha || inputs.ref }}
+          ref: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover') && github.sha || inputs.ref }}
 
       # expected_sha gate (data_platform_320 §9.5-①): the only DB-mutating pipeline
       # must consume a PINNED version, not a floating ref. The 2026-07-04 cutover ran
@@ -198,7 +208,7 @@ jobs:
           HEAD_SHA="$(git rev-parse HEAD)"
           if [ -z "$EXPECTED_SHA" ]; then
             case "$DB_ACTION" in
-              reset|migrate|n05-cutover|migrate-seed|seed|provision-secrets|test-delivery|restamp-ddl-baseline|opener-seats-repair)
+              reset|migrate|n05-cutover|n08-cutover|migrate-seed|seed|provision-secrets|test-delivery|restamp-ddl-baseline|opener-seats-repair)
                 echo "::error::DB-mutating action '$DB_ACTION' requires expected_sha (ref tips move; pin the verified version). HEAD=$HEAD_SHA" >&2
                 exit 1
                 ;;
@@ -292,7 +302,7 @@ jobs:
           #   ssh-keyscan -t ed25519 <host> | ssh-keygen -lf - | awk '{print $2}'
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           source: "deploy/scripts,deploy/database,deploy/guardrails,deploy/.env.*.example,deploy/secrets/*.example"
-          target: "${{ inputs.action == 'n05-cutover' && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}"
+          target: "${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover') && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}"
           rm: true
           timeout: 120s
           command_timeout: 10m
@@ -309,7 +319,7 @@ jobs:
           MIGRATE_UNTIL: ${{ inputs.migrate_until }}
           MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
           N05_APPROVED_TARGET: ${{ inputs.migration_target_sha256 }}
-          N05_CUTOVER_SCOPE: ${{ inputs.n05_cutover_scope }}
+          N05_CUTOVER_SCOPE: ${{ inputs.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' || inputs.n05_cutover_scope }}
           N05_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           TEST_DELIVERY_PRODUCT: ${{ inputs.test_delivery_product }}
           TEST_DELIVERY_ACCOUNT: ${{ inputs.test_delivery_account }}
@@ -318,7 +328,7 @@ jobs:
           # Per-run staging dir (platform#223): a fixed /tmp path is shared state
           # between concurrent CD runs on the same host, and scp `rm: true` wipes
           # it before writing.
-          STAGE_DIR: ${{ inputs.action == 'n05-cutover' && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}
+          STAGE_DIR: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover') && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}
         with:
           host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
           username: ${{ secrets.DEPLOY_HOST_USER }}
@@ -360,9 +370,10 @@ jobs:
               bash "$SRC/scripts/30-verify-platform-baseline.sh"
               exit 0
             fi
-            if [ "$DB_ACTION" = n05-cutover ]; then
+            if [ "$DB_ACTION" = n05-cutover ] || [ "$DB_ACTION" = n08-cutover ]; then
               # Keep the maintenance process independent of the runner's SSH session.
-              sudo -n systemd-run --quiet --wait --collect --unit="vx-$N05_RUN_ID-n05" \
+              unit="vx-$N05_RUN_ID-${DB_ACTION%-cutover}"
+              sudo -n systemd-run --quiet --wait --collect --unit="$unit" \
                 --uid="$(id -u)" --gid="$(id -g)" --property=KillMode=mixed \
                 --property=TimeoutStopSec=360s \
                 --setenv=RUNTIME_DIR="${DEPLOY_RUNTIME_DIR:-/srv/vxture/runtime}" \
@@ -371,7 +382,7 @@ jobs:
                 --setenv=N05_CUTOVER_SCOPE="$N05_CUTOVER_SCOPE" \
                 --setenv=N05_RUN_ID="$N05_RUN_ID" \
                 /bin/bash "$SRC/scripts/28e-n05-cutover.sh" || status=$?
-              sudo -n journalctl -u "vx-$N05_RUN_ID-n05" --no-pager -o cat -n 40 || true
+              sudo -n journalctl -u "$unit" --no-pager -o cat -n 40 || true
               exit "${status:-0}"
             fi
             # Migration must not run the unrelated runtime-env shim or replace
