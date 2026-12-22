@@ -1571,7 +1571,9 @@ async function schemaParityRegression(t) {
   await check(
     "a restored repaired backup retains data and actual catalog parity",
     () => {
-      const dump = ok(
+      // Keep the full archive, including its ACL entries, inside the test container.
+      const archive = "/tmp/parity_legacy.dump";
+      ok(
         docker([
           "exec",
           container,
@@ -1580,12 +1582,28 @@ async function schemaParityRegression(t) {
           "postgres",
           "-d",
           "parity_legacy",
-          "--no-owner",
-          "--no-comments",
+          "--format=custom",
+          "--file",
+          archive,
         ]),
       );
       ok(sql("postgres", "CREATE DATABASE parity_recovered;"));
-      ok(sql("parity_recovered", dump));
+      ok(
+        docker([
+          "exec",
+          container,
+          "pg_restore",
+          "-U",
+          "postgres",
+          "-d",
+          "parity_recovered",
+          "--no-owner",
+          "--no-comments",
+          "--single-transaction",
+          "--exit-on-error",
+          archive,
+        ]),
+      );
       assert.deepEqual(rows("parity_recovered"), before);
       assert.deepEqual(facts("parity_recovered"), money);
       assert.deepEqual(
