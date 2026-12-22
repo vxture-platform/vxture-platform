@@ -214,12 +214,20 @@ AND (expires_at IS NULL OR expires_at > now())
 
 ### 4.3 platform-api job
 
+以下为早期切换方案。现行订单判据和恢复入口见本节运行态说明。
+
 `OrderPaymentExpiryJob`：`@Interval(sweepIntervalMs(ORDER_PAYMENT_SWEEP_INTERVAL_MS))`（默认 60s）+ 实例 `inFlight` 防重入 + try/catch 不杀 interval（trial-expiry 同款）；单 job 两职：
 
 1. **超时关单**：`SubscriptionService.sweepExpiredPaymentOrders(fallbackTtlMinutes)`（env `ORDER_PAYMENT_TTL_MINUTES` 默认 30，仅作存量 NULL 行回退——每单 TTL 读 `subscriptions.payment_ttl_minutes`，P4 修订）：谓词=P4 完整护栏版，逐单 `FOR UPDATE` CAS 关单 + P8b 释放编排 + histories `order_expired`，actor `system`。
 2. **悬挂对账**（P8 自愈二）：`invoice paid ∧ sub suspended+offline_purchase ∧ 无 pending_verify 腿 ∧ 存续 > 2 分钟` → 按 intent 分派段 2 激活（actor=system，CAS 幂等）。
 
 **部署注记**：①首轮 sweep 会一次性关闭 320 期存量超期挂单——上线前 owner 决断：预清理存量挂单，或首日调大 TTL 放行观察。②对账扫描会激活历史上"invoice 已清但订阅未激活"的存量悬挂单（如曾被台账 verify 旁路卡住的单）——业务上正确（用户已付款），但激活即发 webhook 通知产品栈，上线前 owner 核一遍该谓词的生产存量数。
+
+#### 运行态结算与履约恢复
+
+现行 Admin 订单收款在同一事务内提交流水、实收、券核销、账单累计和订单状态。足额结算将 `billing.orders.status` 置为 `paid`。提交后 `OrderService.fulfill` 以独立事务变更订阅权益，并将订单推进至 `fulfilled`。发生中断时，已付款状态就是恢复入口。Platform API 的 `OrderPaymentExpiryJob` 通过 `OrderService.reconcileHungPaid` 找到超过最小等待窗口的 `paid` 订单，重新履约。退款补偿与退订结算按各自已持久化的意图恢复。同一订单的自动履约失败次数目前由工作进程记录。
+
+独立账单的人工收款由 Billing 完成。Admin 保留授权、二次验证和支付详情回读。在途订单与加油包使用各自的结算入口，以保证券核销、履约或配额发放完整。恢复回归从真实 Admin 收款事务开始，在资金提交后中断履约，再以新的 Platform API 领域实例复跑。验收核对独立的现金流水、券核销与订单履约记录各一次。[订单恢复回归](../../bff/admin-bff/src/routers/order-payment-e2e.itest.spec.ts) · [后台恢复作业](../../bff/platform-api/src/jobs/order-payment-expiry.job.ts)
 
 ### 4.4 支付方式配置下发
 
