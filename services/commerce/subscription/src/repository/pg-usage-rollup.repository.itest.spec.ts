@@ -192,10 +192,16 @@ describe.skipIf(!RUN)("usage rollup · 会话 TimeZone ≠ UTC(真库)", () => {
     const args = [WORKSPACE, PRODUCT, metric];
     const buckets = () =>
       Promise.all(
-        ["hours", "days", "weeks", "months", "years"].map(async (period) => {
+        [
+          "metering.usage_summary_hours",
+          "metering.usage_summary_days",
+          "metering.usage_summary_weeks",
+          "metering.usage_summary_months",
+          "metering.usage_summary_years",
+        ].map(async (table) => {
           const result = await admin.query<{ total: string }>(
             `select total_amount::text as total
-             from metering.usage_summary_${period}
+             from ${table}
             where workspace_id = $1 and product_id = $2 and metric_key = $3`,
             args,
           );
