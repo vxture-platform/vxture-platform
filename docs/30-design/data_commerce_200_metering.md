@@ -329,6 +329,20 @@ parse 每页。选行：模型精确 > 供应商 > 默认档，按 `occurred_at`
 
 约束：各表 `UNIQUE(workspace_id, product_id, metric_key, period_*)`。**实时读 `quota_pools`（§4.1）、计费读 `usage_events`（billing §10）——本组五表两者都不承担，纯降采样统计。**
 
+### 9.1 汇总失败与恢复窗口
+
+Platform API 的 `UsageRollupJob` 调用计量仓储重算五级结果。仓储在同一 PostgreSQL 事务内更新五级汇总，一个层级写入失败时本轮结果全部回滚。下一次成功运行依据源层重新计算。重试覆写同一桶的合计，原始用量事件保持不变。
+
+| 层级 | 例行重算窗口               |
+| ---- | -------------------------- |
+| 小时 | UTC 当前整点向前 26 小时起 |
+| 天   | UTC 当前日期向前 35 天起   |
+| 周   | UTC 当前周向前 15 周起     |
+| 月   | UTC 当前月及此前两个月     |
+| 年   | UTC 当前年及上一年         |
+
+计量域负责根据原始分区与上游留存量确定补算范围，平台运维负责确认作业心跳、故障窗口和运行。漏跑跨出自动重算窗口时，先核查源数据仍覆盖缺口，再以固定范围在隔离库验证补算，生产执行单独登记和验收。测试在新增事件提交后人为阻塞年表写入，验证其余四级也回滚，恢复运行后五级与原始用量合计一致，且重跑不多算。[汇总真库回归](../../services/commerce/subscription/src/repository/pg-usage-rollup.repository.itest.spec.ts)
+
 ## 10. `entitlement_caches`（短 TTL 缓存，非 SoT）
 
 | 字段           | 类型        | 约束                       | 说明 |

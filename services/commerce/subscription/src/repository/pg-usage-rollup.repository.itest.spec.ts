@@ -179,6 +179,87 @@ describe.skipIf(!RUN)("usage rollup · 会话 TimeZone ≠ UTC(真库)", () => {
     }
   });
 
+  it("catches up a missed pass and retries all five levels after an annual write fails", async () => {
+    const metric = `rollup.recovery.${randomUUID()}`;
+    const recordedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const record = (amount: number) =>
+      admin.query(
+        `insert into metering.usage_events
+         (workspace_id, product_id, metric_key, total_amount, created_at)
+       values ($1, $2, $3, $4, $5)`,
+        [WORKSPACE, PRODUCT, metric, amount, recordedAt],
+      );
+    const args = [WORKSPACE, PRODUCT, metric];
+    const buckets = () =>
+      Promise.all(
+        [
+          "metering.usage_summary_hours",
+          "metering.usage_summary_days",
+          "metering.usage_summary_weeks",
+          "metering.usage_summary_months",
+          "metering.usage_summary_years",
+        ].map(async (table) => {
+          const result = await admin.query<{ total: string }>(
+            `select total_amount::text as total
+             from ${table}
+            where workspace_id = $1 and product_id = $2 and metric_key = $3`,
+            args,
+          );
+          return result.rows.map(({ total }) => total);
+        }),
+      );
+    const runtime = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      options:
+        "-c role=svc_platform_api -c timezone=Asia/Shanghai -c lock_timeout=1000",
+      max: 1,
+    });
+    try {
+      const repo = new PgUsageRollupRepository(runtime);
+      await record(3);
+      expect(await buckets()).toEqual([[], [], [], [], []]);
+      await repo.rollup();
+      const baseline = [["3"], ["3"], ["3"], ["3"], ["3"]];
+      expect(await buckets()).toEqual(baseline);
+      await record(7);
+
+      // A separate session holds the existing annual total through the failing pass.
+      const blocker = await admin.connect();
+      try {
+        await blocker.query("begin");
+        const locked = await blocker.query(
+          `select id from metering.usage_summary_years
+            where workspace_id = $1 and product_id = $2 and metric_key = $3 for update`,
+          args,
+        );
+        expect(locked.rowCount).toBe(1);
+        await expect(repo.rollup()).rejects.toMatchObject({ code: "55P03" });
+      } finally {
+        try {
+          await blocker.query("rollback");
+        } finally {
+          blocker.release();
+        }
+      }
+      expect(await buckets()).toEqual(baseline);
+
+      await repo.rollup();
+      const expected = [["10"], ["10"], ["10"], ["10"], ["10"]];
+      expect(await buckets()).toEqual(expected);
+      await repo.rollup();
+      expect(await buckets()).toEqual(expected);
+      const events = await admin.query(
+        `select count(*)::int as count, sum(total_amount)::text as amount
+           from metering.usage_events
+          where workspace_id = $1 and product_id = $2 and metric_key = $3`,
+        args,
+      );
+      expect(events.rows).toEqual([{ count: 2, amount: "10" }]);
+    } finally {
+      await runtime.end();
+    }
+  });
+
   it("rolls up in-window workspace usage when product operations share the ledger", async () => {
     const metric = `rollup.scope.${randomUUID()}`;
     await admin.query(
