@@ -53,6 +53,11 @@ import { SubscriptionOperatorNoticeJob } from "./jobs/subscription-operator-noti
 import { SubscriptionRenewalJob } from "./jobs/subscription-renewal.job";
 import { TrialExpiryJob } from "./jobs/trial-expiry.job";
 import { UsageRollupJob } from "./jobs/usage-rollup.job";
+import {
+  UsageRollupPoolLifecycle,
+  usageRollupPoolProvider,
+  usageRollupRepositoryProvider,
+} from "./jobs/usage-rollup.provider";
 import { WsBasePoolJob } from "./jobs/ws-base-pool.job";
 import { AtlasHealthClient } from "./notifications/atlas-health.client";
 import { CustomerNotificationsWiring } from "./notifications/customer-notifications.wiring";
@@ -164,6 +169,9 @@ import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-ex
     // P2-h：公告推送（站内 + 按偏好邮件），publish_at 到点即播
     AnnouncementBroadcastJob,
     WsBasePoolJob,
+    usageRollupPoolProvider,
+    usageRollupRepositoryProvider,
+    UsageRollupPoolLifecycle,
     UsageRollupJob,
     // 批 5b:自助删除账号 30 天保留期到期清扫
     AccountDeletionPurgeJob,
