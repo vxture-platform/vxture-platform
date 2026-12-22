@@ -535,7 +535,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       creditVoucherId: voucher.voucherId,
     });
 
-    const ops = new Pool({
+    const operatorPool = new Pool({
       connectionString: DB,
       options: "-c role=svc_admin_bff",
     });
@@ -544,7 +544,12 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       options: "-c role=svc_platform_api",
     });
     try {
-      const router = new OrdersRouter(ops, ops, orderService, promotion);
+      const router = new OrdersRouter(
+        operatorPool,
+        operatorPool,
+        orderService,
+        promotion,
+      );
       const interrupted = vi
         .spyOn(orderService, "fulfill")
         .mockRejectedValueOnce(
@@ -632,7 +637,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       ).toHaveLength(1);
       expect(await readSettlement()).toEqual(settlement);
     } finally {
-      await Promise.all([ops.end(), workerPool.end()]);
+      await Promise.all([operatorPool.end(), workerPool.end()]);
     }
   }, 30_000);
 
