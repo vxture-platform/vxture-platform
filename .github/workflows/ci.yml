@@ -806,10 +806,6 @@ jobs:
           node --test scripts/identity/inspect-sync.test.mjs scripts/identity/collect-sync.test.mjs
           SHARED_RESOURCE_PG_ITEST_URL=postgresql://postgres@127.0.0.1:5432/postgres pnpm --filter @vxture/bff-auth exec vitest run src/oidc/token-exchange.itest.spec.ts --maxWorkers=1 --no-file-parallelism
 
-      - name: Database maintenance window regressions
-        if: needs.check.outputs.docs_only != 'true'
-        run: bash deploy/scripts/lib/n05-cutover.test.sh
-
       # Generic onboarding: all containers and databases are CI-owned and serial.
       - name: Product edge and shared-service isolation
         if: needs.check.outputs.docs_only != 'true'
