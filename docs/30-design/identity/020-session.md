@@ -38,6 +38,12 @@ sequenceDiagram
 
 接口状态见 [150-event-sync-api.md](./150-event-sync-api.md)，部署和恢复见[运行手册](../../60-operations/50-run-identity-events.md)，实施记录见[批次计划](../../70-workplan/110-identity-center-batches.md)。
 
+### 工作区成员关系撤销
+
+中央会话持续有效时，已选择的组织和工作区仍需依据当前成员关系授权。Console `SessionAggregator.getCapabilities` 先确认显式工作区，再读取该空间的权限缓存。Workbench `ScopeService.assertRead` 在业务读取前重新检查会话指定的组织、工作区及成员角色。撤销一个空间后，旧上下文停止授权，用户可继续使用仍有成员关系的其他空间。中央退出与事件补送由上节的持久记录和投递作业负责。
+
+两处回归先以原会话取得权限，再模拟成员记录撤销，以相同会话重试，并验证另一个可访问空间。Auth 和 Console 的持久接收、重连和中央退出另由真实数据库与 Redis 套件验证。[Console 回归](../../../bff/console-bff/src/aggregators/active-workspace-context.spec.ts) · [Workbench 回归](../../../bff/workbench-bff/src/scope-service.spec.ts)
+
 ## 历史 token-cookie 机制（迁移参考）
 
 ### 核心约定

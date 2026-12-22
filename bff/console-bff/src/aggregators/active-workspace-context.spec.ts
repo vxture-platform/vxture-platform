@@ -234,6 +234,36 @@ describe("active workspace context", () => {
     });
   });
 
+  it("checks live membership before using permissions cached in an existing session", async () => {
+    const { aggregator, repo, gov } = setup();
+    const retained = {
+      workspace: { id: FIRST, name: "First" },
+      membershipRole: "member",
+    };
+    const session = { userId: "user", orgId: TENANT, workspaceId: SECOND };
+    const readExistingScope = () =>
+      aggregator.getCapabilities(
+        session.userId,
+        session.orgId,
+        session.workspaceId,
+      );
+
+    expect(await readExistingScope()).toEqual(["tenant.billing.manage"]);
+    expect(
+      await aggregator.getCapabilities(session.userId, TENANT, FIRST),
+    ).toEqual(["tenant.quota.read"]);
+    expect(gov.getEffectivePermissions).toHaveBeenCalledTimes(2);
+
+    // The domain now has only the default membership. Reuse the old session.
+    repo.resolveWorkspaceForSession.mockResolvedValue(retained);
+    expect(await readExistingScope()).toEqual([]);
+    expect(await readExistingScope()).toEqual([]);
+    expect(
+      await aggregator.getCapabilities(session.userId, TENANT, FIRST),
+    ).toEqual(["tenant.quota.read"]);
+    expect(gov.getEffectivePermissions).toHaveBeenCalledTimes(2);
+  });
+
   it("invalidates every workspace cache when a tenant membership is removed", async () => {
     const { aggregator, gov } = setup();
     await aggregator.capabilitiesFor("user", TENANT, FIRST);
