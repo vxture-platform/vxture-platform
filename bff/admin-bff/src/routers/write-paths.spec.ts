@@ -11,6 +11,8 @@ import type { Request } from "express";
 // ⚠️ 跨层引用: Verify the actual operator use case and its transaction.
 import { OperatorSubscriptionService } from "@vxture/service-subscription";
 import { SubscriptionsRouter } from "./subscriptions.router";
+// ⚠️ 跨层引用: Exercise the Billing transaction with the route contract.
+import { BillingService, PgBillingRepository } from "@vxture/service-billing";
 import { PaymentsRouter } from "./payments.router";
 import { TenantsRouter } from "./tenants.router";
 import { BillingRouter } from "./billing.router";
@@ -485,7 +487,10 @@ describe("payments verifyPayment (settle) / rejectPayment", () => {
 
   it("verify rejects a caller without payment.settle before any DB access", async () => {
     const rw = noDbPool();
-    const router = new PaymentsRouter(noDbPool().pool, rw.pool);
+    const router = new PaymentsRouter(
+      noDbPool().pool,
+      new BillingService(new PgBillingRepository(rw.pool)),
+    );
     await expect(
       router.verifyPayment(makeReq(["commerce:payment.manage"]), UUID_A, {}),
     ).rejects.toBeInstanceOf(ForbiddenException);
@@ -496,7 +501,10 @@ describe("payments verifyPayment (settle) / rejectPayment", () => {
     // payments' requireUuid throws Unauthorized (not BadRequest) for a malformed
     // id — an existing contract quirk; the point here is: no DB is touched.
     const rw = noDbPool();
-    const router = new PaymentsRouter(noDbPool().pool, rw.pool);
+    const router = new PaymentsRouter(
+      noDbPool().pool,
+      new BillingService(new PgBillingRepository(rw.pool)),
+    );
     await expect(
       router.verifyPayment(
         makeReq(["commerce:payment.settle"]),
@@ -509,7 +517,10 @@ describe("payments verifyPayment (settle) / rejectPayment", () => {
 
   it("404 + rollback + release when the payment is missing", async () => {
     const tx = makeTxClient(() => []);
-    const router = new PaymentsRouter(dummyRoPool(), tx.pool);
+    const router = new PaymentsRouter(
+      dummyRoPool(),
+      new BillingService(new PgBillingRepository(tx.pool)),
+    );
     await expect(
       router.verifyPayment(makeReq(["commerce:payment.settle"]), UUID_A, {}),
     ).rejects.toBeInstanceOf(NotFoundException);
@@ -525,7 +536,10 @@ describe("payments verifyPayment (settle) / rejectPayment", () => {
         ? [payRow("paid")]
         : undefined,
     );
-    const router = new PaymentsRouter(dummyRoPool(), tx.pool);
+    const router = new PaymentsRouter(
+      dummyRoPool(),
+      new BillingService(new PgBillingRepository(tx.pool)),
+    );
     await expect(
       router.verifyPayment(makeReq(["commerce:payment.settle"]), UUID_A, {}),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -551,7 +565,10 @@ describe("payments verifyPayment (settle) / rejectPayment", () => {
       if (s.includes("returning id")) return [{ id: "txn-1" }];
       return undefined;
     });
-    const router = new PaymentsRouter(dummyRoPool(), tx.pool);
+    const router = new PaymentsRouter(
+      dummyRoPool(),
+      new BillingService(new PgBillingRepository(tx.pool)),
+    );
     (router as unknown as { loadPaymentRecord: unknown }).loadPaymentRecord = vi
       .fn()
       .mockResolvedValue({ id: UUID_A });
@@ -569,7 +586,10 @@ describe("payments verifyPayment (settle) / rejectPayment", () => {
 
   it("reject rejects a caller without payment.manage before any DB access", async () => {
     const rw = noDbPool();
-    const router = new PaymentsRouter(noDbPool().pool, rw.pool);
+    const router = new PaymentsRouter(
+      noDbPool().pool,
+      new BillingService(new PgBillingRepository(rw.pool)),
+    );
     await expect(
       router.rejectPayment(makeReq(["commerce:payment.read"]), UUID_A, {}),
     ).rejects.toBeInstanceOf(ForbiddenException);

@@ -1,5 +1,11 @@
-import { Inject, Injectable } from "@nestjs/common";
-import type { Pool } from "pg";
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import type { Pool, PoolClient } from "pg";
 import { COMMERCE_PG_POOL } from "../tokens";
 import { scopeCondition } from "@vxture-platform/shared";
 import type {
@@ -73,9 +79,201 @@ interface CreditRow {
   updated_at: Date;
 }
 
+interface PaymentLockRow {
+  id: string;
+  tenant_id: string;
+  bill_id: string;
+  pay_status: string;
+  pay_source: string | null;
+  pay_channel: string | null;
+  total_amount: string;
+  paid_amount: string | null;
+  currency: string | null;
+  pay_order_no: string;
+}
+
+interface InvoiceLockRow {
+  id: string;
+  payable_amount: string;
+  paid_amount: string | null;
+  bill_status: string;
+}
+
 @Injectable()
 export class PgBillingRepository {
   constructor(@Inject(COMMERCE_PG_POOL) private readonly pool: Pool) {}
+
+  // ── Ledger payment transactions ────────────────────────────────────────────
+
+  async verifyLedgerPayment(
+    targetId: string,
+    actorId: string,
+    remark: string | null,
+  ): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+
+      const payResult = await client.query<PaymentLockRow>(
+        `select id, tenant_id, bill_id, pay_status, pay_source, pay_channel,
+                total_amount, paid_amount, currency, pay_order_no
+           from billing.payments
+          where id = $1
+          for update`,
+        [targetId],
+      );
+      const payment = payResult.rows[0];
+      if (!payment) {
+        throw new NotFoundException("Payment not found");
+      }
+      if (
+        payment.pay_status !== "pending" &&
+        payment.pay_status !== "pending_verify"
+      ) {
+        throw new BadRequestException(
+          `Payment in status ${payment.pay_status} cannot be verified`,
+        );
+      }
+
+      await assertBillCanBeHandledInLedger(client, payment.bill_id);
+
+      const invoiceResult = await client.query<InvoiceLockRow>(
+        `select id, payable_amount, paid_amount, bill_status
+           from billing.invoices
+          where id = $1 and deleted_at is null
+          for update`,
+        [payment.bill_id],
+      );
+      const invoice = invoiceResult.rows[0];
+      if (!invoice) {
+        throw new BadRequestException("Related invoice not found");
+      }
+
+      const settleAmount = payment.total_amount;
+
+      // Snapshot the prepaid balance on both sides of this postpaid receipt.
+      const txnResult = await client.query<{ id: string }>(
+        `insert into billing.transactions (
+            tenant_id, bill_id, transaction_no, trade_type, source_method,
+            amount, currency, balance_before, balance_after, trade_status,
+            related_no, remark, actor_type, actor_id
+         ) values (
+            $1, $2,
+            'TXN-' || to_char(now(), 'YYYYMM') || '-' ||
+              lpad((floor(random() * 100000000))::bigint::text, 8, '0'),
+            'recharge', $3, $4::numeric, $5,
+            coalesce((select balance from billing.credits where tenant_id = $1), 0),
+            coalesce((select balance from billing.credits where tenant_id = $1), 0),
+            'success', $6, $7, 'operator', $8
+         )
+         returning id`,
+        [
+          payment.tenant_id,
+          payment.bill_id,
+          normalizeSourceMethod(payment.pay_source),
+          settleAmount,
+          payment.currency ?? "CNY",
+          payment.pay_order_no,
+          remark ?? "线下支付核销",
+          actorId,
+        ],
+      );
+      const transactionId = txnResult.rows[0]?.id ?? null;
+
+      await client.query(
+        `update billing.payments set
+            pay_status     = 'paid',
+            paid_amount    = total_amount,
+            paid_at        = now(),
+            transaction_id = $2,
+            actor_type     = 'operator',
+            actor_id       = $3,
+            operate_remark = coalesce($4, operate_remark),
+            status_msg     = coalesce($4, status_msg),
+            updated_at     = now()
+          where id = $1`,
+        [targetId, transactionId, actorId, remark],
+      );
+
+      await client.query(
+        `update billing.invoices set
+            paid_amount = paid_amount + $2::numeric,
+            bill_status = case
+              when (paid_amount + $2::numeric) >= payable_amount then 'paid'
+              else 'partial'
+            end,
+            paid_at = case
+              when (paid_amount + $2::numeric) >= payable_amount then now()
+              else paid_at
+            end,
+            updated_at = now()
+          where id = $1`,
+        [payment.bill_id, settleAmount],
+      );
+
+      await client.query("commit");
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async rejectLedgerPayment(
+    targetId: string,
+    actorId: string,
+    remark: string | null,
+  ): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+
+      const payResult = await client.query<{
+        pay_status: string;
+        bill_id: string;
+      }>(
+        `select pay_status, bill_id from billing.payments where id = $1 for update`,
+        [targetId],
+      );
+      const payment = payResult.rows[0];
+      if (!payment) {
+        throw new NotFoundException("Payment not found");
+      }
+      if (
+        payment.pay_status !== "pending" &&
+        payment.pay_status !== "pending_verify"
+      ) {
+        throw new BadRequestException(
+          `Payment in status ${payment.pay_status} cannot be rejected`,
+        );
+      }
+
+      await assertBillCanBeHandledInLedger(client, payment.bill_id);
+
+      await client.query(
+        `update billing.payments set
+            pay_status     = 'failed',
+            status_msg     = coalesce($2, status_msg),
+            operate_remark = coalesce($2, operate_remark),
+            closed_at      = now(),
+            actor_type     = 'operator',
+            actor_id       = $3,
+            updated_at     = now()
+          where id = $1`,
+        [targetId, remark, actorId],
+      );
+
+      await client.query("commit");
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  // ── Invoice and credit queries ─────────────────────────────────────────────
 
   /** 租户账单概览:状态计数 + 累计实收 + 本月实付,一次往返、库内聚合。 */
   async getTenantBillingOverview(
@@ -401,6 +599,46 @@ export class PgBillingRepository {
       deletedAt: row.deleted_at,
     };
   }
+}
+
+/** Keep invoices requiring order fulfillment or add-on quota grants in their purchase flows. */
+async function assertBillCanBeHandledInLedger(
+  client: PoolClient,
+  billId: string | null,
+): Promise<void> {
+  if (!billId) return;
+  const res = await client.query<{ order_no: string; is_addon: boolean }>(
+    `select o.order_no, false as is_addon
+       from billing.invoices i
+       join billing.orders o on o.id = i.order_id
+      where i.id = $1
+        and o.status in ('pending_payment', 'pending_verify', 'paid')
+      union all
+     select ap.order_no, true as is_addon
+       from metering.addon_purchases ap
+      where ap.invoice_id = $1
+      limit 1`,
+    [billId],
+  );
+  const hit = res.rows[0];
+  if (hit) {
+    throw new ConflictException(
+      hit.is_addon
+        ? `该账单关联加油包订单（${hit.order_no}），请从加油包订单处理收款`
+        : `该账单关联在途订单（${hit.order_no}），请从订单侧处理：确认收款走 offline-payment-confirm，退回付款信息走 payment-reject`,
+    );
+  }
+}
+
+function normalizeSourceMethod(value: string | null): string {
+  if (
+    value === "online" ||
+    value === "offline" ||
+    value === "voucher" ||
+    value === "balance"
+  )
+    return value;
+  return "operator";
 }
 
 function generateBillNo(billCycle: string): string {

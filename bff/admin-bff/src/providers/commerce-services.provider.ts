@@ -13,7 +13,11 @@
  * exercised because delivery dispatch runs in platform-api (D13), not here.
  */
 // ⚠️ 跨层引用: the application composes the domain wallet transaction port.
-import { PgWalletLedger } from "@vxture/service-billing";
+import {
+  BillingService,
+  PgBillingRepository,
+  PgWalletLedger,
+} from "@vxture/service-billing";
 import { Logger, Provider } from "@nestjs/common";
 import { Pool } from "pg";
 import { MailService } from "@vxture/core-mail";
@@ -48,6 +52,7 @@ export const ADMIN_ORDER_SERVICE = "ADMIN_ORDER_SERVICE";
 export const ADMIN_OPERATOR_SUBSCRIPTION_SERVICE =
   "ADMIN_OPERATOR_SUBSCRIPTION_SERVICE";
 export const ADMIN_PROMOTION_SERVICE = "ADMIN_PROMOTION_SERVICE";
+export const ADMIN_BILLING_SERVICE = "ADMIN_BILLING_SERVICE";
 export const ADMIN_ADDON_SERVICE = "ADMIN_ADDON_SERVICE";
 /**
  * 客户通知分发器的公开令牌（批 5）。
@@ -95,6 +100,13 @@ export const customerNotifierProvider: Provider = {
   inject: [ADMIN_BFF_RW_POOL, MailService],
   useFactory: (pool: Pool, mail: MailService): NotificationDispatcher =>
     customerNotifier(pool, mail),
+};
+
+export const billingServiceProvider: Provider = {
+  provide: ADMIN_BILLING_SERVICE,
+  inject: [ADMIN_BFF_RW_POOL],
+  useFactory: (pool: Pool): BillingService =>
+    new BillingService(new PgBillingRepository(pool)),
 };
 
 export const orderServiceProvider: Provider = {

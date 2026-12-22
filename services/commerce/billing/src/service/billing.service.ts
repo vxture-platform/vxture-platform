@@ -27,6 +27,22 @@ export class BillingService {
     private readonly billing: PgBillingRepository,
   ) {}
 
+  verifyLedgerPayment(
+    paymentId: string,
+    actorId: string,
+    remark: string | null,
+  ): Promise<void> {
+    return this.billing.verifyLedgerPayment(paymentId, actorId, remark);
+  }
+
+  rejectLedgerPayment(
+    paymentId: string,
+    actorId: string,
+    remark: string | null,
+  ): Promise<void> {
+    return this.billing.rejectLedgerPayment(paymentId, actorId, remark);
+  }
+
   async listInvoices(params: ListInvoicesParams): Promise<ListInvoicesResult> {
     return this.billing.listInvoices(params);
   }
