@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the approved N05 maintenance window independently of the SSH session.
+# Run the approved database maintenance window independently of the SSH session.
 # @package @vxture/repo
 # @layer Infrastructure
 # @category deployment-script
@@ -12,7 +12,8 @@ umask 077
 # The same offline scope check runs before approval and on worker-01.
 # ===========================================================================
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-fail() { printf 'N05 cutover failed: %s\n' "$*" >&2; exit 1; }
+batch=N05
+fail() { printf '%s cutover failed: %s\n' "$batch" "$*" >&2; exit 1; }
 scope="${N05_CUTOVER_SCOPE-cancellation-settlement}"
 added_relation=
 case "$scope" in
@@ -27,8 +28,13 @@ case "$scope" in
     migration=2026-12-17-subscription-operator-notice-outbox.sql
     added_relation=metering.operator_subscription_notices
     ;;
+  bounded-payment-and-rollup-roles)
+    batch=N08
+    migration=2027-01-16-bounded-payment-and-rollup-roles.sql
+    ;;
   *) fail 'unknown cutover scope' ;;
 esac
+cutover="${batch,,}-cutover"
 database=vxturestudio_platform_main
 export MIGRATE_FROM="$migration" MIGRATE_UNTIL="$migration"
 export MIGRATE_TIMEOUT_SECONDS=60 MIGRATE_RUN_TIMEOUT_SECONDS=180
@@ -41,8 +47,8 @@ check_plan() {
   grep -Fxq "MIGRATION_PLAN_SHA256=$MIGRATE_PLAN_SHA256" <<<"$plan" || fail 'plan hash changed'
   grep -Fxq 'MIGRATION_SELECTED_COUNT=1' <<<"$plan" || fail 'expected one migration'
   awk -v file="migrations/$migration" '$1=="run" && $3==file {ok=1} END {exit !ok}' <<<"$plan" || fail 'wrong migration selected'
-  printf 'N05_CUTOVER_SCOPE=%s\nN05_MIGRATION_FILE=%s\n' "$scope" "$migration"
-  printf 'N05_PLAN_OK=%s\n' "$MIGRATE_PLAN_SHA256"
+  printf '%s_CUTOVER_SCOPE=%s\n%s_MIGRATION_FILE=%s\n' "$batch" "$scope" "$batch" "$migration"
+  printf '%s_PLAN_OK=%s\n' "$batch" "$MIGRATE_PLAN_SHA256"
 }
 check_plan
 case "${1:-apply}" in
@@ -58,13 +64,14 @@ envfile="$RUNTIME_DIR/secrets/rds-owner.env"
 image=$(docker image inspect postgres:18-alpine --format '{{.Id}}')
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'PostgreSQL image not locally available'
 backup_root="$(dirname "$RUNTIME_DIR")/backups"
-evidence="$backup_root/n05-cutover-$N05_RUN_ID"
+evidence="$backup_root/$cutover-$N05_RUN_ID"
 sudo -n test -d "$backup_root" && sudo -n test ! -L "$backup_root" || fail 'backup directory unavailable'
 [[ "$(df -Pk "$backup_root" | awk 'NR==2 {print $4}')" -ge 1048576 ]] || fail 'backup disk space too low'
+# Keep the original lock path so both cutovers exclude each other.
 exec 9>"$RUNTIME_DIR/.n05-cutover.lock"
-flock -n 9 || fail 'another N05 cutover is active'
+flock -n 9 || fail 'another database cutover is active'
 sudo -n mkdir -m 0700 -- "$evidence"
-printf 'N05_EVIDENCE=%s\n' "$evidence"
+printf '%s_EVIDENCE=%s\n' "$batch" "$evidence"
 
 writers=(vx-platform-auth-bff vx-platform-api vx-platform-admin-bff vx-platform-console-bff
   vx-platform-opera-bff vx-platform-arche-bff vx-platform-website-bff vx-platform-workbench-bff
@@ -110,9 +117,9 @@ cleanup() {
       sleep 3
     done
     if health; then
-      printf 'N05_EXISTING_SERVICES_HEALTHY=%s\n' "${#writer_ids[@]}"
+      printf '%s_EXISTING_SERVICES_HEALTHY=%s\n' "$batch" "${#writer_ids[@]}"
     else
-      printf 'N05_SERVICE_RESTART_NEEDS_ATTENTION\n' >&2
+      printf '%s_SERVICE_RESTART_NEEDS_ATTENTION\n' "$batch" >&2
       rc=1
     fi
   fi
@@ -168,6 +175,10 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
    WHEN 'operator-notice-outbox' THEN to_regclass('metering.subscription_histories') IS NOT NULL
      AND to_regclass('metering.operator_subscription_notices') IS NULL
      AND to_regclass('metering.operator_subscription_notices_position_seq') IS NULL
+   WHEN 'bounded-payment-and-rollup-roles' THEN NOT pg_is_in_recovery()
+     AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user
+       AND (rolsuper OR (rolcreaterole AND current_setting('createrole_self_grant') = '')))
+     AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('svc_billing_settlement','svc_usage_rollup'))
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset
@@ -207,13 +218,66 @@ GROUP BY parent.rolname, member.rolname ORDER BY parent.rolname, member.rolname;
 \o /evidence/source-counts.txt
 \i /evidence/count.sql
 \o
+SELECT :'scope'='bounded-payment-and-rollup-roles' AS capture_acl \gset
+\if :capture_acl
+  \o /evidence/source-acl.txt
+  \i /evidence/acl.sql
+  \o
+\endif
 ROLLBACK;
 SQL
 
 # ===========================================================================
 # Verify the database effects of the selected migration before resuming writes.
 # ===========================================================================
-if [[ "$scope" == operator-renewal ]]; then
+if [[ "$scope" == bounded-payment-and-rollup-roles ]]; then
+  save rehearsal.sql < "$SCRIPT_DIR/../database/migrations/$migration"
+  save acl.sql <<'ACL_SQL'
+WITH grants AS (
+  SELECT n.nspname AS schema_name, NULL::name AS relation_name, NULL::name AS column_name, acl.*
+  FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) acl
+  UNION ALL
+  SELECT n.nspname, c.relname, NULL::name, acl.*
+  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    CROSS JOIN LATERAL aclexplode(c.relacl) acl
+  UNION ALL
+  SELECT n.nspname, c.relname, a.attname, acl.*
+  FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    CROSS JOIN LATERAL aclexplode(a.attacl) acl
+  WHERE a.attnum>0 AND NOT a.attisdropped
+), names AS (
+  SELECT *, coalesce(r.rolname::text,'PUBLIC') AS grantee_name,
+    coalesce(r.rolname IN ('svc_billing_settlement','svc_usage_rollup'),false) AS bounded
+  FROM grants LEFT JOIN pg_roles r ON r.oid=grants.grantee
+), lines AS (
+  SELECT CASE WHEN bounded THEN 'bounded' ELSE 'existing' END AS category,
+    jsonb_build_array(schema_name,relation_name,column_name,grantee_name,privilege_type,is_grantable,
+      CASE WHEN NOT bounded THEN pg_get_userbyid(grantor) END)::text AS acl
+  FROM names
+)
+SELECT category, acl FROM lines ORDER BY category COLLATE "C", acl COLLATE "C";
+ACL_SQL
+  save verify.sql <<'ROLES_SQL'
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+DO $verify$
+BEGIN
+  IF (SELECT count(*) FROM pg_roles r
+      WHERE r.rolname IN ('svc_billing_settlement','svc_usage_rollup')
+        AND r.rolcanlogin AND NOT (r.rolinherit OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR
+          r.rolreplication OR r.rolbypassrls)
+        -- PostgreSQL gives a non-superuser creator ADMIN without SET or INHERIT.
+        AND NOT EXISTS (SELECT FROM pg_auth_members m
+          WHERE m.member=r.oid OR (m.roleid=r.oid
+            AND (m.member<>current_user::regrole OR NOT m.admin_option OR m.set_option OR m.inherit_option)))) <> 2 THEN
+    RAISE EXCEPTION 'N08_ROLE_ATTRIBUTES_OR_MEMBERSHIPS_MISMATCH';
+  END IF;
+END
+$verify$;
+SELECT 'N08_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+ROLES_SQL
+elif [[ "$scope" == operator-renewal ]]; then
   save verify.sql <<'SQL'
 BEGIN READ ONLY;
 DO $verify$
@@ -371,7 +435,7 @@ done
 [[ "$drain" == DRAIN=0:0:0 ]] || fail 'write connections, transactions or prepared transactions remain'
 MIGRATE_QUIESCED_AT=$(date +%s)
 printf '%s\nQUIESCED_AT=%s\n' "$drain" "$MIGRATE_QUIESCED_AT" | save cutover.txt
-printf 'N05_WRITERS_DRAINED\n'
+printf '%s_WRITERS_DRAINED\n' "$batch"
 
 if ! docker run --rm --pull=never --network vxture-prod --env-file "$envfile" \
   --env 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=90000 -c lock_timeout=5000' \
@@ -386,7 +450,7 @@ sudo -n sha256sum -c "$evidence/platform.dump.sha256" >/dev/null
 MIGRATE_BACKUP_SHA256=$(sudo -n awk '{print $1}' "$evidence/platform.dump.sha256")
 
 restore_id=$(docker run -d --rm --pull=never --network none --cpus 1.5 --memory 768m \
-  --name "vx-n05-restore-$N05_RUN_ID" --label "vx.n05.cutover=$N05_RUN_ID" \
+  --name "vx-${batch,,}-restore-$N05_RUN_ID" --label "vx.n05.cutover=$N05_RUN_ID" \
   --env "POSTGRES_DB=$database" --env POSTGRES_HOST_AUTH_METHOD=trust \
   --mount "type=bind,src=$evidence,dst=/evidence,readonly" "$image")
 [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$restore_id")" == none ]]
@@ -401,8 +465,19 @@ if ! {
 } 2>&1 | save restore.log; then fail 'fresh restore failed; see private restore.log'; fi
 restore_psql -f /evidence/count.sql | save restored-counts.txt
 sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/restored-counts.txt" || fail 'restored counts differ'
+if [[ "$scope" == bounded-payment-and-rollup-roles ]]; then
+  # Compare the live grant delta with the reviewed SQL replay on the restored snapshot.
+  if ! { restore_psql -f /evidence/rehearsal.sql && restore_psql -f /evidence/verify.sql; } 2>&1 | save rehearsal.log; then
+    fail 'role migration rehearsal failed; see private rehearsal.log'
+  fi
+  restore_psql -f /evidence/acl.sql | grep '^bounded|' | save expected-role-grants.txt
+  sudo -n grep -q '"svc_billing_settlement"' "$evidence/expected-role-grants.txt"
+  sudo -n grep -q '"svc_usage_rollup"' "$evidence/expected-role-grants.txt"
+  sudo -n test -s "$evidence/source-acl.txt"
+  sudo -n cat "$evidence/expected-role-grants.txt" "$evidence/source-acl.txt" | save expected-acl.txt
+fi
 printf 'BACKUP_SHA256=%s\n' "$MIGRATE_BACKUP_SHA256" | save restore-receipt.txt
-printf 'N05_RESTORE_VERIFIED_TABLES=%s\n' "$(sudo -n awk 'END {print NR}' "$evidence/restored-counts.txt")"
+printf '%s_RESTORE_VERIFIED_TABLES=%s\n' "$batch" "$(sudo -n awk 'END {print NR}' "$evidence/restored-counts.txt")"
 
 # ===========================================================================
 # Reuse the guarded migration entry and verify before restoring service.
@@ -410,14 +485,18 @@ printf 'N05_RESTORE_VERIFIED_TABLES=%s\n' "$(sudo -n awk 'END {print NR}' "$evid
 [[ "$(require_target)" == DRAIN=0:0:0 ]] || fail 'write connections returned during restore'
 export CONFIRM_MIGRATE=yes MIGRATE_QUIESCED_AT MIGRATE_BACKUP_SHA256
 export MIGRATE_WRITES_STOPPED=yes MIGRATE_RESTORE_VERIFIED=yes
-export MIGRATE_CUTOVER_EVIDENCE="n05-cutover-$N05_RUN_ID.cutover"
-export MIGRATE_RESTORE_EVIDENCE="n05-cutover-$N05_RUN_ID.restore-receipt"
+export MIGRATE_CUTOVER_EVIDENCE="$cutover-$N05_RUN_ID.cutover"
+export MIGRATE_RESTORE_EVIDENCE="$cutover-$N05_RUN_ID.restore-receipt"
 if ! bash "$SCRIPT_DIR/28d-apply-migrations.sh" 2>&1 | save migration.log; then fail 'migration did not complete; see private migration.log'; fi
 sudo -n grep -Fxq "MIGRATION_DONE=$migration" "$evidence/migration.log"
 sudo -n grep -Fxq "MIGRATION_CHANNEL_COMPLETE=$MIGRATE_PLAN_SHA256" "$evidence/migration.log"
 sudo -n cat "$evidence/verify.sql" | production_sql 2>&1 | save verification.log
-sudo -n grep -Fxq 'N05_SCHEMA_AND_ACL_OK' "$evidence/verification.log"
+sudo -n grep -Fxq "${batch}_SCHEMA_AND_ACL_OK" "$evidence/verification.log"
+if [[ "$scope" == bounded-payment-and-rollup-roles ]]; then
+  sudo -n cat "$evidence/acl.sql" | production_sql | save after-acl.txt
+  sudo -n cmp -s "$evidence/expected-acl.txt" "$evidence/after-acl.txt" || fail 'dedicated or existing grants differ from the reviewed replay'
+fi
 sudo -n cat "$evidence/count.sql" | production_sql 2>&1 |
   awk -v added="$added_relation" '!/^NOTICE:/ && (!length(added) || $0 != (added "|0"))' | save after-counts.txt
 sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/after-counts.txt" || fail 'existing table counts changed'
-printf 'N05_MIGRATION_VERIFIED\n'
+printf '%s_MIGRATION_VERIFIED\n' "$batch"

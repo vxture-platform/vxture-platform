@@ -1708,28 +1708,38 @@ if (process.argv[2] === "--seed-catalog") {
       );
       const workflow = read(".github/workflows/db-init.yml");
       await t.test(
-        "N05 carries the reviewed cutover scope through production approval",
+        "N05 and N08 carry the reviewed cutover scope through production approval",
         () => {
           const planJob = workflow.match(
-            /^  n05-plan:\n([\s\S]*?)(?=^  db-init:)/m,
+            /^  cutover-plan:\n([\s\S]*?)(?=^  db-init:)/m,
           )?.[1];
           const productionJob = workflow.match(/^  db-init:\n([\s\S]+)$/m)?.[1];
           assert.ok(planJob && productionJob);
-          assert.match(workflow, /^          - operator-notice-outbox$/m);
+          const actions =
+            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover'/;
+          const scope =
+            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
+          assert.match(workflow, /^          - n08-cutover$/m);
+          for (const legacyScope of [
+            "cancellation-settlement",
+            "operator-renewal",
+            "operator-notice-outbox",
+          ]) {
+            assert.ok(planJob.includes("n05-cutover:" + legacyScope));
+          }
+          assert.match(planJob, actions);
           assert.match(planJob, /\$EXPECTED_SHA" == "\$GITHUB_SHA"/);
-          assert.match(
-            planJob,
-            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.n05_cutover_scope \}\}/,
-          );
+          assert.match(planJob, /n08-cutover:bounded-payment-and-rollup-roles/);
+          assert.match(planJob, scope);
           assert.match(planJob, /28e-n05-cutover\.sh --plan/);
           assert.doesNotMatch(planJob, /environment:|via SSH|systemd-run/);
-          assert.match(productionJob, /needs: n05-plan/);
-          assert.match(productionJob, /needs\.n05-plan\.result == 'success'/);
-          assert.match(productionJob, /environment: production/);
+          assert.match(productionJob, /needs: cutover-plan/);
           assert.match(
             productionJob,
-            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.n05_cutover_scope \}\}/,
+            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover'\) && needs\.cutover-plan\.result == 'success'/,
           );
+          assert.match(productionJob, /environment: production/);
+          assert.match(productionJob, scope);
           assert.match(productionJob, /envs:[^\n]*,N05_CUTOVER_SCOPE,/);
           assert.match(
             productionJob,
