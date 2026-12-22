@@ -5,7 +5,7 @@
  * Description: 支付流水读接口，接 billing.payments join billing.invoices（取账单号/状态/金额）
  *   + join tenancy.tenants（取租户码/名/类型）+ left join tenancy.tenant_profiles（行业）。
  *   前端契约见 portals/admin/src/api/admin-bff.ts::fetchPaymentOperations → GET /api/payments。
- *   核销等写路径（POST /api/payments/:id/verify）不在本只读 router 范围。
+ *   Billing owns the verify and reject transactions. This router handles operator authorization and response mapping.
  *
  * 18-schema remap（cutover 后）：commerce→billing（表复数）；tenant.tenant→tenancy.tenants，
  *   展示字段迁 tenancy.tenant_profiles。金融例外：billing.payments 无 deleted_at（作废走 pay_status），
@@ -23,9 +23,7 @@
  */
 
 import {
-  BadRequestException,
   Body,
-  ConflictException,
   Controller,
   Get,
   Inject,
@@ -36,10 +34,13 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Request } from "express";
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
+// ⚠️ 跨层引用: Billing owns the ledger payment commands.
+import type { BillingService } from "@vxture/service-billing";
 import { assertAnyCapability } from "../auth/capability";
 import { RequireStepUp } from "../auth/step-up.decorator";
-import { ADMIN_BFF_RO_POOL, ADMIN_BFF_RW_POOL } from "../tokens";
+import { ADMIN_BILLING_SERVICE } from "../providers/commerce-services.provider";
+import { ADMIN_BFF_RO_POOL } from "../tokens";
 import type {
   BillingBillStatus,
   BillingBillType,
@@ -57,7 +58,7 @@ import { industryLabel } from "@vxture/core-utils";
 export class PaymentsRouter {
   constructor(
     @Inject(ADMIN_BFF_RO_POOL) private readonly pool: Pool,
-    @Inject(ADMIN_BFF_RW_POOL) private readonly rwPool: Pool,
+    @Inject(ADMIN_BILLING_SERVICE) private readonly billing: BillingService,
   ) {}
 
   @Get()
@@ -70,11 +71,6 @@ export class PaymentsRouter {
     return rows.map(mapPaymentRow);
   }
 
-  // POST /api/payments/:paymentId/verify —— 线下支付核销（事务）。
-  // 前置/幂等：仅 pending / pending_verify 可核销；已 paid/failed/closed/refunding 拒绝重复核销。
-  // 写：① append-only insert billing.transactions（结算流水，预付池余额快照不变=postpaid 结算不动池）；
-  //     ② billing.payments → paid + paid_at + transaction_id + actor；
-  //     ③ 回写 billing.invoices(paid_amount 累加 / bill_status paid|partial / paid_at)。
   @Post(":paymentId/verify")
   @RequireStepUp()
   async verifyPayment(
@@ -90,128 +86,11 @@ export class PaymentsRouter {
     const targetId = requireUuid(paymentId, "Invalid payment id");
     const remark = normalizeRemark(body?.remark);
 
-    const client = await this.rwPool.connect();
-    try {
-      await client.query("begin");
-
-      const payResult = await client.query<PaymentLockRow>(
-        `select id, tenant_id, bill_id, pay_status, pay_source, pay_channel,
-                total_amount, paid_amount, currency, pay_order_no
-           from billing.payments
-          where id = $1
-          for update`,
-        [targetId],
-      );
-      const payment = payResult.rows[0];
-      if (!payment) {
-        throw new NotFoundException("Payment not found");
-      }
-      if (
-        payment.pay_status !== "pending" &&
-        payment.pay_status !== "pending_verify"
-      ) {
-        throw new BadRequestException(
-          `Payment in status ${payment.pay_status} cannot be verified`,
-        );
-      }
-
-      // In-flight-order fencing (product_321 P9): the ledger's verify only
-      // settles money — it never activates the subscription nor finalizes
-      // reserved vouchers, so a ledger-side verify of an order bill is the
-      // O6.1-class bypass (invoice partial + voucher stuck reserved + sweep
-      // livelock). Route these through the order-side confirm.
-      await assertBillCanBeHandledInLedger(client, payment.bill_id);
-
-      const invoiceResult = await client.query<InvoiceLockRow>(
-        `select id, payable_amount, paid_amount, bill_status
-           from billing.invoices
-          where id = $1 and deleted_at is null
-          for update`,
-        [payment.bill_id],
-      );
-      const invoice = invoiceResult.rows[0];
-      if (!invoice) {
-        throw new BadRequestException("Related invoice not found");
-      }
-
-      const settleAmount = payment.total_amount;
-
-      // 结算流水（append-only）。trade_type=recharge（客户入账结算）；balance_before/after 取预付池
-      // 现值快照——postpaid 发票结算不改变预付池，故 before=after，不污染重建对账链。
-      const txnResult = await client.query<{ id: string }>(
-        `insert into billing.transactions (
-            tenant_id, bill_id, transaction_no, trade_type, source_method,
-            amount, currency, balance_before, balance_after, trade_status,
-            related_no, remark, actor_type, actor_id
-         ) values (
-            $1, $2,
-            'TXN-' || to_char(now(), 'YYYYMM') || '-' ||
-              lpad((floor(random() * 100000000))::bigint::text, 8, '0'),
-            'recharge', $3, $4::numeric, $5,
-            coalesce((select balance from billing.credits where tenant_id = $1), 0),
-            coalesce((select balance from billing.credits where tenant_id = $1), 0),
-            'success', $6, $7, 'operator', $8
-         )
-         returning id`,
-        [
-          payment.tenant_id,
-          payment.bill_id,
-          normalizeSourceMethod(payment.pay_source),
-          settleAmount,
-          payment.currency ?? "CNY",
-          payment.pay_order_no,
-          remark ?? "线下支付核销",
-          actorId,
-        ],
-      );
-      const transactionId = txnResult.rows[0]?.id ?? null;
-
-      await client.query(
-        `update billing.payments set
-            pay_status     = 'paid',
-            paid_amount    = total_amount,
-            paid_at        = now(),
-            transaction_id = $2,
-            actor_type     = 'operator',
-            actor_id       = $3,
-            operate_remark = coalesce($4, operate_remark),
-            status_msg     = coalesce($4, status_msg),
-            updated_at     = now()
-          where id = $1`,
-        [targetId, transactionId, actorId, remark],
-      );
-
-      // 发票回写：paid_amount 累加本笔；全额清偿→paid+paid_at，否则 partial（幂等键在支付前置态）。
-      await client.query(
-        `update billing.invoices set
-            paid_amount = paid_amount + $2::numeric,
-            bill_status = case
-              when (paid_amount + $2::numeric) >= payable_amount then 'paid'
-              else 'partial'
-            end,
-            paid_at = case
-              when (paid_amount + $2::numeric) >= payable_amount then now()
-              else paid_at
-            end,
-            updated_at = now()
-          where id = $1`,
-        [payment.bill_id, settleAmount],
-      );
-
-      await client.query("commit");
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    } finally {
-      client.release();
-    }
+    await this.billing.verifyLedgerPayment(targetId, actorId, remark);
 
     return this.loadPaymentRecord(targetId);
   }
 
-  // POST /api/payments/:paymentId/reject —— 线下支付驳回（事务）。
-  // 前置：仅 pending / pending_verify 可驳回。写：billing.payments → failed + closed_at +
-  //   status_msg/operate_remark + actor。不写发票/流水（驳回不产生资金入账）。
   @Post(":paymentId/reject")
   async rejectPayment(
     @Req() req: Request & RequestContext,
@@ -226,56 +105,7 @@ export class PaymentsRouter {
     const targetId = requireUuid(paymentId, "Invalid payment id");
     const remark = normalizeRemark(body?.remark);
 
-    const client = await this.rwPool.connect();
-    try {
-      await client.query("begin");
-
-      const payResult = await client.query<{
-        pay_status: string;
-        bill_id: string;
-      }>(
-        `select pay_status, bill_id from billing.payments where id = $1 for update`,
-        [targetId],
-      );
-      const payment = payResult.rows[0];
-      if (!payment) {
-        throw new NotFoundException("Payment not found");
-      }
-      if (
-        payment.pay_status !== "pending" &&
-        payment.pay_status !== "pending_verify"
-      ) {
-        throw new BadRequestException(
-          `Payment in status ${payment.pay_status} cannot be rejected`,
-        );
-      }
-
-      // In-flight-order fencing (product_321 P9): a ledger-side reject of a
-      // declared order leg would strip the P8b release orchestration (voucher
-      // stuck reserved, no pricing rollback, no payment_rejected history, no
-      // step-up). Route these through the order-side payment-reject.
-      await assertBillCanBeHandledInLedger(client, payment.bill_id);
-
-      await client.query(
-        `update billing.payments set
-            pay_status     = 'failed',
-            status_msg     = coalesce($2, status_msg),
-            operate_remark = coalesce($2, operate_remark),
-            closed_at      = now(),
-            actor_type     = 'operator',
-            actor_id       = $3,
-            updated_at     = now()
-          where id = $1`,
-        [targetId, remark, actorId],
-      );
-
-      await client.query("commit");
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    } finally {
-      client.release();
-    }
+    await this.billing.rejectLedgerPayment(targetId, actorId, remark);
 
     return this.loadPaymentRecord(targetId);
   }
@@ -544,42 +374,6 @@ function requireUuid(value: string | undefined, message: string): string {
 }
 
 // 备注归一：去空白，空串→null，截断到 transactions.remark(varchar 512) 上限。
-/**
- * In-flight-order bill fencing (product_321 P9): bills of a pending order
- * must be settled/rejected from the order side — the ledger endpoints lack
- * fulfilment, voucher finalize/release and the payment_rejected trail. 409
- * with a pointer, not a silent bypass. 在途 = billing.orders 未终态
- * （product_330 P1-b2：订单实体是唯一判据）。
- * Add-on invoices also belong to their purchase flow, which grants quota.
- */
-async function assertBillCanBeHandledInLedger(
-  client: PoolClient,
-  billId: string | null,
-): Promise<void> {
-  if (!billId) return;
-  const res = await client.query<{ order_no: string; is_addon: boolean }>(
-    `select o.order_no, false as is_addon
-       from billing.invoices i
-       join billing.orders o on o.id = i.order_id
-      where i.id = $1
-        and o.status in ('pending_payment', 'pending_verify', 'paid')
-      union all
-     select ap.order_no, true as is_addon
-       from metering.addon_purchases ap
-      where ap.invoice_id = $1
-      limit 1`,
-    [billId],
-  );
-  const hit = res.rows[0];
-  if (hit) {
-    throw new ConflictException(
-      hit.is_addon
-        ? `该账单关联加油包订单（${hit.order_no}），请从加油包订单处理收款`
-        : `该账单关联在途订单（${hit.order_no}），请从订单侧处理：确认收款走 offline-payment-confirm，退回付款信息走 payment-reject`,
-    );
-  }
-}
-
 function normalizeRemark(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -587,40 +381,8 @@ function normalizeRemark(value: unknown): string | null {
   return trimmed.length > 512 ? trimmed.slice(0, 512) : trimmed;
 }
 
-// billing.payments.pay_source(online/offline) → transactions.source_method CHECK 集，兜底 operator。
-function normalizeSourceMethod(value: string | null): string {
-  if (
-    value === "online" ||
-    value === "offline" ||
-    value === "voucher" ||
-    value === "balance"
-  )
-    return value;
-  return "operator";
-}
-
 interface PaymentActionBody {
   remark?: unknown;
-}
-
-interface PaymentLockRow {
-  id: string;
-  tenant_id: string;
-  bill_id: string;
-  pay_status: string;
-  pay_source: string | null;
-  pay_channel: string | null;
-  total_amount: string;
-  paid_amount: string | null;
-  currency: string | null;
-  pay_order_no: string;
-}
-
-interface InvoiceLockRow {
-  id: string;
-  payable_amount: string;
-  paid_amount: string | null;
-  bill_status: string;
 }
 
 // 单条回读：与 PAYMENTS_SQL 同列同 join，仅按 p.id 过滤（不改动既有列表 SQL）。

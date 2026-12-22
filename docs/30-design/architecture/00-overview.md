@@ -1,7 +1,7 @@
 # Vxture Platform Architecture Overview
 
 **Version**: 1.4.0
-**Last Updated**: 2026-05-12
+**Last Updated**: 2026-12-22
 **TypeScript**: 5.9.3
 **ECMAScript**: ES2023
 
@@ -16,160 +16,79 @@ Read this document first. Refer to layer-specific documents for deeper detail.
 
 # 1. What is Vxture
 
-Vxture is a **TypeScript-based enterprise SaaS platform** built as a pnpm workspace monorepo.
-
-It has two distinct product surfaces:
-
-**Platform** — the operational backbone. Stable, slow-changing infrastructure for
-operators and tenant administrators (portals, services, packages).
-
-**Agent Studio** — the customer-facing product surface. Fast-moving AI-powered
-applications delivered to end users (agent-studio, agent-server).
-
-Both surfaces share the same platform infrastructure and are governed independently.
+Vxture Platform is a TypeScript SaaS platform built as a pnpm workspace monorepo.
+It supplies public entry points, tenant administration, daily product access, and
+platform operations. Product teams own applications and private backends in their
+own repositories and integrate through the existing product contracts.
 
 ---
 
 # 2. Architectural Layers at a Glance
 
+```text
+Platform portals                       External product backends
+       │ HTTP                                 │ Product integration contracts
+       ▼                                      ▼
+Portal BFFs                            Auth BFF / Platform API
+       │                                      │
+       └───────────► Domain services ◄────────┘
+                     │   Business rules, transactions, and repositories
+                     ▼
+                  Core Infrastructure and Shared
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│  APPLICATION LAYER                                              │
-│                                                                 │
-│   portals/              agent-studio/                          │
-│   (platform UI)         (agent product UI)                     │
-│   website               varda/                                  │
-│   admin                 agent-template/        Frontend only   │
-│   console               agent{N}/                              │
-└──────────────┬──────────────────┬───────────────────────────────┘
-               │ HTTP              │ HTTP
-               ▼                  ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  BFF LAYER                                                      │
-│                                                                 │
-│   bff/website-bff       bff/varda-bff                           │
-│   bff/admin-bff         bff/agent{N}-bff    Server-side only   │
-│   bff/console-bff                                              │
-│                                                                 │
-│   Auth · Tenant resolution · Aggregation · Response shaping    │
-└──────────┬──────────────────────┬───────────────────────────────┘
-           │                      │
-           │               ┌──────▼──────────────────────────┐
-           │               │  AGENT SERVER LAYER             │
-           │               │                                 │
-           │               │  agent-server/varda              │
-           │               │  agent-server/agent{N}          │
-           │               │                                 │
-           │               │  Private backend per agent      │
-           │               │  Models · Storage · Workflows   │
-           │               └──────┬──────────────────────────┘
-           │                      │
-           └──────────┬───────────┘
-                      ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  SERVICE LAYER                                                  │
-|                                                                 |
-|   services/                                                     |
-|      commerce/   billing       (@vxture/service-billing)        |
-|                  subscription  (@vxture/service-subscription)   |
-|      identity/   iam           (@vxture/service-iam)            |
-|      notification/ mail        (@vxture/service-mail)           |
-|                  sms           (@vxture/service-sms)            |
-|      support/    ticket        (@vxture/service-ticket)         |
-|                  workers       (@vxture/workers)                |
-|      tenant/     organization  (@vxture/service-organization)   |
-|                                                                 |
-│   Promoted from agent-server when proven reusable               │
-└──────────────────────────┬──────────────────────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  CORE LAYER                                                     │
-│                                                                 │
-│   @vxture/core-api        @vxture/core-auth                    │
-│   @vxture/core-config     @vxture/core-locale   Mostly         │
-│   @vxture/core-tenant     @vxture/core-utils    framework-     │
-│   @vxture/core-mail       @vxture/core-database agnostic*      │
-│                                                                 │
-│   Platform infrastructure primitives                           │
-│   * core-mail / core-database are NestJS-specific (server BFF) │
-└──────────────────────────┬──────────────────────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  SHARED LAYER                                                   │
-│                                                                 │
-│   @vxture/shared                                               │
-│                                                                 │
-│   Pure utilities · TypeScript types · Constants                │
-└─────────────────────────────────────────────────────────────────┘
 
-
-FRONTEND-ONLY BRANCHES (parallel, not in server chain)
-
-portals/* / agent-studio/*
-   ├──► @vxture/design-system     (UI components, tokens, theme, icons)
-   └──► @vxture/platform-browser  (browser utilities; platform-amap / platform-cesium 计划中)
-
-
-SERVER-ONLY BRANCH (agent backends)
-
-agent-server/*
-   └──► @vxture/model-runtime-client
-           ├── llm       (Doubao, Claude, custom models)
-           ├── rag       (retrieval-augmented generation)
-           ├── embedding (vectorization)
-           └── workflow  (multi-step orchestration)
-```
+Portal BFFs use the central identity service over HTTP. PostgreSQL stores domain facts and audit records. Redis supports session and other
+runtime state. The [platform stack](../../../deploy/compose.platform.yml) shows
+the application processes that host domain services and background jobs. Portal
+dependencies on UI libraries and browser SDKs follow the
+[package boundary rules](./02-package-boundaries.md).
 
 ---
 
 # 3. Layer Summary
 
-| Layer                | Location                           | Nature                            | Change Velocity |
-| -------------------- | ---------------------------------- | --------------------------------- | --------------- |
-| Portal Web           | `portals/*`                        | Platform management UI            | Slow            |
-| Agent Web            | `agent-studio/*`                   | Agent product UI                  | Fast            |
-| Agent Server         | `agent-server/*`                   | Agent-private backend             | Fast            |
-| BFF                  | `bff/*`                            | Frontend ↔ backend bridge         | Medium          |
-| Services             | `services/*/*`                     | Shared domain logic               | Slow            |
-| Core                 | `packages/core/*`                  | Platform infrastructure           | Very slow       |
-| Model Runtime Client | `packages/ai/model-runtime-client` | Shared Model Runtime capabilities | Medium          |
-| Platform SDK         | `packages/platform/*`              | 3rd-party SDK wrappers            | Low             |
-| Design System        | `packages/design/*`                | UI primitives                     | Slow            |
-| Shared               | `packages/shared/*`                | Utilities and types               | Very slow       |
+| Layer          | Location                                                                     | Responsibility                                             |
+| -------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Presentation   | `portals/*`                                                                  | Platform web interfaces                                    |
+| Application    | `bff/*`                                                                      | Consumer contracts, request authorization, and aggregation |
+| Domain         | `services/*/*`                                                               | Business rules, state transitions, and repositories        |
+| Infrastructure | `packages/core/*`, `packages/platform/*`, `packages/ai/model-runtime-client` | Server primitives, browser SDKs, and Model Runtime client  |
+| Shared         | `packages/shared/*`                                                          | Utilities and types                                        |
+| Design System  | `@vxture/design-*` registry packages                                         | UI primitives maintained in the design repository          |
+
+-------------------- | ---------------------------------- | --------------------------------- | --------------- |
+| Portal Web | `portals/*` | Platform management UI | Slow |
+| Agent Web | `agent-studio/*` | Agent product UI | Fast |
+| Agent Server | `agent-server/*` | Agent-private backend | Fast |
+| BFF | `bff/*` | Frontend ↔ backend bridge | Medium |
+| Services | `services/*/*` | Shared domain logic | Slow |
+| Core | `packages/core/*` | Platform infrastructure | Very slow |
+| Model Runtime Client | `packages/ai/model-runtime-client` | Shared Model Runtime capabilities | Medium |
+| Platform SDK | `packages/platform/*` | 3rd-party SDK wrappers | Low |
+| Design System | `packages/design/*` | UI primitives | Slow |
+| Shared | `packages/shared/*` | Utilities and types | Very slow |
 
 ---
 
-# 4. Two Product Surfaces
+# 4. Platform Entrances and Product Integration
 
-## Platform Surface (`portals/`)
+| Entrance             | Application entry                                  | Responsibility                                                                                    |
+| -------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Website and Accounts | `website-bff` and identity endpoints in `auth-bff` | Public product discovery and central sign-in                                                      |
+| Console              | `console-bff`                                      | Tenant management across products, orders, billing, invoicing, quotas, usage, and support tickets |
+| Workbench            | `workbench-bff`                                    | Daily subscription and product access for ruyin.work and the Ruyin desktop client                 |
+| Admin                | `admin-bff`                                        | Platform operations, including manual collection, refunds, and operator-assisted subscriptions    |
+| Opera and Arche      | `opera-bff` and `arche-bff`                        | Product operations and platform governance                                                        |
+| Customer Portal      | `tenant-bff`                                       | A tenant's customer-facing entrance with an independent build and deployment definition           |
 
-Stable operational applications serving **platform operators and tenant admins**.
+Console and Workbench can both display subscriptions and entitlements. Their views
+use common domain facts, and each application enforces its own scope and permissions.
+A retirement decision requires evidence of actual consumers, an available replacement,
+and a verified rollback path. Customer Portal production usage remains to be verified.
 
-```
-portals/website    Public marketing site
-portals/admin      Platform operations — manage tenants, billing, config
-portals/console    Tenant console — manage users, subscriptions, settings
-```
-
-- Governed by the platform team
-- Slow iteration cadence
-- Back-office tools, CRUD-oriented workflows
-- Each portal backed by its own BFF
-
-## Agent Studio Surface (`agent-studio/` + `agent-server/`)
-
-Fast-moving AI-powered products serving **end customers**.
-
-```
-agent-studio/{agent}   Agent frontend (standalone or embedded in portal)
-agent-server/{agent}   Agent backend (models, storage, workflows)
-```
-
-- Each agent governed independently by its own product team
-- Fast iteration cadence
-- AI-driven, conversational, generative in nature
-- Frontend and backend kept separate, connected through dedicated BFF
-- Agent backends promote proven logic to `services/` over time
+External products integrate through Auth BFF and Platform API. Interface details
+are maintained in the [product integration rules](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)
+and the [product integration template](https://vxturestudio.feishu.cn/wiki/VRi0wAooni0Kjnkj4PrcnHqNnlc).
 
 ---
 
@@ -178,89 +97,32 @@ agent-server/{agent}   Agent backend (models, storage, workflows)
 The BFF (Backend For Frontend) layer is the **only communication path** between
 frontend applications and backend services.
 
-Every portal and every agent has exactly one dedicated BFF.
-
-```
-One portal / agent  →  One BFF  →  Multiple backends
-```
+Portal BFFs serve their application surfaces and use shared identity or product
+services where required.
 
 What the BFF does:
 
 - Validates authentication tokens and manages sessions
 - Resolves and propagates tenant context
-- Aggregates data from multiple sources (`agent-server/`, `services/`, `core-*`)
+- Aggregates domain reads and infrastructure responses
 - Shapes responses for the specific needs of its frontend consumer
 - Routes requests to domain-specific router modules internally
 
 What the BFF does not do:
 
-- Contain business logic (belongs in `services/` or `agent-server/`)
+- Own domain state transitions and transaction rules
 - Import UI or platform SDK packages
-- Call AI models directly (belongs in `agent-server/`)
-- Communicate with other BFFs
+- Execute product-specific model workflows
+- Import implementation code from other BFFs
 
 ---
 
-# 6. Agent Server Layer
+# 6. External Product Backends
 
-The **Agent Server Layer** contains the private backend services
-for individual AI agents.
-
-Each agent may have its own server responsible for handling
-agent-specific logic, model orchestration, data processing,
-and integrations that are unique to that agent.
-
-Agent servers live in the top-level `agent-server/` directory.
-
-```
-agent-server/
-  varda/
-  agent{N}/
-```
-
-Ruyin 已迁出到 `vxture/agentstudio-ruyin`，其前端、BFF、私有后端和 vx-worker-02 部署不再属于本仓实现范围。本仓只保留平台 SSO、auth-bff 和 Atlas（原 Model Platform，已迁至 `vxture-atlas` 仓）的对外契约说明。
-
-Unlike platform services, agent servers are **not shared across
-the entire platform**. They are designed to evolve quickly and
-serve the needs of a specific agent product.
-
----
-
-Agent servers are typically responsible for:
-
-- AI model orchestration
-- prompt pipelines
-- RAG pipelines
-- vector storage integration
-- agent-specific workflows
-
-They often depend on the shared **Model Runtime Client** and may call
-platform services when needed.
-
----
-
-The relationship between layers is typically:
-
-```
-Frontend
-   │
-   ▼
-BFF
-   │
-   ├──► Services
-   │
-   └──► Agent Server
-           │
-           ▼
-         Services
-           │
-           ▼
-           Core
-```
-
-Agent-specific capabilities may eventually be promoted
-into the **Service Layer** when they become reusable
-across multiple agents or applications.
+Product-private backends own model workflows, product storage, and agent-specific
+integrations in their respective repositories. They use platform identity, entitlements,
+and metering through the published product integration contracts. See
+[Agent Server architecture](./06-agent-server.md) for product-side design context.
 
 ---
 
@@ -269,8 +131,7 @@ across multiple agents or applications.
 The **Service Layer** contains the platform's **shared domain capabilities**.
 
 Services implement reusable business logic that can be consumed by
-multiple applications across the platform, including BFFs, portals,
-and agent backends.
+multiple BFFs and exposed to portal and product consumers through application APIs.
 
 While the **Core Layer** provides technical infrastructure
 (configuration, tenant resolution, API primitives),
@@ -278,6 +139,14 @@ the **Service Layer** represents **business-level functionality**.
 
 Examples include billing, subscriptions, support tickets, and
 other domain services that are shared across the platform.
+
+The three business chains each track the fact owner, permitted writer, transaction or
+publication boundary, and recovery owner. Identity governs sessions and membership.
+Commerce governs orders, billing, payments, and subscription lifecycle. Metering governs
+usage events, quota deductions, and recomputable aggregates. Services that must commit
+financial facts together preserve the shared transaction for money, vouchers, and allocations.
+An independently deployed service requires a verified contract, production role binding,
+recovery behavior, and rollback. See the [data access design](../platform/30-data-access.md).
 
 ---
 
@@ -384,8 +253,8 @@ Suitable for agents marketed as separate products.
 sharing the portal's shell, auth session, and theme.
 Suitable for agents that are integral features of a portal experience.
 
-Current embedded example: `agent-studio/varda` is hosted by admin and console, calls
-`bff/varda-bff` over HTTP/SSE, and reaches `agent-server/varda` only through that BFF.
+Varda's earlier embedded deployment is historical. Current product builds and deployment
+are owned by their respective repositories.
 
 ---
 
@@ -394,10 +263,8 @@ Current embedded example: `agent-studio/varda` is hosted by admin and console, c
 **Monorepo**: pnpm workspace. Unified dependency management, shared build tooling,
 cross-package TypeScript path aliases.
 
-**No API Gateway** at this stage. Nginx / CDN handles static assets and reverse proxy.
-BFF handles per-consumer authentication and routing. Introduce an API Gateway
-(Kong, APISIX) when centralized rate limiting, K8s traffic management,
-or external API exposure is required.
+Nginx and the CDN handle static assets and reverse proxying. Gateway BFF routes
+platform traffic in the deployed stack, and application BFFs enforce consumer-specific access.
 
 **TypeScript**: Strict mode enforced across all packages. Two-level tsconfig inheritance
 (`tsconfig.base.json` → per-package `tsconfig.json`).

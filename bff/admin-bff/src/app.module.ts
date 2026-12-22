@@ -12,6 +12,7 @@ import { OpsTodosModule } from "@vxture/service-ops-todos";
 import { AdminBffPoolsModule } from "./providers/pools.module";
 import {
   addonServiceProvider,
+  billingServiceProvider,
   commerceServicesProvider,
   customerNotifierProvider,
   operatorSubscriptionServiceProvider,
@@ -113,6 +114,7 @@ import { SearchRouter } from "./routers/search.router";
     operatorSubscriptionServiceProvider,
     promotionServiceProvider,
     addonServiceProvider,
+    billingServiceProvider,
     { provide: APP_GUARD, useClass: OperatorStepUpGuard },
   ],
 })

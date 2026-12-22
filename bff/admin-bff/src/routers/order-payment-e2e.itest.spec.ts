@@ -37,6 +37,8 @@ import {
 } from "@vxture/service-notification";
 import { OrdersRouter } from "./orders.router";
 import { AddonOrdersRouter } from "./addon-orders.router";
+// ⚠️ 跨层引用: Exercise the Billing transaction with the route contract.
+import { BillingService, PgBillingRepository } from "@vxture/service-billing";
 import { PaymentsRouter } from "./payments.router";
 import { CommercialRouter } from "./commercial.router";
 import { SubscriptionsRouter } from "./subscriptions.router";
@@ -312,7 +314,10 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     subscriptions.setCustomerNotifier(notifier);
     customerNotifier = notifier;
     orders = new OrdersRouter(pool, pool, orderService, promotion);
-    payments = new PaymentsRouter(pool, pool);
+    payments = new PaymentsRouter(
+      pool,
+      new BillingService(new PgBillingRepository(pool)),
+    );
     commercial = new CommercialRouter(pool, pool);
 
     // Fixtures: user + tenant + default workspace (sample seed is skipped
@@ -1826,7 +1831,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     ).rejects.toBeInstanceOf(ConflictException);
   }, 30_000);
 
-  describe("add-on order collections", () => {
+  describe("add-on orders and ledger collections", () => {
     const ledgerCaps = ["commerce:payment.settle", "commerce:payment.manage"];
     let consoleDb: Pool;
     let adminDb: Pool;
@@ -1842,7 +1847,10 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       addonOrders = new AddonOrdersRouter(
         new AddonService(new PgAddonRepository(adminDb)),
       );
-      ledger = new PaymentsRouter(adminDb, adminDb);
+      ledger = new PaymentsRouter(
+        adminDb,
+        new BillingService(new PgBillingRepository(adminDb)),
+      );
     });
 
     afterAll(async () => {
@@ -2021,7 +2029,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       ]);
     });
 
-    it("reconciles partial, exact and excess receipts across an independent invoice", async () => {
+    async function createIndependentInvoice() {
       const invoice = await pool.query<{ id: string }>(
         `insert into billing.invoices (
            tenant_id, bill_no, bill_cycle, cycle_start_date, cycle_end_date,
@@ -2039,6 +2047,11 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         );
         return payment.rows[0]!.id;
       }
+      return { invoiceId, addPayment };
+    }
+
+    it("reconciles partial, exact and excess receipts across an independent invoice", async () => {
+      const { invoiceId, addPayment } = await createIndependentInvoice();
       async function states() {
         const rows = await ledger.listPayments(req(ledgerCaps));
         return Object.fromEntries(
@@ -2084,6 +2097,85 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         [first]: "overpaid",
         [second]: "overpaid",
         [excess]: "overpaid",
+      });
+    });
+
+    it("records one receipt on concurrent verification and rejects a separate payment without moving money", async () => {
+      const { invoiceId, addPayment } = await createIndependentInvoice();
+      const settledId = await addPayment(5);
+      const rejectedId = await addPayment(10);
+      const verify = () => ledger.verifyPayment(req(ledgerCaps), settledId, {});
+      const results = await Promise.allSettled([verify(), verify()]);
+      expect(
+        results.filter((item) => item.status === "fulfilled"),
+      ).toHaveLength(1);
+      const duplicate = results.find((item) => item.status === "rejected");
+      expect(duplicate?.reason).toBeInstanceOf(BadRequestException);
+
+      await expect(
+        ledger.rejectPayment(req(ledgerCaps), rejectedId, {
+          remark: "  bank mismatch  ",
+        }),
+      ).resolves.toMatchObject({ paymentStatus: "failed" });
+
+      const facts = await pool.query(
+        `select i.bill_status, i.paid_amount::text,
+                p.actor_type, p.actor_id, p.operate_remark, p.closed_at is not null as closed,
+                p.transaction_id, (select count(*)::int from billing.transactions where bill_id = i.id) as receipts
+           from billing.invoices i join billing.payments p on p.bill_id = i.id
+          where i.id = $1 and p.id = $2`,
+        [invoiceId, rejectedId],
+      );
+      expect(facts.rows).toEqual([
+        {
+          bill_status: "partial",
+          paid_amount: "5.00",
+          actor_type: "operator",
+          actor_id: OPERATOR,
+          operate_remark: "bank mismatch",
+          closed: true,
+          transaction_id: null,
+          receipts: 1,
+        },
+      ]);
+    });
+
+    it("rolls back the receipt and payment when posting the invoice fails, then can retry", async () => {
+      const { invoiceId, addPayment } = await createIndependentInvoice();
+      const paymentId = await addPayment(15);
+      const verify = () => ledger.verifyPayment(req(ledgerCaps), paymentId, {});
+      await pool.query(
+        `alter table billing.invoices add constraint n08_ledger_test_invoice_posting
+           check (id <> ${escapeLiteral(invoiceId)} or paid_amount = 0) not valid`,
+      );
+      try {
+        await expect(verify()).rejects.toMatchObject({ code: "23514" });
+      } finally {
+        await pool.query(
+          "alter table billing.invoices drop constraint n08_ledger_test_invoice_posting",
+        );
+      }
+
+      const facts = await pool.query(
+        `select i.bill_status, i.paid_amount::text, p.pay_status, p.transaction_id,
+                (select count(*)::int from billing.transactions where bill_id = i.id) as receipts
+           from billing.invoices i join billing.payments p on p.bill_id = i.id
+          where i.id = $1 and p.id = $2`,
+        [invoiceId, paymentId],
+      );
+      expect(facts.rows).toEqual([
+        {
+          bill_status: "unpaid",
+          paid_amount: "0.00",
+          pay_status: "pending_verify",
+          transaction_id: null,
+          receipts: 0,
+        },
+      ]);
+      await expect(verify()).resolves.toMatchObject({
+        paymentStatus: "paid",
+        billPaidAmount: 15,
+        transactionId: expect.any(String),
       });
     });
   });
