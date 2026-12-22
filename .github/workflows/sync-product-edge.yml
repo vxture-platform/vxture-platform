@@ -58,7 +58,7 @@ jobs:
           key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
           passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          source: deploy/nginx/sites-enabled/registered-ruyin-products.conf,deploy/nginx/conf.d/05-agent-upstream.conf,deploy/nginx/templates/agents.vhost.template,deploy/nginx/sites-enabled/arda.vxture.com.conf,deploy/nginx/sites-enabled/karda.vxture.com.conf
+          source: deploy/nginx/sites-enabled/registered-ruyin-products.conf,deploy/nginx/conf.d/05-agent-upstream.conf,deploy/nginx/templates/agents.vhost.template,deploy/nginx/sites-enabled/arda.vxture.com.conf,deploy/nginx/sites-enabled/karda.vxture.com.conf,deploy/nginx/sites-enabled/beta-vxtpl.vxture.com.conf
           target: /tmp/vxture-edge-${{ github.run_id }}
       - name: Install with syntax validation and rollback
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
@@ -85,7 +85,7 @@ jobs:
             set +a
             test -n "${VX_WORKER02_TAILNET_IP:-}"
             files="conf.d/05-agent-upstream.conf conf.d/agents-upstream.map conf.d/product-edge-mode.active.inc sites-enabled/registered-ruyin-products.conf sites-enabled/agents.conf"
-            files="$files sites-enabled/arda.vxture.com.conf sites-enabled/karda.vxture.com.conf"
+            files="$files sites-enabled/arda.vxture.com.conf sites-enabled/karda.vxture.com.conf sites-enabled/beta-vxtpl.vxture.com.conf"
             for mode in "$root/conf.d/"product-edge-mode.*.inc; do
               [ ! -e "$mode" ] || files="$files conf.d/$(basename "$mode")"
             done
@@ -112,7 +112,7 @@ jobs:
             for retired_mode in "$root/conf.d/"product-edge-mode.*.inc; do
               [ ! -e "$retired_mode" ] || sudo rm -f -- "$retired_mode"
             done
-            for name in arda karda; do
+            for name in arda karda beta-vxtpl; do
               envsubst '${VX_WORKER02_TAILNET_IP}' < "$stage/deploy/nginx/sites-enabled/$name.vxture.com.conf" > "$stage/$name.rendered.conf"
               sudo install -m 0644 "$stage/$name.rendered.conf" "$root/sites-enabled/$name.vxture.com.conf"
             done
