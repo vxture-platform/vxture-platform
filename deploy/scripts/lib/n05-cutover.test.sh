@@ -19,7 +19,7 @@ printf 'SELECT 1;\n' > "$T/deploy/database/migrations/2026-12-16-subscription-ca
 printf 'SELECT 2;\n' > "$T/deploy/database/migrations/2026-12-17-other.sql"
 printf 'SELECT 3;\n' > "$T/deploy/database/migrations/2026-12-17-operator-subscription-renewal-idempotency.sql"
 printf 'SELECT 4;\n' > "$T/deploy/database/migrations/2026-12-17-subscription-operator-notice-outbox.sql"
-cp "$ROOT/database/migrations/2027-01-16-bounded-payment-and-rollup-roles.sql" "$T/deploy/database/migrations/"
+cp "$ROOT/database/migrations/"2027-01-{16-bounded-payment-and-rollup-roles,17-auth-operations-role-boundary}.sql "$T/deploy/database/migrations/"
 printf 'DATABASE_URL=fixture-secret-never-print\n' > "$T/runtime/secrets/platform.env"
 
 # ===========================================================================
@@ -47,6 +47,10 @@ role_grants() {
 }
 existing_grants() {
   printf 'existing|platform_svc\n'
+}
+auth_grants() {
+  printf 'keep|platform_svc\n'
+  if [[ "${1:-}" == original ]]; then printf 'remove|svc_auth_bff\n'; fi
 }
 id=$(printf 'a%.0s' {1..64})
 second=$(printf 'b%.0s' {1..64})
@@ -96,6 +100,18 @@ case "$1" in
       *'/evidence/rehearsal.sql'*)
         event rehearsal
         [[ "${FAIL_PHASE:-}" != rehearsal ]]
+        if [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
+          : > "$FIXTURE/auth-narrowed"
+        fi
+        ;;
+      *'/evidence/auth-rollback.sql'*)
+        event auth-rollback-rehearsal
+        [[ "${FAIL_PHASE:-}" != auth-rollback ]]
+        rm -f -- "$FIXTURE/auth-narrowed"
+        ;;
+      *'/evidence/auth-acl.sql'*)
+        if [[ -e "$FIXTURE/auth-narrowed" ]]; then auth_grants
+        else auth_grants original; fi
         ;;
       *'/evidence/verify.sql'*) : ;;
       *'/evidence/acl.sql'*) role_grants; existing_grants ;;
@@ -117,6 +133,10 @@ case "$1" in
           grep -Fxq '  \i /evidence/acl.sql' "$dest/backup.sql"
           cmp -s "$dest/rehearsal.sql" "$FIXTURE/deploy/database/migrations/$FIXTURE_MIGRATION"
           existing_grants > "$dest/source-acl.txt"
+        elif [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
+          grep -Fq "AS capture_auth_acl" "$dest/backup.sql"
+          cmp -s "$dest/rehearsal.sql" "$FIXTURE/deploy/database/migrations/$FIXTURE_MIGRATION"
+          auth_grants original > "$dest/source-auth-acl.txt"
         fi
         ;;
       *'--network none'*)
@@ -131,6 +151,8 @@ case "$1" in
         if [[ "$N05_CUTOVER_SCOPE" == bounded-payment-and-rollup-roles ]]; then
           grep -Fxq rehearsal "$FIXTURE/events"
           [[ "$MIGRATE_RESTORE_EVIDENCE" == "n08-cutover-$N05_RUN_ID.restore-receipt" ]]
+        elif [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
+          grep -Fxq auth-rollback-rehearsal "$FIXTURE/events"
         fi
         sql=$(cat)
         [[ "$(grep '^\\i /migrations/' <<<"$sql")" == "\\i /migrations/$FIXTURE_MIGRATION" ]] || exit 91
@@ -153,9 +175,17 @@ case "$1" in
             ;;
           *'N08_SCHEMA_AND_ACL_OK'*)
             event verify
-            grep -Fq 'N08_ROLE_ATTRIBUTES_OR_MEMBERSHIPS_MISMATCH' <<<"$sql"
+            if [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
+              grep -Fq N08_AUTH_OUT_OF_SCOPE_WRITE <<<"$sql"
+            else
+              grep -Fq 'N08_ROLE_ATTRIBUTES_OR_MEMBERSHIPS_MISMATCH' <<<"$sql"
+            fi
             [[ "${FAIL_PHASE:-}" != verify ]]
             echo N08_SCHEMA_AND_ACL_OK
+            ;;
+          *'column_targets(relation, name) AS ('*)
+            auth_grants
+            if [[ "${FAIL_PHASE:-}" == auth-acl ]]; then echo 'keep|unexpected_grant'; fi
             ;;
           *'WITH grants AS ('*)
             role_grants
@@ -223,7 +253,8 @@ printf 'ok - offline plan rejects an unknown scope and a hash from another scope
 
 run_case() {
   local phase=$1 number=$2 batch=N05
-  if [[ "$N05_CUTOVER_SCOPE" == bounded-payment-and-rollup-roles ]]; then batch=N08; fi
+  case "$N05_CUTOVER_SCOPE" in bounded-payment-and-rollup-roles|auth-operations-role-boundary) batch=N08 ;; esac
+  rm -f -- "$T/auth-narrowed"
   : > "$T/events"
   export N05_RUN_ID="$number-1" FAIL_PHASE="$phase"
   if bash "$SCRIPT" >"$T/output" 2>&1; then
@@ -242,10 +273,10 @@ run_case() {
       grep -Fxq "$batch cutover failed: existing services are not healthy" "$T/output"
       reject_events '^(stop-writers|backup|migrate|restart-writer)$'
       ;;
-    stop|drain|backup|restore|rehearsal)
+    stop|drain|backup|restore|rehearsal|auth-rollback)
       grep -Fxq restart-writer "$T/events"
       reject_events "^migrate$" ;;
-    migration|verify|count|acl|existing-acl)
+    migration|verify|count|acl|existing-acl|auth-acl)
       grep -Fxq migrate "$T/events"
       grep -Fxq restart-writer "$T/events"
       if grep -q "${batch}_MIGRATION_VERIFIED" "$T/output"; then exit 1; fi ;;
@@ -256,6 +287,9 @@ run_case() {
       grep -Fxq "${batch}_EXISTING_SERVICES_HEALTHY=10" "$T/output"
       if [[ "$batch" == N08 ]]; then
         cmp -s "$T/backups/n08-cutover-$N05_RUN_ID/expected-acl.txt" "$T/backups/n08-cutover-$N05_RUN_ID/after-acl.txt"
+      fi
+      if [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
+        grep -Fxq 'N08_AUTH_ACL_ROLLBACK_REHEARSED' "$T/output"
       fi
       ;;
   esac
@@ -330,3 +364,18 @@ run_case existing-acl 32
 run_case count 33
 run_case success 34
 run_interrupted 35
+
+export N05_CUTOVER_SCOPE=auth-operations-role-boundary
+export FIXTURE_MIGRATION=2027-01-17-auth-operations-role-boundary.sql
+bounded_hash=$MIGRATE_PLAN_SHA256
+MIGRATE_PLAN_SHA256=$(plan_hash)
+bash "$SCRIPT" --plan | grep -Fxq 'N08_MIGRATION_FILE=2027-01-17-auth-operations-role-boundary.sql'
+if MIGRATE_PLAN_SHA256="$bounded_hash" bash "$SCRIPT" --plan; then exit 1; fi
+run_case target 36
+run_case rehearsal 37
+run_case auth-rollback 38
+run_case migration 39
+run_case verify 40
+run_case auth-acl 41
+run_case success 42
+run_interrupted 43
