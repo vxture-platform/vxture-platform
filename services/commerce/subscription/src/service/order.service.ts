@@ -97,6 +97,14 @@ export interface FulfillResult {
   subscription: SubscriptionRecord;
 }
 
+type FulfillmentOutcome = FulfillResult & {
+  mode: OrderRecord["intent"] | null;
+};
+type FulfillmentFailure = {
+  error: unknown;
+  reason: "order_conflict" | "attempt_failed";
+};
+
 /**
  * 周期推进：到期日 = 起算日 + count 个 unit。**导出仅为可测**——它决定订阅到期日,
  * 算错直接影响收费与权益关断,而它此前一行都没被测到(2026-09-08 覆盖率清点)。
@@ -296,7 +304,6 @@ export function composeAutoRenewNotice(
 @Injectable()
 export class OrderService {
   private readonly logger = new Logger(OrderService.name);
-  private readonly reconcileFailures = new Map<string, number>();
   private static readonly RECONCILE_FAILURE_LIMIT = 3;
   /** 客户通知（P2-g）：装配处 setCustomerNotifier 注入；未注入 = 不发。 */
   private notifier: CustomerNotifier | null = null;
@@ -304,8 +311,6 @@ export class OrderService {
   private opsAlerter: OpsAlerter | null = null;
   /** 运营通告（2026-09-28 第二批）：装配处 setOpsNoticePort 注入；未注入 = 不写。 */
   private opsNotices: OpsNoticePort | null = null;
-  /** 自愈最后一次失败的原因，供放弃时报给运营（内存，随 reconcileFailures 同生命周期）。 */
-  private readonly reconcileLastError = new Map<string, string>();
 
   constructor(
     @Inject(PgOrderRepository) private readonly orders: PgOrderRepository,
@@ -927,235 +932,247 @@ export class OrderService {
    *  upgrade → 原订阅换版本 + 搬条款（周期 / 到期 / 实付）；原订阅不在用 → 退化为 new
    *  renew   → 原订阅 end = max(end, now) + 周期（到期族复活为 active）；已取消 → 退化为 new
    */
-  async fulfill(orderId: string, actor: OrderActor): Promise<FulfillResult> {
-    const outcome = await this.orders.withOrderTx(
+  async fulfill(
+    orderId: string,
+    actor: OrderActor & { manualRetry?: boolean },
+  ): Promise<FulfillResult> {
+    const attempt = await this.orders.withOrderTx(
       orderId,
-      async ({ client, order }) => {
-        if (order.status === "fulfilled" && order.subscriptionId) {
-          const subscription = await this.subscriptions.getSubscription(
-            order.subscriptionId,
-            client,
-          );
-          return { order, subscription, mode: null };
-        }
-        if (order.status !== "paid") {
-          throw new ConflictException("订单未收款，不能履约");
-        }
+      async ({ client, order }) =>
+        actor.actorType === "operator" &&
+        actor.manualRetry &&
+        order.status === "paid"
+          ? this.attemptFulfillmentTx(client, order, actor, null)
+          : { effect: await this.fulfillTx(client, order, actor) },
+    );
+    if ("error" in attempt) throw attempt.error;
+    return this.notifyFulfillment(attempt.effect);
+  }
 
-        await this.orders.lockFulfillmentWorkspace(order.workspaceId, client);
-        let subscription: SubscriptionRecord;
-        let mode = order.intent;
-        const from = order.fromSubscriptionId
-          ? await this.subscriptions.getSubscription(
-              order.fromSubscriptionId,
-              client,
-              true,
-            )
-          : null;
+  private async fulfillTx(
+    client: PoolClient,
+    order: OrderRecord,
+    actor: OrderActor,
+  ): Promise<FulfillmentOutcome> {
+    if (order.status === "fulfilled" && order.subscriptionId) {
+      const subscription = await this.subscriptions.getSubscription(
+        order.subscriptionId,
+        client,
+      );
+      return { order, subscription, mode: null };
+    }
+    if (order.status !== "paid") {
+      throw new ConflictException("订单未收款，不能履约");
+    }
 
-        // Payment and fulfillment may be separated by operator review or retries.
-        // Recheck direction without invalidating an already-applied version switch.
-        if (from) {
-          if (
-            from.tenantId !== order.tenantId ||
-            from.workspaceId !== order.workspaceId ||
-            from.status === "suspended"
-          ) {
-            throw new ConflictException(
-              "原订阅归属或状态已变化，不能继续开通此订单",
-            );
-          }
-          if (
-            from.planVersionId !== order.planVersionId &&
-            (mode === "renew" || mode === "upgrade")
-          ) {
-            const target = await this.orders.resolveRenewTarget(
-              from.planVersionId,
-              order.planVersionId,
-              client,
-            );
-            if (
-              !target?.sameProduct ||
-              (mode === "renew" && !target.samePlan) ||
-              (mode === "upgrade" &&
-                LIVE.has(from.status) &&
-                !isTierUpgrade(target.fromTier, target.toTier))
-            ) {
-              throw new ConflictException(
-                "原订阅套餐已变化，请核对订单后处理，不能重复开通或降档",
-              );
-            }
-          }
-        }
+    await this.orders.lockFulfillmentWorkspace(order.workspaceId, client);
+    let subscription: SubscriptionRecord;
+    let mode = order.intent;
+    const from = order.fromSubscriptionId
+      ? await this.subscriptions.getSubscription(
+          order.fromSubscriptionId,
+          client,
+          true,
+        )
+      : null;
 
-        if (mode === "upgrade" && from && LIVE.has(from.status)) {
-          if (from.planVersionId !== order.planVersionId) {
-            await this.subscriptions.upgradeSubscription(
-              from.id,
-              order.planVersionId,
-              actor.actorId ?? undefined,
-              actor.remark ?? `order ${order.orderNo}`,
-              client,
-            );
-          }
-          await this.orders.applySubscriptionTerms(
-            from.id,
-            {
-              mode: "upgrade",
-              cycleUnit: order.cycleUnit,
-              cycleCount: order.cycleCount,
-              payAmount: order.payableAmount,
-              orderId: order.id,
-            },
-            client,
-          );
-          await this.applyOrderAutoRenew(from, order, actor, client);
-          // 折抵溢出进预付款（幂等，按 order_no 去重）——放在订阅改完之后，钱的动作最后做。
-          if (Number(order.leftoverAmount) > 0) {
-            await this.orders.grantLeftoverToPrepaid(order, actor, client);
-          }
-          subscription = await this.subscriptions.getSubscription(
-            from.id,
-            client,
-          );
-          if (from.planVersionId === order.planVersionId) {
-            await this.subscriptions.notifyOrderTermsChanged(
-              subscription,
-              client,
-            );
-          }
-        } else if (mode === "renew" && from && RENEWABLE.has(from.status)) {
-          const now = new Date();
-          const base = from.endAt && from.endAt > now ? from.endAt : now;
-          const endAt = addCycle(base, order.cycleUnit, order.cycleCount);
-          await this.subscriptions.updateSubscription(
-            from.id,
-            {
-              ...(from.status === "active" ? {} : { status: "active" }),
-              expectedStatus: from.status,
-              endAt,
-              /* 续订 = 重新签一次，签的是现在在售的那一版（owner 2026-09-22）。不重钉的话
-           「小改开新版本」永远触达不到存量客户——那正是 owner 最初想改已发布套餐的
-           原因。跨版本那一步已在下单时要过客户确认。 */
-              ...(order.planVersionId !== from.planVersionId
-                ? { toPlanVersionId: order.planVersionId }
-                : {}),
-              operatorType: actor.actorType,
-              ...(actor.actorId ? { operatorId: actor.actorId } : {}),
-              operatorRemark: actor.remark ?? `renew order ${order.orderNo}`,
-            },
-            client,
-          );
-          await this.orders.applySubscriptionTerms(
-            from.id,
-            {
-              mode: "renew",
-              cycleUnit: order.cycleUnit,
-              cycleCount: order.cycleCount,
-              payAmount: order.payableAmount,
-              orderId: order.id,
-              /* 服务期重起才重锚配额周期。与上面算 `base` 是同一条判据，走 @shared 那一份，
-           因为 admin 的「续期确认」也要问同一个问题（owner 2026-09-26 决策）。 */
-              restartsPeriod: renewalRestartsPeriod(from.endAt ?? null, now),
-            },
-            client,
-          );
-          await this.applyOrderAutoRenew(from, order, actor, client);
-          subscription = await this.subscriptions.getSubscription(
-            from.id,
-            client,
-          );
-        } else {
-          mode = "new";
-          const now = new Date();
-          const endAt = addCycle(now, order.cycleUnit, order.cycleCount);
-          const price = Number(order.payableAmount);
-          // Adopt only the historical unclaimed live row, locked under the workspace
-          // acquisition lock. Newly interrupted attempts now roll back as one unit.
-          const orphan = await this.subscriptions.findUnclaimedLiveForProduct(
-            order.workspaceId,
-            order.planVersionId,
-            client,
-          );
-          if (orphan) {
-            if (
-              orphan.tenantId !== order.tenantId ||
-              orphan.workspaceId !== order.workspaceId
-            ) {
-              throw new ConflictException("待认领订阅归属不匹配");
-            }
-            this.logger.warn(
-              `fulfill ${order.orderNo}: adopting subscription ${orphan.id} left behind by an interrupted attempt`,
-            );
-            subscription = orphan;
-          } else {
-            await this.orders.assertNoOtherSubscription(
-              order.workspaceId,
-              order.planVersionId,
-              undefined,
-              client,
-            );
-            // 订阅↔订单的关联是 current_order_id（下面 applySubscriptionTerms 落）；
-            // subscriptions.order_no 已停写（product_330 P2）。
-            subscription = await this.subscriptions.createSubscription(
-              {
-                tenantId: order.tenantId,
-                workspaceId: order.workspaceId,
-                planVersionId: order.planVersionId,
-                cycleType: order.cycleUnit,
-                cycleCount: order.cycleCount,
-                startAt: now,
-                endAt,
-                // owner 2026-09-03：自动续费默认关，客户在订单确认页显式开启——按订单值写。
-                autoRenew: order.autoRenew,
-                payAmount: price,
-                currency: order.currency,
-                createdBy: order.createdById ?? actor.actorId ?? order.tenantId,
-                status: "active",
-                subscriptionKind: price > 0 ? "paid" : "free",
-                activationMethod: "offline_purchase",
-                createdByType: order.createdByType,
-              },
-              client,
-            );
-          }
-          await this.orders.applySubscriptionTerms(
-            subscription.id,
-            {
-              mode: "new",
-              cycleUnit: order.cycleUnit,
-              cycleCount: order.cycleCount,
-              payAmount: order.payableAmount,
-              orderId: order.id,
-            },
-            client,
-          );
-          subscription = await this.subscriptions.getSubscription(
-            subscription.id,
-            client,
+    // Payment and fulfillment may be separated by operator review or retries.
+    // Recheck direction without invalidating an already-applied version switch.
+    if (from) {
+      if (
+        from.tenantId !== order.tenantId ||
+        from.workspaceId !== order.workspaceId ||
+        from.status === "suspended"
+      ) {
+        throw new ConflictException(
+          "原订阅归属或状态已变化，不能继续开通此订单",
+        );
+      }
+      if (
+        from.planVersionId !== order.planVersionId &&
+        (mode === "renew" || mode === "upgrade")
+      ) {
+        const target = await this.orders.resolveRenewTarget(
+          from.planVersionId,
+          order.planVersionId,
+          client,
+        );
+        if (
+          !target?.sameProduct ||
+          (mode === "renew" && !target.samePlan) ||
+          (mode === "upgrade" &&
+            LIVE.has(from.status) &&
+            !isTierUpgrade(target.fromTier, target.toTier))
+        ) {
+          throw new ConflictException(
+            "原订阅套餐已变化，请核对订单后处理，不能重复开通或降档",
           );
         }
+      }
+    }
 
-        // A failed CAS must abort every effect of this fulfillment attempt.
-        const flipped = await this.orders.markFulfilled(
-          order.id,
-          subscription.id,
+    if (mode === "upgrade" && from && LIVE.has(from.status)) {
+      if (from.planVersionId !== order.planVersionId) {
+        await this.subscriptions.upgradeSubscription(
+          from.id,
+          order.planVersionId,
+          actor.actorId ?? undefined,
+          actor.remark ?? `order ${order.orderNo}`,
+          client,
+        );
+      }
+      await this.orders.applySubscriptionTerms(
+        from.id,
+        {
+          mode: "upgrade",
+          cycleUnit: order.cycleUnit,
+          cycleCount: order.cycleCount,
+          payAmount: order.payableAmount,
+          orderId: order.id,
+        },
+        client,
+      );
+      await this.applyOrderAutoRenew(from, order, actor, client);
+      // 折抵溢出进预付款（幂等，按 order_no 去重）——放在订阅改完之后，钱的动作最后做。
+      if (Number(order.leftoverAmount) > 0) {
+        await this.orders.grantLeftoverToPrepaid(order, actor, client);
+      }
+      subscription = await this.subscriptions.getSubscription(from.id, client);
+      if (from.planVersionId === order.planVersionId) {
+        await this.subscriptions.notifyOrderTermsChanged(subscription, client);
+      }
+    } else if (mode === "renew" && from && RENEWABLE.has(from.status)) {
+      const now = new Date();
+      const base = from.endAt && from.endAt > now ? from.endAt : now;
+      const endAt = addCycle(base, order.cycleUnit, order.cycleCount);
+      await this.subscriptions.updateSubscription(
+        from.id,
+        {
+          ...(from.status === "active" ? {} : { status: "active" }),
+          expectedStatus: from.status,
+          endAt,
+          /* 续订 = 重新签一次，签的是现在在售的那一版（owner 2026-09-22）。不重钉的话
+       「小改开新版本」永远触达不到存量客户——那正是 owner 最初想改已发布套餐的
+       原因。跨版本那一步已在下单时要过客户确认。 */
+          ...(order.planVersionId !== from.planVersionId
+            ? { toPlanVersionId: order.planVersionId }
+            : {}),
+          operatorType: actor.actorType,
+          ...(actor.actorId ? { operatorId: actor.actorId } : {}),
+          operatorRemark: actor.remark ?? `renew order ${order.orderNo}`,
+        },
+        client,
+      );
+      await this.orders.applySubscriptionTerms(
+        from.id,
+        {
+          mode: "renew",
+          cycleUnit: order.cycleUnit,
+          cycleCount: order.cycleCount,
+          payAmount: order.payableAmount,
+          orderId: order.id,
+          /* 服务期重起才重锚配额周期。与上面算 `base` 是同一条判据，走 @shared 那一份，
+       因为 admin 的「续期确认」也要问同一个问题（owner 2026-09-26 决策）。 */
+          restartsPeriod: renewalRestartsPeriod(from.endAt ?? null, now),
+        },
+        client,
+      );
+      await this.applyOrderAutoRenew(from, order, actor, client);
+      subscription = await this.subscriptions.getSubscription(from.id, client);
+    } else {
+      mode = "new";
+      const now = new Date();
+      const endAt = addCycle(now, order.cycleUnit, order.cycleCount);
+      const price = Number(order.payableAmount);
+      // Adopt only the historical unclaimed live row, locked under the workspace
+      // acquisition lock. Newly interrupted attempts now roll back as one unit.
+      const orphan = await this.subscriptions.findUnclaimedLiveForProduct(
+        order.workspaceId,
+        order.planVersionId,
+        client,
+      );
+      if (orphan) {
+        if (
+          orphan.tenantId !== order.tenantId ||
+          orphan.workspaceId !== order.workspaceId
+        ) {
+          throw new ConflictException("待认领订阅归属不匹配");
+        }
+        this.logger.warn(
+          `fulfill ${order.orderNo}: adopting subscription ${orphan.id} left behind by an interrupted attempt`,
+        );
+        subscription = orphan;
+      } else {
+        await this.orders.assertNoOtherSubscription(
+          order.workspaceId,
+          order.planVersionId,
+          undefined,
+          client,
+        );
+        // 订阅↔订单的关联是 current_order_id（下面 applySubscriptionTerms 落）；
+        // subscriptions.order_no 已停写（product_330 P2）。
+        subscription = await this.subscriptions.createSubscription(
           {
-            ...actor,
-            remark: actor.remark ?? `${mode} → subscription ${subscription.id}`,
+            tenantId: order.tenantId,
+            workspaceId: order.workspaceId,
+            planVersionId: order.planVersionId,
+            cycleType: order.cycleUnit,
+            cycleCount: order.cycleCount,
+            startAt: now,
+            endAt,
+            // owner 2026-09-03：自动续费默认关，客户在订单确认页显式开启——按订单值写。
+            autoRenew: order.autoRenew,
+            payAmount: price,
+            currency: order.currency,
+            createdBy: order.createdById ?? actor.actorId ?? order.tenantId,
+            status: "active",
+            subscriptionKind: price > 0 ? "paid" : "free",
+            activationMethod: "offline_purchase",
+            createdByType: order.createdByType,
           },
           client,
         );
-        const fresh = await this.orders.getById(order.id, client);
-        if (!fresh) throw new ConflictException("履约订单不存在");
-        if (!flipped) {
-          throw new ConflictException(
-            `订单 ${order.orderNo} 履约未落地：订单仍停在 ${fresh.status}，本次订阅变更将回滚`,
-          );
-        }
-        return { order: fresh, subscription, mode };
+      }
+      await this.orders.applySubscriptionTerms(
+        subscription.id,
+        {
+          mode: "new",
+          cycleUnit: order.cycleUnit,
+          cycleCount: order.cycleCount,
+          payAmount: order.payableAmount,
+          orderId: order.id,
+        },
+        client,
+      );
+      subscription = await this.subscriptions.getSubscription(
+        subscription.id,
+        client,
+      );
+    }
+
+    // A failed CAS must abort every effect of this fulfillment attempt.
+    const flipped = await this.orders.markFulfilled(
+      order.id,
+      subscription.id,
+      {
+        ...actor,
+        remark: actor.remark ?? `${mode} → subscription ${subscription.id}`,
       },
+      client,
     );
+    const fresh = await this.orders.getById(order.id, client);
+    if (!fresh) throw new ConflictException("履约订单不存在");
+    if (!flipped) {
+      throw new ConflictException(
+        `订单 ${order.orderNo} 履约未落地：订单仍停在 ${fresh.status}，本次订阅变更将回滚`,
+      );
+    }
+    return { order: fresh, subscription, mode };
+  }
+
+  private async notifyFulfillment(
+    outcome: FulfillmentOutcome,
+  ): Promise<FulfillResult> {
     if (outcome.mode === null)
       return { order: outcome.order, subscription: outcome.subscription };
     // Customer messaging is best-effort and may only observe committed fulfillment.
@@ -2435,63 +2452,114 @@ export class OrderService {
     return closed;
   }
 
-  /** 已收款未履约自愈（§4.3 duty 2）：连续失败 3 次停止自动重试，转人工。 */
+  /** Retry paid orders whose persisted backoff or operator handoff permits it. */
   async reconcileHungPaid(minAgeMinutes = 2, limit = 20): Promise<number> {
     const ids = await this.orders.findHungPaidIds(minAgeMinutes, limit);
+    const actor: OrderActor = {
+      actorType: "system",
+      actorId: null,
+      remark: "hung paid order self-heal",
+    };
     let healed = 0;
     for (const id of ids) {
-      const failures = this.reconcileFailures.get(id) ?? 0;
-      if (failures >= OrderService.RECONCILE_FAILURE_LIMIT) {
-        this.logger.warn(
-          `reconcile: order ${id} exceeded ${failures} failures — auto-retry stopped, operator action required`,
-        );
-        // 放弃状态是**持续**的：这条分支每 tick 都会走到，所以每 tick 都报一次，
-        // 由告警侧的 4h 静默窗口收敛。不只在「刚放弃」那一刻报——进程重启会清空
-        // reconcileFailures，那个瞬间没人接得住（#231 的病根就是「只报一次、漏看就没了」）。
-        await this.reportGaveUp(id, failures);
-        continue;
-      }
       try {
-        await this.fulfill(id, {
-          actorType: "system",
-          actorId: null,
-          remark: "hung paid order self-heal",
-        });
-        healed += 1;
-        this.reconcileFailures.delete(id);
-        this.reconcileLastError.delete(id);
-      } catch (err) {
-        this.reconcileFailures.set(id, failures + 1);
-        this.reconcileLastError.set(id, String(err));
-        this.logger.error(
-          `reconcile: order ${id} failed (${failures + 1}/${OrderService.RECONCILE_FAILURE_LIMIT}) — ${String(err)}`,
+        const result = await this.orders.withOrderTx(
+          id,
+          async ({ client, order }) => {
+            if (order.status !== "paid") return null;
+            const attempts = await this.orders.getFulfillmentRetryAttemptsTx(
+              client,
+              id,
+              minAgeMinutes,
+            );
+            if (attempts === null) return null;
+            const attempt = await this.attemptFulfillmentTx(
+              client,
+              order,
+              actor,
+              attempts + 1,
+            );
+            return { order, attempt, attempts: attempts + 1 };
+          },
         );
-        // 撞到上限的这一次就报，别等下一个 tick——单据已经彻底不动了。
-        if (failures + 1 >= OrderService.RECONCILE_FAILURE_LIMIT) {
-          await this.reportGaveUp(id, failures + 1);
+        if (!result) continue;
+        if ("error" in result.attempt) {
+          this.logger.error(
+            `reconcile: order ${id} failed on attempt ${result.attempts} — ${String(result.attempt.error)}`,
+          );
+          if (result.attempts >= OrderService.RECONCILE_FAILURE_LIMIT)
+            await this.reportGaveUp(
+              result.order,
+              result.attempts,
+              result.attempt.reason,
+            );
+        } else {
+          await this.notifyFulfillment(result.attempt.effect);
+          healed += 1;
         }
+      } catch (error) {
+        this.logger.error(
+          `reconcile: order ${id} recovery transaction failed — ${String(error)}`,
+        );
       }
     }
     return healed;
   }
 
-  /**
-   * 自愈放弃 → 报运营（#231）。best-effort：告警本身失败只记日志，
-   * 绝不能让它把 reconcile 这一轮打断——后面还有别的单等着自愈。
-   */
-  private async reportGaveUp(orderId: string, attempts: number): Promise<void> {
+  /** Retain the order lock while rolling back effects and recording the failure. */
+  private async attemptFulfillmentTx(
+    client: PoolClient,
+    order: OrderRecord,
+    actor: OrderActor,
+    attempts: number | null,
+  ): Promise<{ effect: FulfillmentOutcome } | FulfillmentFailure> {
+    await client.query("savepoint fulfillment_effect");
+    try {
+      return { effect: await this.fulfillTx(client, order, actor) };
+    } catch (error) {
+      await client.query("rollback to savepoint fulfillment_effect");
+      const reason =
+        error instanceof ConflictException
+          ? "order_conflict"
+          : "attempt_failed";
+      const eventType =
+        attempts === null
+          ? "fulfillment_manual_failed"
+          : attempts >= OrderService.RECONCILE_FAILURE_LIMIT
+            ? "fulfillment_manual_required"
+            : "fulfillment_retry_failed";
+      await this.orders.insertEventTx(client, {
+        orderId: order.id,
+        eventType,
+        fromStatus: "paid",
+        toStatus: "paid",
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        clientIp: actor.clientIp ?? null,
+        remark: reason,
+        occurredAtStatementTime: true,
+      });
+      return { error, reason };
+    }
+  }
+
+  /** Alert on handoff after the durable order event has committed. */
+  private async reportGaveUp(
+    order: OrderRecord,
+    attempts: number,
+    reason: string,
+  ): Promise<void> {
     if (!this.opsAlerter) return;
     try {
-      const order = await this.getOrder(orderId);
       await this.opsAlerter.orderSelfHealGaveUp({
-        orderId,
+        orderId: order.id,
         orderNo: order.orderNo,
         attempts,
-        lastError: this.reconcileLastError.get(orderId) ?? null,
+        lastError: reason,
       });
     } catch (err) {
       this.logger.warn(
-        `reconcile: order ${orderId} 放弃告警发送失败 — ${String(err)}`,
+        `reconcile: order ${order.id} handoff alert failed — ${String(err)}`,
       );
     }
   }

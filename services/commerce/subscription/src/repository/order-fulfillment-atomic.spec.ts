@@ -114,6 +114,7 @@ function build(intent: OrderIntent) {
   };
   let pending: State | null = null;
   let prior: State | null = null;
+  let fulfillmentSavepoint: State | null = null;
   const commands: string[] = [];
   const faults = {
     sql: "",
@@ -137,6 +138,17 @@ function build(intent: OrderIntent) {
       return copyRows([]);
     }
     if (!pending) throw new Error("query outside transaction");
+    if (sql === "savepoint fulfillment_effect") {
+      fulfillmentSavepoint = structuredClone(pending);
+      return copyRows([]);
+    }
+    if (sql === "rollback to savepoint fulfillment_effect") {
+      if (!fulfillmentSavepoint)
+        throw new Error("missing fulfillment savepoint");
+      pending = fulfillmentSavepoint;
+      fulfillmentSavepoint = null;
+      return copyRows([]);
+    }
     if (sql === "rollback") {
       pending = null;
       return copyRows([]);
@@ -720,6 +732,34 @@ describe("fulfillment edge and legacy transaction ownership", () => {
 // Same-version terms, prior sources and caller-owned early-return boundaries.
 // ============================================================================
 describe("order terms and source edge cases", () => {
+  it("commits the manual attempt result after rolling back its entitlement effects", async () => {
+    const h = build("upgrade");
+    const before = structuredClone(h.state());
+    h.faults.delivery = 1;
+    await expect(
+      h.service.fulfill("order-1", {
+        actorType: "operator",
+        actorId: "operator-1",
+        manualRetry: true,
+      }),
+    ).rejects.toThrow("outbox unavailable");
+    expect({ ...h.state(), events: [] }).toEqual(before);
+    expect(h.state().events).toEqual([
+      [
+        "order-1",
+        "fulfillment_manual_failed",
+        "paid",
+        "paid",
+        "operator",
+        "operator-1",
+        "attempt_failed",
+        null,
+        true,
+      ],
+    ]);
+    expect(h.commands.at(-1)).toBe("commit");
+    expect(h.notify).not.toHaveBeenCalled();
+  });
   it("queues one required refresh when an upgrade is already on the ordered version", async () => {
     const h = build("upgrade");
     h.mutate((s) => {

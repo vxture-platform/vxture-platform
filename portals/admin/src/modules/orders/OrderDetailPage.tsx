@@ -376,6 +376,15 @@ function timelineSentence(event: OrderOperationEvent, ctx: TimelineContext) {
           })
         : tPage("timeline.order.fulfilled", { code: order.orderNo });
     }
+    case "fulfillment_retry_failed":
+    case "fulfillment_manual_required":
+    case "fulfillment_manual_failed": {
+      const reason =
+        remark === "order_conflict"
+          ? tPage("task.fulfillmentOrderConflict")
+          : tPage("task.fulfillmentAttemptFailed");
+      return tPage(`timeline.order.${event.kind}`, { actor, reason });
+    }
     case "cancelled":
       if (event.actorType === "customer") {
         return remark
@@ -706,11 +715,27 @@ function OrderTaskCard({
         title = tPage("task.title.pending_verify", { amount });
         body = tPage("task.body.pending_verify");
         break;
-      case "paid_unprovisioned":
-        tone = "info";
-        title = tPage("task.title.paid_unprovisioned");
-        body = tPage("task.body.paid_unprovisioned");
+      case "paid_unprovisioned": {
+        const handoff = order.operationTimeline.find(
+          (event) => event.kind === "fulfillment_manual_required",
+        );
+        tone = handoff ? "warning" : "info";
+        title = tPage(
+          handoff
+            ? "task.title.fulfillmentManual"
+            : "task.title.paid_unprovisioned",
+        );
+        body = handoff
+          ? tPage("task.body.fulfillmentManual", {
+              reason: tPage(
+                handoff.remark === "order_conflict"
+                  ? "task.fulfillmentOrderConflict"
+                  : "task.fulfillmentAttemptFailed",
+              ),
+            })
+          : tPage("task.body.paid_unprovisioned");
         break;
+      }
       case "partial_pending":
         tone = "warning";
         title = tPage("task.title.partial_pending");
@@ -1698,6 +1723,9 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
           ? error.message
           : tPage("feedback.retryProvisionFailed"),
       );
+      const fresh = await fetchOrderOperation(order.id).catch(() => null);
+      if (fresh)
+        setOrder((current) => (current?.id === fresh.id ? fresh : current));
     } finally {
       setSubmittingPayment(false);
     }

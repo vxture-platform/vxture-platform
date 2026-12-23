@@ -156,6 +156,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
   async function mkVoucher(
     kind: "discount" | "credit_voucher",
     effect: Record<string, unknown>,
+    returnPolicy?: "full_reversal_only",
   ): Promise<{ batchId: string; voucherId: string }> {
     const { batchId } = await commercial.createVoucherBatch(req(CAPS_PROMO), {
       idempotencyKey: randomUUID(),
@@ -163,6 +164,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       kind,
       name: `e2e ${kind} ${Date.now()}-${Math.random().toFixed(6)}`,
       effect,
+      ...(returnPolicy ? { returnPolicy } : {}),
       totalCount: 10,
       perUserLimit: 10,
       validFrom: new Date(Date.now() - 60_000).toISOString(),
@@ -264,6 +266,34 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         where order_id = $1 and event_type = $2 order by created_at asc`,
       [orderId, type],
     );
+  }
+
+  function buildOrderWorker(connection: Pool) {
+    const repository = new PgOrderRepository(connection);
+    const subscriptions = new PgSubscriptionRepository(connection);
+    const provisioner = new ProvisioningService(
+      new PgProvisioningRepository(connection),
+      {
+        maxAttempts: 1,
+        backoffBaseSec: 1,
+        backoffCapSec: 1,
+        leaseSeconds: 1,
+        batchSize: 1,
+        timeoutMs: 1000,
+      },
+      { resolve: () => null },
+      { deliveryFailed: () => {} },
+    );
+    const promotionService = new PromotionService(
+      new PgPromotionRepository(connection),
+    );
+    const service = new OrderService(
+      repository,
+      subscriptions,
+      new SubscriptionService(subscriptions, provisioner),
+      promotionService,
+    );
+    return { repository, service, promotionService };
   }
 
   beforeAll(async () => {
@@ -607,26 +637,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       ]);
       expect((await orderEvents(orderId, "fulfilled")).rows).toHaveLength(0);
 
-      const subscriptions = new PgSubscriptionRepository(workerPool);
-      const provisioner = new ProvisioningService(
-        new PgProvisioningRepository(workerPool),
-        {
-          maxAttempts: 1,
-          backoffBaseSec: 1,
-          backoffCapSec: 1,
-          leaseSeconds: 1,
-          batchSize: 1,
-          timeoutMs: 1000,
-        },
-        { resolve: () => null },
-        { deliveryFailed: () => {} },
-      );
-      const worker = new OrderService(
-        new PgOrderRepository(workerPool),
-        subscriptions,
-        new SubscriptionService(subscriptions, provisioner),
-        new PromotionService(new PgPromotionRepository(workerPool)),
-      );
+      const { service: worker } = buildOrderWorker(workerPool);
       await worker.reconcileHungPaid(0, 50);
       const recovered = await orderFacts(orderId);
       expect(recovered).toMatchObject({
@@ -644,6 +655,159 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       expect(await readSettlement()).toEqual(settlement);
     } finally {
       await Promise.all([operatorPool.end(), workerPool.end()]);
+    }
+  }, 30_000);
+
+  it("keeps the automatic handoff across restarts and reuses Admin fulfillment without recollecting payment", async () => {
+    const orderId = await mkOrder(150);
+    const voucher = await mkVoucher("credit_voucher", { amount_cents: 5000 });
+    const operator = new Pool({
+      connectionString: DB,
+      options: "-c role=svc_admin_bff",
+    });
+    const backend = new Pool({
+      connectionString: DB,
+      options: "-c role=svc_platform_api",
+    });
+    const approval = req(CAPS_SETTLE);
+    const initial = buildOrderWorker(operator);
+    const admin = new OrdersRouter(
+      operator,
+      operator,
+      initial.service,
+      initial.promotionService,
+    );
+    const fault = new Error("controlled failure after entitlement writes");
+    const fail = (worker: ReturnType<typeof buildOrderWorker>) =>
+      vi.spyOn(worker.repository, "markFulfilled").mockRejectedValue(fault);
+    const settleWithoutFulfillment = async (id: string, cash: number) => {
+      const interrupted = vi
+        .spyOn(initial.service, "fulfill")
+        .mockRejectedValueOnce(fault);
+      try {
+        await expect(
+          admin.confirmOfflinePayment(approval, id, CONFIRM(cash)),
+        ).rejects.toThrow(fault.message);
+      } finally {
+        interrupted.mockRestore();
+      }
+    };
+    try {
+      await orderService.declarePayment({
+        orderId,
+        tenantId,
+        userId,
+        payChannel: "bank_transfer",
+        creditVoucherId: voucher.voucherId,
+      });
+      await settleWithoutFulfillment(orderId, 100);
+      const before = await orderFacts(orderId);
+      expect(before).toMatchObject({
+        orderStatus: "paid",
+        subscriptionId: null,
+      });
+
+      const first = buildOrderWorker(backend);
+      const second = buildOrderWorker(backend);
+      const selected = await first.repository.findHungPaidIds(0, 20);
+      expect(selected).toContain(orderId);
+      const firstFault = fail(first);
+      const secondFault = fail(second);
+      vi.spyOn(first.repository, "findHungPaidIds").mockResolvedValueOnce([
+        orderId,
+      ]);
+      vi.spyOn(second.repository, "findHungPaidIds").mockResolvedValueOnce([
+        orderId,
+      ]);
+      expect(
+        await Promise.all([
+          first.service.reconcileHungPaid(0),
+          second.service.reconcileHungPaid(0),
+        ]),
+      ).toEqual([0, 0]);
+      expect(firstFault.mock.calls.length + secondFault.mock.calls.length).toBe(
+        1,
+      );
+      expect(
+        (await orderEvents(orderId, "fulfillment_retry_failed")).rows,
+      ).toHaveLength(1);
+
+      const ageRetryEvents = () =>
+        pool.query(
+          `update billing.order_events set created_at = statement_timestamp() - interval '5 minutes'
+          where order_id=$1 and event_type='fulfillment_retry_failed'`,
+          [orderId],
+        );
+      const restarted = buildOrderWorker(backend);
+      expect(await restarted.repository.findHungPaidIds(0, 20)).not.toContain(
+        orderId,
+      );
+      await ageRetryEvents();
+      fail(restarted);
+      expect(await restarted.service.reconcileHungPaid(0)).toBe(0);
+      await ageRetryEvents();
+      const third = buildOrderWorker(backend);
+      fail(third);
+      expect(await third.service.reconcileHungPaid(0)).toBe(0);
+      expect(
+        (await orderEvents(orderId, "fulfillment_retry_failed")).rows,
+      ).toHaveLength(2);
+      expect(
+        (await orderEvents(orderId, "fulfillment_manual_required")).rows,
+      ).toEqual([{ actor_type: "system", remark: "attempt_failed" }]);
+      expect(await orderFacts(orderId)).toEqual(before);
+
+      const next = await mkOrder(50);
+      await declare(next);
+      await settleWithoutFulfillment(next, 50);
+      const healthy = buildOrderWorker(backend);
+      expect(await healthy.repository.findHungPaidIds(0, 1)).toEqual([next]);
+      expect(await healthy.service.reconcileHungPaid(0, 1)).toBe(1);
+      expect((await orderFacts(next)).orderStatus).toBe("fulfilled");
+      const manualFault = fail(initial);
+      await expect(
+        admin.confirmOfflinePayment(approval, orderId, CONFIRM(0)),
+      ).rejects.toThrow(fault.message);
+      manualFault.mockRestore();
+      const pending = await admin.getOrder(approval, orderId);
+      expect(pending?.operationTimeline).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "fulfillment_manual_required",
+            remark: "attempt_failed",
+          }),
+          expect.objectContaining({
+            kind: "fulfillment_manual_failed",
+            actorType: "operator",
+          }),
+        ]),
+      );
+      const completed = await admin.confirmOfflinePayment(
+        approval,
+        orderId,
+        CONFIRM(0),
+      );
+      expect(completed.orderStatus).toBe("confirmed");
+      expect(await healthy.service.reconcileHungPaid(0)).toBe(0);
+      expect((await orderEvents(orderId, "fulfilled")).rows).toHaveLength(1);
+      expect(
+        (await orderEvents(orderId, "payment_confirmed")).rows,
+      ).toHaveLength(1);
+      const after = await orderFacts(orderId);
+      expect(after).toMatchObject({
+        invoice: before.invoice,
+        legs: before.legs,
+        subStatus: "active",
+      });
+      const { rows } = await pool.query(
+        `select (select count(*)::int from billing.transactions where bill_id=$1 and trade_type='adjust' and amount=100) as cash,
+                (select count(*)::int from promotion.voucher_redemptions where voucher_id=$2) as vouchers,
+                (select count(*)::int from metering.subscriptions where current_order_id=$3) as entitlements`,
+        [before.invoice!.id, voucher.voucherId, orderId],
+      );
+      expect(rows).toEqual([{ cash: 1, vouchers: 1, entitlements: 1 }]);
+    } finally {
+      await Promise.all([operator.end(), backend.end()]);
     }
   }, 30_000);
 
@@ -1486,12 +1650,17 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
 
     afterAll(async () => adminDb.end());
 
-    async function approvedRefund(useVoucher = false) {
+    async function approvedRefund(
+      useVoucher = false,
+      returnPolicy?: "full_reversal_only",
+    ) {
       const orderId = await mkOrder(300);
       if (useVoucher) {
-        const credit = await mkVoucher("credit_voucher", {
-          amount_cents: 10000,
-        });
+        const credit = await mkVoucher(
+          "credit_voucher",
+          { amount_cents: 10000 },
+          returnPolicy,
+        );
         await orderService.declarePayment({
           orderId,
           tenantId,
@@ -1517,6 +1686,78 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       );
       return { orderId, approved, requested };
     }
+
+    it("recovers voucher and entitlement effects after cash refund without repeating any leg", async () => {
+      const { orderId, approved, requested } = await approvedRefund(
+        true,
+        "full_reversal_only",
+      );
+      const subscriptionId = (await orderFacts(orderId)).subscriptionId;
+      expect(subscriptionId).toBeTruthy();
+      const interrupted = vi
+        .spyOn(subscriptionsService, "cancelSubscription")
+        .mockRejectedValueOnce(
+          new Error("controlled interruption after cash refund committed"),
+        );
+      try {
+        const done = await adminOrders.executeRefund(
+          req(CAPS_SETTLE),
+          orderId,
+          {
+            ...refundBody(approved),
+            transfer: payout(),
+          },
+        );
+        expect(done.refund?.refundStatus).toBe("success");
+        expect(interrupted).toHaveBeenCalledTimes(1);
+      } finally {
+        interrupted.mockRestore();
+      }
+      expect(await orderFacts(orderId)).toMatchObject({
+        orderStatus: "refunded",
+        subStatus: "active",
+      });
+      const compensation = () =>
+        pool.query(
+          `select status, replacement_voucher_id from promotion.voucher_compensations
+          where order_id=$1 and compensation_type='refund_replacement'`,
+          [orderId],
+        );
+      expect((await compensation()).rows).toEqual([
+        { status: "pending", replacement_voucher_id: null },
+      ]);
+      const backend = new Pool({
+        connectionString: DB,
+        options: "-c role=svc_platform_api",
+      });
+      try {
+        const first = buildOrderWorker(backend);
+        const second = buildOrderWorker(backend);
+        const recovered = await Promise.all([
+          first.service.reconcileRefundSettlements(),
+          second.service.reconcileRefundSettlements(),
+        ]);
+        expect(recovered.reduce((total, count) => total + count, 0)).toBe(1);
+        expect(
+          await buildOrderWorker(backend).service.reconcileRefundSettlements(),
+        ).toBe(0);
+      } finally {
+        await backend.end();
+      }
+      expect(await orderFacts(orderId)).toMatchObject({
+        orderStatus: "refunded",
+        subStatus: "cancelled",
+      });
+      expect((await compensation()).rows).toEqual([
+        { status: "completed", replacement_voucher_id: expect.any(String) },
+      ]);
+      const { rows } = await pool.query(
+        `select (select count(*)::int from billing.transactions where related_no=$1 and trade_type='refund') as cash,
+                (select count(*)::int from metering.subscription_histories where subscription_id=$2 and to_status='cancelled') as cancellations`,
+        [requested.refundNo, subscriptionId],
+      );
+      expect(rows).toEqual([{ cash: 1, cancellations: 1 }]);
+    }, 30_000);
 
     it("commits one cash reversal for concurrent confirmations of a cash and voucher order", async () => {
       const { orderId, approved, requested } = await approvedRefund(true);

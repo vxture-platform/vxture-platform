@@ -74,6 +74,21 @@ interface OrderRow {
   updated_at: Date;
 }
 
+// Use the same eligibility predicate in the scan and after locking the order.
+const FULFILLMENT_RETRY_STATE = `
+  select count(*) filter (where e.event_type = 'fulfillment_retry_failed')::int as attempts,
+         max(e.created_at) as last_failed_at,
+         coalesce(bool_or(e.event_type = 'fulfillment_manual_required'), false) as manual_required
+    from billing.order_events e
+   where e.order_id = o.id
+     and e.event_type in ('fulfillment_retry_failed', 'fulfillment_manual_required')`;
+
+const FULFILLMENT_RETRY_DUE = `o.status = 'paid'
+  and coalesce(o.paid_at, o.updated_at) + make_interval(mins => $1) <= statement_timestamp()
+  and not recovery.manual_required
+  and (recovery.last_failed_at is null or
+       recovery.last_failed_at + make_interval(mins => recovery.attempts) <= statement_timestamp())`;
+
 interface AutoRenewCandidateRow {
   id: string;
   tenant_id: string;
@@ -2582,20 +2597,35 @@ export class PgOrderRepository {
     return res.rows.map((r) => r.id);
   }
 
-  /** 已收款未履约（paid 停留超过 minAge 分钟）→ reconcile 候选。 */
+  /** Find paid orders due for an automatic fulfillment attempt. */
   async findHungPaidIds(
     minAgeMinutes: number,
     limit: number,
   ): Promise<string[]> {
     const res = await this.pool.query<{ id: string }>(
       `select o.id from billing.orders o
-        where o.status = 'paid'
-          and coalesce(o.paid_at, o.updated_at) + make_interval(mins => $1) <= now()
-        order by o.created_at asc
+        cross join lateral (${FULFILLMENT_RETRY_STATE}) recovery
+        where ${FULFILLMENT_RETRY_DUE}
+        order by o.created_at, o.id
         limit $2`,
       [minAgeMinutes, limit],
     );
     return res.rows.map((r) => r.id);
+  }
+
+  /** Recheck eligibility with the order row locked before attempting any effects. */
+  async getFulfillmentRetryAttemptsTx(
+    client: PoolClient,
+    orderId: string,
+    minAgeMinutes: number,
+  ): Promise<number | null> {
+    const result = await client.query<{ attempts: number }>(
+      `select recovery.attempts from billing.orders o
+        cross join lateral (${FULFILLMENT_RETRY_STATE}) recovery
+        where o.id = $2 and ${FULFILLMENT_RETRY_DUE}`,
+      [minAgeMinutes, orderId],
+    );
+    return result.rows[0]?.attempts ?? null;
   }
 
   async insertEventTx(
@@ -2609,12 +2639,14 @@ export class PgOrderRepository {
       actorId: string | null;
       remark?: string | null;
       clientIp?: string | null;
+      occurredAtStatementTime?: boolean;
     },
   ): Promise<void> {
     await client.query(
       `insert into billing.order_events (
          order_id, event_type, from_status, to_status, actor_type, actor_id, remark, client_ip, created_at
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8, now())`,
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8,
+         case when $9 then statement_timestamp() else now() end)`,
       [
         input.orderId,
         input.eventType,
@@ -2624,6 +2656,7 @@ export class PgOrderRepository {
         input.actorId,
         input.remark ?? null,
         input.clientIp ?? null,
+        input.occurredAtStatementTime ?? false,
       ],
     );
   }
