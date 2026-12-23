@@ -212,6 +212,15 @@ WITH namespaces AS (
     FROM namespaces n CROSS JOIN pg_roles role
     WHERE role.rolname IN ('svc_billing_settlement','svc_usage_rollup')
   UNION ALL
+  SELECT 'default-rights:'||owner_role.rolname||':'||n.nspname||':'||acl.privilege_type,
+    jsonb_build_object('grantable',acl.is_grantable)
+    FROM pg_default_acl d
+    JOIN namespaces n ON n.oid=d.defaclnamespace
+    JOIN pg_roles owner_role ON owner_role.oid=d.defaclrole
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+    JOIN pg_roles target ON target.oid=acl.grantee AND target.rolname='svc_auth_bff'
+    WHERE d.defaclobjtype='r' AND n.nspname IN ('metering','provisioning')
+  UNION ALL
   SELECT 'rights:'||role.rolname||':'||r.nspname||'.'||r.relname,
     jsonb_build_object('select',has_table_privilege(role.oid,r.oid,'SELECT'),
       'insert',has_table_privilege(role.oid,r.oid,'INSERT'),'update',has_table_privilege(role.oid,r.oid,'UPDATE'),

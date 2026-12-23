@@ -27,6 +27,8 @@ import {
 } from "@vxture/service-iam";
 import { OidcKeyService } from "../oidc/oidc-key.service";
 import { OidcService } from "../oidc/oidc.service";
+import { TokenExchangeService } from "../oidc/token-exchange.service";
+import { OPERATIONS_PG_POOL } from "../operations.pool";
 import { ProductOperationsRouter } from "./product-operations.router";
 
 // ============================================================================
@@ -35,6 +37,7 @@ import { ProductOperationsRouter } from "./product-operations.router";
 const url = process.env.PRODUCT_OPERATIONS_TEST_URL;
 describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
   let app: INestApplication, pool: Pool, base: string, keys: OidcKeyService;
+  let operationsPool: Pool;
   const product = randomUUID(),
     otherProduct = randomUUID(),
     employee = randomUUID(),
@@ -83,6 +86,11 @@ describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
     if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(url!).hostname))
       throw new Error("Loopback database required");
     pool = new Pool({ connectionString: url, max: 8 });
+    operationsPool = new Pool({
+      connectionString: url,
+      options: "-c role=svc_auth_bff",
+      max: 4,
+    });
     const role = randomUUID();
     await pool.query(
       `INSERT INTO admin.operator_role(id,role_code,role_name,role_name_key,created_by)
@@ -173,6 +181,7 @@ describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
       controllers: [ProductOperationsRouter],
       providers: [
         { provide: "COMMERCE_PG_POOL", useValue: pool },
+        { provide: OPERATIONS_PG_POOL, useValue: operationsPool },
         { provide: PgOidcClientRepository, useValue: clients },
         { provide: OidcKeyService, useValue: keys },
         { provide: OidcService, useValue: oidc },
@@ -185,7 +194,7 @@ describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
   }, 30000);
   afterAll(async () => {
     await app?.close();
-    await pool?.end();
+    await Promise.all([pool?.end(), operationsPool?.end()]);
   });
 
   // ==========================================================================
@@ -449,6 +458,73 @@ describe.skipIf(!url)("product operations HTTP + RS256 + PostgreSQL", () => {
         ).status,
       ).toBe(401);
   });
+  it("exchanges and replays an operations ticket through the scoped database pool", async () => {
+    await pool.query(
+      "INSERT INTO admin.product_operations(product_id,enabled) VALUES($1,true)",
+      [otherProduct],
+    );
+    await pool.query(
+      "INSERT INTO admin.product_operations_members(product_id,operator_id,role) VALUES($1,$2,'owner')",
+      [otherProduct, employee],
+    );
+    await pool.query(
+      "INSERT INTO admin.operations_execution_profiles(client_id,enabled,audiences) VALUES($1,true,ARRAY[$2]::text[])",
+      [other, platform],
+    );
+    await pool.query(
+      "INSERT INTO admin.operations_provider_profiles(audience,enabled) VALUES($1,true)",
+      [platform],
+    );
+    await pool.query(
+      `WITH account AS (
+          INSERT INTO metering.cost_accounts(account_type,display_name)
+          VALUES('platform','Auth operations exchange') RETURNING id
+        ), subject AS (
+          INSERT INTO metering.cost_subjects(kind,product_id,environment,enabled)
+          VALUES('product_operations',$1,'stable',true) RETURNING id
+        )
+        INSERT INTO metering.cost_subject_account_bindings(subject_id,account_id,effective_from,actor_id,reason)
+        SELECT subject.id,account.id,now(),$2,'Auth operations exchange' FROM subject,account`,
+      [otherProduct, employee],
+    );
+
+    const exchange = new TokenExchangeService(pool, keys, operationsPool);
+    const caller = {
+      clientId: other,
+      productCode: "http-" + otherProduct.slice(0, 8),
+    };
+    const operator = { operatorId: employee, sessionId: randomUUID() };
+    const request = {
+      taskId: "auth-boundary",
+      runId: randomUUID(),
+      callId: randomUUID(),
+      audience: platform,
+      subjectToken: undefined,
+      workspaceId: undefined,
+      orgId: undefined,
+    };
+    const checkSession = async () => {};
+    const issued = await exchange.exchangeOperations(
+      caller,
+      request,
+      operator,
+      checkSession,
+    );
+    const replay = await exchange.exchangeOperations(
+      caller,
+      request,
+      operator,
+      checkSession,
+    );
+    expect(issued.executionId).toBeTruthy();
+    expect(replay.executionId).toBe(issued.executionId);
+    expect(keys.verify(issued.accessToken)).toMatchObject({
+      aud: platform,
+      execution_id: issued.executionId,
+      purpose: "product_operations",
+    });
+  });
+
   it("fails closed immediately after the employee is disabled", async () => {
     await pool.query(
       "UPDATE admin.operator_account SET status='disabled' WHERE id=$1",
