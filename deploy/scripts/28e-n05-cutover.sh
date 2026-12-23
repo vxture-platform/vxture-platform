@@ -336,7 +336,11 @@ WITH application_schemas AS (
       THEN format('GRANT %s ON TABLE %I.%I TO svc_auth_bff%s;',a.privilege_type,n.nspname,c.relname,
                   CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) END
   FROM pg_class c JOIN application_schemas n ON n.oid=c.relnamespace
-  LEFT JOIN affected p ON p.oid=c.oid CROSS JOIN LATERAL aclexplode(c.relacl) a
+  LEFT JOIN affected p ON p.oid=c.oid
+  -- pg_restore can represent a sequence's explicit owner defaults as a NULL ACL.
+  CROSS JOIN LATERAL aclexplode(
+    CASE WHEN c.relkind='S' THEN coalesce(c.relacl,acldefault('s',c.relowner)) ELSE c.relacl END
+  ) a
   UNION ALL
   SELECT 'column',n.nspname,c.relname,k.attname,a.grantee,a.grantor,a.privilege_type,a.is_grantable,
     CASE WHEN t.relation IS NOT NULL AND a.grantee='svc_auth_bff'::regrole AND a.privilege_type='UPDATE'

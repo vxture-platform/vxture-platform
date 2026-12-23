@@ -2020,6 +2020,10 @@ if (process.argv[2] === "--seed-catalog") {
         CREATE SCHEMA billing;
         CREATE SCHEMA metering;
         CREATE SCHEMA provisioning;
+        CREATE SEQUENCE metering.operator_subscription_notices_position_seq;
+        GRANT SELECT, UPDATE, USAGE ON SEQUENCE metering.operator_subscription_notices_position_seq TO auth_cutover_owner;
+        CREATE SEQUENCE metering.retained_grant_seq;
+        GRANT USAGE ON SEQUENCE metering.retained_grant_seq TO auth_cutover_peer;
         GRANT USAGE ON SCHEMA admin, billing, metering, provisioning TO svc_auth_bff;
         CREATE TABLE billing.orders (status text, closed_at timestamptz, close_reason text, updated_at timestamptz);
         CREATE TABLE billing.invoices (bill_status text, updated_at timestamptz);
@@ -2052,9 +2056,19 @@ if (process.argv[2] === "--seed-catalog") {
       `,
           ),
         );
+        const ownerDefaults =
+          "SELECT relacl IS NULL, relacl=acldefault('s',relowner) FROM pg_class " +
+          "WHERE oid='metering.operator_subscription_notices_position_seq'::regclass;";
+        assert.equal(ok(asOwner(source, ownerDefaults)), "f|t");
         const original = ok(asOwner(source, aclSql)).split(/\r?\n/);
         assert.ok(original.every((line) => !line.includes('"pg_catalog"')));
         const expected = original.filter((line) => line.startsWith("keep|"));
+        const retainedSequenceGrant = original.find(
+          (line) =>
+            line.includes('"retained_grant_seq"') &&
+            line.includes('"auth_cutover_peer"'),
+        );
+        assert.ok(retainedSequenceGrant, "missing non-owner sequence grant");
         const removedKinds = original
           .filter((line) => line.startsWith("remove|"))
           .map((line) => JSON.parse(line.slice(7))[0]);
@@ -2102,9 +2116,26 @@ if (process.argv[2] === "--seed-catalog") {
             "/tmp/auth-acl.dump",
           ]),
         );
+        assert.equal(ok(asOwner(restored, ownerDefaults)), "t|");
         assert.deepEqual(
           ok(asOwner(restored, aclSql)).split(/\r?\n/),
           original,
+        );
+        ok(
+          asOwner(
+            restored,
+            "REVOKE USAGE ON SEQUENCE metering.retained_grant_seq FROM auth_cutover_peer;",
+          ),
+        );
+        assert.deepEqual(
+          ok(asOwner(restored, aclSql)).split(/\r?\n/),
+          original.filter((line) => line !== retainedSequenceGrant),
+        );
+        ok(
+          asOwner(
+            restored,
+            "GRANT USAGE ON SEQUENCE metering.retained_grant_seq TO auth_cutover_peer;",
+          ),
         );
         const before = asOwner(restored, verifySql);
         assert.notEqual(before.status, 0);
