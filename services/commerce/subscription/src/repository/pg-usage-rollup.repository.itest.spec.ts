@@ -260,6 +260,80 @@ describe.skipIf(!RUN)("usage rollup · 会话 TimeZone ≠ UTC(真库)", () => {
     }
   });
 
+  it("keeps all five totals current when two workers overlap a source commit", async () => {
+    const metric = "rollup.concurrent." + randomUUID();
+    const timestamp = new Date();
+    const args = [WORKSPACE, PRODUCT, metric];
+    const record = (amount: number) =>
+      admin.query(
+        `insert into metering.usage_events
+           (workspace_id, product_id, metric_key, total_amount, created_at)
+         values ($1, $2, $3, $4, $5)`,
+        [...args, amount, timestamp],
+      );
+    const appNames = [
+      "rollup-first-" + randomUUID(),
+      "rollup-second-" + randomUUID(),
+    ];
+    const workers = appNames.map(
+      (application_name) =>
+        new Pool({
+          connectionString: process.env.DATABASE_URL,
+          application_name,
+          options: "-c role=svc_usage_rollup -c statement_timeout=12000",
+          max: 1,
+        }),
+    );
+    const blocker = await admin.connect();
+    let settled: Promise<PromiseSettledResult<number>[]> | undefined;
+    try {
+      await record(1);
+      await new PgUsageRollupRepository(workers[0]!).rollup();
+      await blocker.query("begin");
+      await blocker.query(
+        "select pg_advisory_xact_lock(hashtextextended('metering.usage_rollup', 0))",
+      );
+      settled = Promise.allSettled(
+        workers.map((worker) => new PgUsageRollupRepository(worker).rollup()),
+      );
+      await expect
+        .poll(
+          async () => {
+            const result = await admin.query<{ waiting: number }>(
+              `select count(*)::int as waiting from pg_stat_activity
+             where application_name = any($1) and wait_event = 'advisory'`,
+              [appNames],
+            );
+            return result.rows[0]?.waiting;
+          },
+          { timeout: 5000 },
+        )
+        .toBe(2);
+      await record(2);
+      await blocker.query("commit");
+      expect((await settled).map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
+
+      const result = await admin.query<{ levels: string[] }>(
+        `select array[
+          (select total_amount::text from metering.usage_summary_hours where workspace_id=$1 and product_id=$2 and metric_key=$3),
+          (select total_amount::text from metering.usage_summary_days where workspace_id=$1 and product_id=$2 and metric_key=$3),
+          (select total_amount::text from metering.usage_summary_weeks where workspace_id=$1 and product_id=$2 and metric_key=$3),
+          (select total_amount::text from metering.usage_summary_months where workspace_id=$1 and product_id=$2 and metric_key=$3),
+          (select total_amount::text from metering.usage_summary_years where workspace_id=$1 and product_id=$2 and metric_key=$3)
+        ] as levels`,
+        args,
+      );
+      expect(result.rows[0]?.levels).toEqual(["3", "3", "3", "3", "3"]);
+    } finally {
+      await blocker.query("rollback").finally(() => blocker.release());
+      await settled;
+      await Promise.all(workers.map((worker) => worker.end()));
+    }
+  }, 20_000);
+
   it("rolls up in-window workspace usage when product operations share the ledger", async () => {
     const metric = `rollup.scope.${randomUUID()}`;
     await admin.query(

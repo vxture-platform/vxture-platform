@@ -68,7 +68,12 @@ export class PgUsageRollupRepository {
   async rollup(): Promise<number> {
     const client = await this.pool.connect();
     try {
-      await client.query("begin");
+      await client.query("begin isolation level read committed");
+      // Serialize the passes before the first source snapshot. Otherwise a pass
+      // waiting on an upsert can overwrite a newer total with its older snapshot.
+      await client.query(
+        "select pg_advisory_xact_lock(hashtextextended('metering.usage_rollup', 0))",
+      );
       // SET LOCAL ends with the transaction; it never leaks into the pooled
       // connection's next borrower.
       await client.query("set local time zone 'UTC'");
