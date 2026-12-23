@@ -407,6 +407,44 @@ test("browser-only deployments allow an absent desktop secret", (t) => {
   assert.equal(result.status, 0, result.output);
 });
 
+test("settlement and rollup connections can be deployed and enabled independently", (t) => {
+  const root = fixture(t);
+  const pools = [
+    [
+      "runtime/.env.admin-bff",
+      "BILLING_SETTLEMENT_DATABASE_URL",
+      "svc_billing_settlement",
+    ],
+    [
+      "runtime/.env.platform-api",
+      "USAGE_ROLLUP_DATABASE_URL",
+      "svc_usage_rollup",
+    ],
+  ];
+
+  for (const [file, key] of pools) setKey(root, file, key, "");
+  const disabled = audit(root);
+  assert.equal(disabled.status, 0, disabled.output);
+
+  for (const [file, key, role] of pools) {
+    setKey(root, file, key, "postgresql://" + role + "@db.invalid/db");
+    const enabled = audit(root);
+    assert.equal(enabled.status, 0, enabled.output);
+
+    setKey(root, file, key, "CHANGEME");
+    const placeholder = audit(root);
+    assert.equal(placeholder.status, 1, placeholder.output);
+    assert.match(
+      placeholder.output,
+      new RegExp("env/runtime-placeholder .*" + key, "u"),
+    );
+
+    setKey(root, file, key, '""');
+    const rollback = audit(root);
+    assert.equal(rollback.status, 0, rollback.output);
+  }
+});
+
 test("operations database identities are registered but optional before activation", (t) => {
   const root = fixture(t);
   for (const file of [".env.auth-bff", ".env.platform-api"])

@@ -428,6 +428,8 @@ const ENV_FILE_RULES = [
     example: `${WORKER_DIR}/.env.admin-bff.example`,
     requiredActual: STRICT_RUNTIME,
     requiredExample: true,
+    // An empty URL keeps the existing pool until this connection is enabled.
+    emptyAllowedKeys: new Set(["BILLING_SETTLEMENT_DATABASE_URL"]),
     forbidsClientSecretHashes: true,
     forbiddenKeys: new Set([
       ...SHARED_SECRET_KEYS,
@@ -639,6 +641,8 @@ const ENV_FILE_RULES = [
     example: `${WORKER_DIR}/.env.platform-api.example`,
     requiredActual: STRICT_RUNTIME,
     requiredExample: true,
+    // An empty URL keeps the existing pool until this connection is enabled.
+    emptyAllowedKeys: new Set(["USAGE_ROLLUP_DATABASE_URL"]),
     // Webhook signing degrades to retry/dead-letter when unset — never blocks deploy.
     placeholderOptionalKeys: new Set([
       "OPERATIONS_DATABASE_URL",
@@ -1197,6 +1201,12 @@ function auditEnvFileRule(rule) {
     const placeholderOptional = rule.placeholderOptionalKeys ?? new Set();
     for (const record of actual.records) {
       if (placeholderOptional.has(record.key)) continue;
+      if (
+        rule.emptyAllowedKeys?.has(record.key) &&
+        /^(?:"\s*"|'\s*')?$/u.test(record.value.trim())
+      ) {
+        continue;
+      }
       /* 已被上面判为「弃用待删」（example 里没有这个键）的，不再按占位值判错。
          同一个键同时报「可以删除」和「必须填值」是自相矛盾——**一个正在退场、连
          example 都不再声明的键，本来就不该有值**，要求它填反而是在挽留它。
