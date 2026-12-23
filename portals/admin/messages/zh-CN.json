@@ -2963,6 +2963,7 @@
         "pending": "等客户付款并提交付款信息",
         "pending_verify": "核对 {amount} 是否到账",
         "paid_unprovisioned": "已收款，正在自动开通",
+        "fulfillmentManual": "已收款，需人工开通",
         "partial_pending": "部分到账，等客户补齐",
         "confirmed": "已开通，订阅生效中",
         "closed": "订单已关闭",
@@ -2973,7 +2974,8 @@
       "body": {
         "pending": "客户付款后会在付款页提交付款信息，你暂时不用做什么。超时未付款系统会自动关闭。",
         "pending_verify": "到账就点「确认收款」；找不到这笔钱或金额不符，就「退回付款信息」并写明原因，客户会收到通知并可重新提交付款信息。",
-        "paid_unprovisioned": "系统会自动开通，通常两分钟内完成。超过十分钟还停在这里，点「重新开通」再推一次。",
+        "paid_unprovisioned": "后台会自动重试开通。也可使用「重新开通」。",
+        "fulfillmentManual": "三次自动开通失败。{reason}。核对后使用「重新开通」。",
         "partial_pending": "这是存量单：账上已收到 {received}，还差 {remaining}。客户补齐后再确认剩余款，或线下协商处理。",
         "confirmed": "本单已完成。客户若来问，看下面「开通后」里的生效期与自动续费。",
         "closed": "关闭原因：{reason}。如果客户还想买，可以恢复订单（只有没收过钱的单能恢复）。",
@@ -2983,6 +2985,8 @@
         "refundFailed": "上一次打款 {amount} 没有成功。核对收款账号后重新打款，成功点「退款完成」，仍失败就再记一次「打款失败」。",
         "abnormal": "状态异常，界面上不能操作。请把订单号发给技术支持核查。"
       },
+      "fulfillmentOrderConflict": "订单或订阅状态冲突",
+      "fulfillmentAttemptFailed": "开通事务未完成",
       "declared": "客户 {day} {clock} 提交付款信息：{channel} · 付款人 {payer} · 交易号 {txn}",
       "guidance": {
         "alipay": "到哪里找这笔钱：支付宝商家后台 → 账单，按交易号、金额、时间查。",
@@ -3074,6 +3078,9 @@
         "payment_confirmedWithRemark": "{actor} 确认收款 {amount}：{remark}",
         "fulfilled": "系统开通订阅 {code}",
         "fulfilledWithEnd": "系统开通订阅 {code} · 生效至 {date}",
+        "fulfillment_retry_failed": "自动开通失败，稍后重试 · {reason}",
+        "fulfillment_manual_required": "自动重试已停止，需人工开通 · {reason}",
+        "fulfillment_manual_failed": "{actor} 重新开通失败 · {reason}",
         "cancelledByCustomer": "{actor} 取消了订单",
         "cancelledByCustomerWithRemark": "{actor} 取消了订单：{remark}",
         "cancelledByOperator": "{actor} 作废了订单",

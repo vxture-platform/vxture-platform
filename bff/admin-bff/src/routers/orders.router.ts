@@ -171,6 +171,7 @@ export class OrdersRouter {
     const orderEntityId = await this.resolveOrderId(orderId);
 
     let runStage2 = false;
+    let retryStage2 = false;
     // Body validation is deferred INTO the transaction (product_321 P8 ③):
     // a stage-2 re-drive on a hung paid order has no cash to declare, so
     // forcing paidAmount>0/payerName up front made the re-drive unreachable
@@ -228,6 +229,7 @@ export class OrdersRouter {
       const stage1Done =
         invoice.bill_status === "paid" || ord.status === "paid";
       runStage2 = stage1Done;
+      retryStage2 = ord.status === "paid";
       input = runStage2
         ? relaxedRedriveInput(body)
         : normalizeOfflinePaymentBody(body);
@@ -516,6 +518,7 @@ export class OrdersRouter {
         actorId,
         remark: input?.reason ?? "manual stage-2 re-drive",
         clientIp: extractClientIp(req),
+        ...(retryStage2 ? { manualRetry: true } : {}),
       });
     }
 
@@ -1556,6 +1559,7 @@ order by pay.created_at desc
 // 下发，页面把 UUID 直接画在了运营记录里。两段各自 join 再 union：union 之后再 join 得
 // 靠 actor_type 分支，两次 join 反而更直白。
 const TIMELINE_SQL = `
+with timeline as (
 select e.id,
        e.event_type       as change_type,
        'order'            as event_group,
@@ -1593,8 +1597,13 @@ select h.id,
     on cu.id = h.actor_id and h.actor_type = 'customer'
   left join account.user_profiles cup on cup.user_id = cu.id
  where $2::uuid is not null and h.subscription_id = $2::uuid
-order by created_at desc
-limit 200
+), recent as (
+  select * from timeline
+   order by (event_group = 'order' and change_type = 'fulfillment_manual_required') desc,
+            created_at desc, id
+   limit 200
+)
+select * from recent order by created_at desc, id
 `;
 
 // ────────────────────────────── 映射器 ──────────────────────────────
@@ -1998,6 +2007,9 @@ const TIMELINE_TONES: Record<string, OrderOperationEvent["tone"]> = {
   payment_declared: "neutral",
   payment_confirmed: "success",
   fulfilled: "success",
+  fulfillment_retry_failed: "warning",
+  fulfillment_manual_required: "danger",
+  fulfillment_manual_failed: "warning",
   restored: "neutral",
   refund_requested: "warning",
   refund_approved: "neutral",

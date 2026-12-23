@@ -246,6 +246,10 @@ function build(orderRow: OrderRecord, fromSub: Record<string, unknown> | null) {
     findHungPaidIds: vi.fn(
       async (_age: number, _limit: number): Promise<string[]> => [],
     ),
+    getFulfillmentRetryAttemptsTx: vi.fn(
+      async (): Promise<number | null> => null,
+    ),
+    insertEventTx: vi.fn(async () => undefined),
   };
   const subscriptions = {
     getSubscription: vi.fn(async (id: string) => {
@@ -2039,14 +2043,26 @@ describe("OrderService sweeps", () => {
     );
   });
 
-  it("reconcileHungPaid stops auto-retrying an order after 3 failures", async () => {
+  it("records three failed attempts and skips a candidate whose handoff was committed", async () => {
     const { service, orders, subscriptions } = build(order(), null);
     orders.findHungPaidIds.mockResolvedValue(["ord-1"]);
+    orders.getFulfillmentRetryAttemptsTx
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(2);
     subscriptions.createSubscription.mockRejectedValue(new Error("boom"));
     for (let i = 0; i < 4; i += 1) {
       expect(await service.reconcileHungPaid(2)).toBe(0);
     }
     expect(subscriptions.createSubscription).toHaveBeenCalledTimes(3);
+    expect(orders.insertEventTx).toHaveBeenCalledTimes(3);
+    expect(orders.insertEventTx).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        eventType: "fulfillment_manual_required",
+        remark: "attempt_failed",
+      }),
+    );
   });
 });
 

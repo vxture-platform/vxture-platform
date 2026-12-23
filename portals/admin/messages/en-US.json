@@ -2963,6 +2963,7 @@
         "pending": "Wait for the customer to pay and submit payment details",
         "pending_verify": "Check whether {amount} has arrived",
         "paid_unprovisioned": "Money received, provisioning automatically",
+        "fulfillmentManual": "Payment received, manual provisioning required",
         "partial_pending": "Partially received, waiting for the rest",
         "confirmed": "Provisioned, subscription active",
         "closed": "Order closed",
@@ -2973,7 +2974,8 @@
       "body": {
         "pending": "After paying, the customer submits payment details on the payment page. Nothing for you to do yet. If they do not pay in time the system closes the order.",
         "pending_verify": "If the money arrived, click \"Confirm payment\". If you cannot find it or the amount differs, click \"Return payment details\" and say why; the customer is notified and can resubmit payment details.",
-        "paid_unprovisioned": "The system provisions automatically, usually within two minutes. If it is still here after ten minutes, click \"Provision again\".",
+        "paid_unprovisioned": "The system retries provisioning automatically. You can also choose \"Provision again\".",
+        "fulfillmentManual": "Three automatic attempts failed. {reason}. Review the order and choose \"Provision again\".",
         "partial_pending": "Legacy order: {received} has arrived, {remaining} is still missing. Confirm the rest once the customer pays it, or settle it offline.",
         "confirmed": "This order is done. If the customer asks, the validity and auto-renew setting are under \"After provisioning\" below.",
         "closed": "Reason: {reason}. If the customer still wants to buy, you can restore the order (only orders that never received money can be restored).",
@@ -2984,6 +2986,8 @@
         "abnormal": "The state is unexpected and cannot be acted on here. Send the order number to technical support."
       },
       "declared": "Customer submitted payment details on {day} {clock}: {channel} · payer {payer} · transaction no. {txn}",
+      "fulfillmentOrderConflict": "The order or subscription state conflicts with provisioning",
+      "fulfillmentAttemptFailed": "The provisioning transaction did not complete",
       "guidance": {
         "alipay": "Where to look: Alipay merchant console → Bills, search by transaction number, amount and time.",
         "bank": "Where to look: the corporate bank account statement, search by payer, amount and time.",
@@ -3074,6 +3078,9 @@
         "payment_confirmedWithRemark": "{actor} confirmed payment of {amount}: {remark}",
         "fulfilled": "System provisioned subscription {code}",
         "fulfilledWithEnd": "System provisioned subscription {code} · valid until {date}",
+        "fulfillment_retry_failed": "Automatic provisioning failed and will retry · {reason}",
+        "fulfillment_manual_required": "Automatic retries stopped. Manual provisioning required · {reason}",
+        "fulfillment_manual_failed": "{actor} retried provisioning and it failed · {reason}",
         "cancelledByCustomer": "{actor} cancelled the order",
         "cancelledByCustomerWithRemark": "{actor} cancelled the order: {remark}",
         "cancelledByOperator": "{actor} voided the order",
