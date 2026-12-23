@@ -23,6 +23,7 @@ const precondition = (revision = "0", idempotencyKey = randomUUID()) => ({
 // ============================================================================
 describe.skipIf(!url)("operations execution authority real PostgreSQL", () => {
   let pool: Pool,
+    operationsPool: Pool,
     service: OperationsExecutionService,
     product: string,
     client: string,
@@ -51,7 +52,12 @@ describe.skipIf(!url)("operations execution authority real PostgreSQL", () => {
     )
       throw new Error("Explicit disposable loopback database required");
     pool = new Pool({ connectionString: url, max: 8 });
-    service = new OperationsExecutionService(pool, async () => {
+    operationsPool = new Pool({
+      connectionString: url,
+      options: "-c role=svc_auth_bff",
+      max: 8,
+    });
+    service = new OperationsExecutionService(operationsPool, async () => {
       if (!sessionValid) throw new Error("Session revoked");
     });
   });
@@ -128,8 +134,45 @@ describe.skipIf(!url)("operations execution authority real PostgreSQL", () => {
     );
   });
   afterAll(async () => {
-    await pool?.end();
+    await Promise.all([pool?.end(), operationsPool?.end()]);
   });
+  it("keeps the Auth operations credentials outside foreign write paths", async () => {
+    const candidate = await operationsPool.query(
+      `select current_user::text as role,
+         has_column_privilege('admin.operations_task_grants','revoked_at','UPDATE') as can_revoke,
+         has_table_privilege('admin.operations_metering_profiles','SELECT') as can_read_inventory,
+         has_any_column_privilege('billing.orders','UPDATE') as can_update_orders,
+         has_any_column_privilege('metering.usage_events','INSERT') as can_insert_events,
+         has_any_column_privilege('metering.usage_summary_hours','UPDATE') as can_update_rollups,
+         has_any_column_privilege('provisioning.background_jobs','UPDATE') as can_update_jobs,
+         exists (
+           select from pg_partition_tree('metering.usage_events')
+           where level > 0 and has_any_column_privilege(relid,'INSERT')
+         ) as can_insert_event_partitions,
+         exists (
+           select from pg_default_acl d
+           join pg_namespace n on n.oid=d.defaclnamespace
+           cross join lateral aclexplode(d.defaclacl) acl
+           where n.nspname in ('metering', 'provisioning') and d.defaclobjtype='r'
+             and pg_get_userbyid(acl.grantee)=current_user
+             and acl.privilege_type in ('INSERT', 'UPDATE', 'DELETE')
+         ) as can_write_future_tables`,
+    );
+    expect(candidate.rows).toEqual([
+      {
+        role: "svc_auth_bff",
+        can_revoke: true,
+        can_read_inventory: true,
+        can_update_orders: false,
+        can_insert_events: false,
+        can_update_rollups: false,
+        can_update_jobs: false,
+        can_insert_event_partitions: false,
+        can_write_future_tables: false,
+      },
+    ]);
+  });
+
   it("requires explicit client and provider profiles", async () => {
     await pool.query(
       "UPDATE admin.operations_execution_profiles SET enabled=false WHERE client_id=$1",
