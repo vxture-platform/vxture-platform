@@ -184,11 +184,15 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
        AND (rolsuper OR (rolcreaterole AND current_setting('createrole_self_grant') = '')))
      AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('svc_billing_settlement','svc_usage_rollup'))
    WHEN 'auth-operations-role-boundary' THEN NOT pg_is_in_recovery()
-     AND (SELECT ddl_hash FROM public.vx_ddl_baseline WHERE id=1)='ccad5de1a40fb24f64f25224917951da'
      AND has_column_privilege('svc_auth_bff','billing.orders','status','UPDATE')
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset
+SELECT :'scope'='auth-operations-role-boundary' AS check_auth_baseline \gset
+\if :check_auth_baseline
+  SELECT 1 / CASE WHEN (SELECT ddl_hash FROM public.vx_ddl_baseline WHERE id=1)='ccad5de1a40fb24f64f25224917951da'
+    THEN 1 ELSE 0 END AS auth_baseline_ok \gset
+\endif
 SQL
 
 # ===========================================================================

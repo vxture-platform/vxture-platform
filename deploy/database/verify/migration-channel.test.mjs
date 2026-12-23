@@ -2360,6 +2360,42 @@ if (process.argv[2] === "--seed-catalog") {
               );
             }
           }
+          ok(
+            sql(
+              db,
+              `
+            CREATE ROLE svc_auth_bff;
+            CREATE TABLE billing.orders (status text);
+            GRANT UPDATE (status) ON billing.orders TO svc_auth_bff;
+            CREATE TABLE public.vx_ddl_baseline (id integer PRIMARY KEY, ddl_hash text);
+            INSERT INTO public.vx_ddl_baseline VALUES (1, 'stale');
+          `,
+            ),
+          );
+          const auth = options("auth-operations-role-boundary", matching);
+          for (const source of [check, backup]) {
+            denied(sql(db, source, auth), "division by zero");
+          }
+          ok(
+            sql(
+              db,
+              `
+            UPDATE public.vx_ddl_baseline SET ddl_hash='ccad5de1a40fb24f64f25224917951da' WHERE id=1;
+          `,
+            ),
+          );
+          assert.equal(ok(sql(db, check, auth)), "DRAIN=0:0:0");
+          assert.equal(ok(sql(db, backup, auth)), "BACKUP_TARGET_OK");
+          ok(
+            sql(
+              db,
+              "REVOKE UPDATE (status) ON billing.orders FROM svc_auth_bff;",
+            ),
+          );
+          for (const source of [check, backup]) {
+            denied(sql(db, source, auth), "division by zero");
+          }
+          ok(sql(db, "DROP ROLE svc_auth_bff;"));
         },
       );
       ok(
