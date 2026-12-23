@@ -1708,7 +1708,7 @@ if (process.argv[2] === "--seed-catalog") {
       );
       const workflow = read(".github/workflows/db-init.yml");
       await t.test(
-        "N05 and N08 carry the reviewed cutover scope through production approval",
+        "N05 and both N08 actions carry the reviewed scope through production approval",
         () => {
           const planJob = workflow.match(
             /^  cutover-plan:\n([\s\S]*?)(?=^  db-init:)/m,
@@ -1716,10 +1716,11 @@ if (process.argv[2] === "--seed-catalog") {
           const productionJob = workflow.match(/^  db-init:\n([\s\S]+)$/m)?.[1];
           assert.ok(planJob && productionJob);
           const actions =
-            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover'/;
+            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover'/;
           const scope =
-            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
+            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' \|\| inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
           assert.match(workflow, /^          - n08-cutover$/m);
+          assert.match(workflow, /^          - n08-auth-cutover$/m);
           for (const legacyScope of [
             "cancellation-settlement",
             "operator-renewal",
@@ -1730,13 +1731,17 @@ if (process.argv[2] === "--seed-catalog") {
           assert.match(planJob, actions);
           assert.match(planJob, /\$EXPECTED_SHA" == "\$GITHUB_SHA"/);
           assert.match(planJob, /n08-cutover:bounded-payment-and-rollup-roles/);
+          assert.match(
+            planJob,
+            /n08-auth-cutover:auth-operations-role-boundary/,
+          );
           assert.match(planJob, scope);
           assert.match(planJob, /28e-n05-cutover\.sh --plan/);
           assert.doesNotMatch(planJob, /environment:|via SSH|systemd-run/);
           assert.match(productionJob, /needs: cutover-plan/);
           assert.match(
             productionJob,
-            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover'\) && needs\.cutover-plan\.result == 'success'/,
+            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover'\) && needs\.cutover-plan\.result == 'success'/,
           );
           assert.match(productionJob, /environment: production/);
           assert.match(productionJob, scope);
@@ -1928,6 +1933,197 @@ if (process.argv[2] === "--seed-catalog") {
           );
       } finally {
         unlinkSync(output);
+      }
+    },
+  );
+
+  test(
+    "N08 Auth cutover restores the original application ACL after rehearsal",
+    { timeout: 90000 },
+    async () => {
+      const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
+        "\r\n",
+        "\n",
+      );
+      const aclSql = script.match(
+        /^  save auth-acl\.sql <<'AUTH_ACL_SQL'\n([\s\S]*?)^AUTH_ACL_SQL$/m,
+      )?.[1];
+      const verifySql = script.match(
+        /^  save verify\.sql <<'AUTH_VERIFY_SQL'\n([\s\S]*?)^AUTH_VERIFY_SQL$/m,
+      )?.[1];
+      assert.ok(aclSql && verifySql, "missing cutover SQL");
+      const migration = read(
+        "deploy/database/migrations/2027-01-17-auth-operations-role-boundary.sql",
+      );
+      const asOwner = (db, input, extra) =>
+        sql(db, `SET ROLE auth_cutover_owner;\n${input}`, extra);
+
+      const containerId = ok(
+        docker([
+          "run",
+          "--detach",
+          "--pull=never",
+          "--network",
+          "none",
+          "--name",
+          container,
+          "--label",
+          `codex.run=${runId}`,
+          "--env",
+          "POSTGRES_HOST_AUTH_METHOD=trust",
+          "postgres:18-alpine",
+        ]),
+      );
+      try {
+        for (let i = 0; ; i++) {
+          if (
+            docker([
+              "exec",
+              container,
+              "pg_isready",
+              "-h",
+              "127.0.0.1",
+              "-U",
+              "postgres",
+            ]).status === 0
+          )
+            break;
+          assert.ok(i < 40, "isolated PostgreSQL did not start");
+          await setTimeout(250);
+        }
+        ok(
+          sql(
+            "postgres",
+            `
+        CREATE ROLE auth_cutover_owner;
+        CREATE ROLE svc_auth_bff;
+        CREATE ROLE auth_cutover_peer;
+        CREATE DATABASE auth_cutover_source OWNER auth_cutover_owner;
+        CREATE DATABASE auth_cutover_restore OWNER auth_cutover_owner;
+      `,
+          ),
+        );
+        const source = "auth_cutover_source";
+        const restored = "auth_cutover_restore";
+        // Model an RDS catalog ACL that the logical backup does not carry.
+        ok(
+          sql(
+            source,
+            "GRANT SELECT ON pg_catalog.pg_roles TO auth_cutover_peer;",
+          ),
+        );
+        ok(
+          asOwner(
+            source,
+            `
+        CREATE SCHEMA admin;
+        CREATE SCHEMA billing;
+        CREATE SCHEMA metering;
+        CREATE SCHEMA provisioning;
+        GRANT USAGE ON SCHEMA admin, billing, metering, provisioning TO svc_auth_bff;
+        CREATE TABLE billing.orders (status text, closed_at timestamptz, close_reason text, updated_at timestamptz);
+        CREATE TABLE billing.invoices (bill_status text, updated_at timestamptz);
+        CREATE TABLE billing.invoice_items (deleted_at timestamptz, updated_at timestamptz);
+        CREATE TABLE billing.order_events (id int);
+        CREATE TABLE metering.usage_events (id int) PARTITION BY RANGE (id);
+        CREATE TABLE metering.usage_events_default PARTITION OF metering.usage_events DEFAULT;
+        CREATE TABLE metering.usage_event_pools (id int) PARTITION BY RANGE (id);
+        CREATE TABLE metering.usage_event_pools_default PARTITION OF metering.usage_event_pools DEFAULT;
+        CREATE TABLE metering.usage_summary_hours (id int);
+        CREATE TABLE metering.usage_summary_days (id int);
+        CREATE TABLE metering.usage_summary_weeks (id int);
+        CREATE TABLE metering.usage_summary_months (id int);
+        CREATE TABLE metering.usage_summary_years (id int);
+        CREATE TABLE provisioning.background_jobs (id int);
+        GRANT INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA billing, metering, provisioning TO svc_auth_bff;
+        GRANT UPDATE (status, closed_at, close_reason, updated_at) ON billing.orders TO svc_auth_bff;
+        GRANT UPDATE (bill_status, updated_at) ON billing.invoices TO svc_auth_bff;
+        GRANT UPDATE (deleted_at, updated_at) ON billing.invoice_items TO svc_auth_bff;
+        GRANT UPDATE (status) ON billing.orders TO auth_cutover_peer;
+        GRANT SELECT ON metering.usage_events TO svc_auth_bff;
+        CREATE TABLE admin.operations_task_grants (revoked_at timestamptz, revision int);
+        CREATE TABLE admin.operations_metering_profiles (id int);
+        CREATE TABLE metering.operations_cost_cursor_key (id int);
+        GRANT UPDATE (revoked_at, revision) ON admin.operations_task_grants TO svc_auth_bff;
+        GRANT SELECT ON admin.operations_metering_profiles TO svc_auth_bff;
+        GRANT INSERT ON metering.operations_cost_cursor_key TO svc_auth_bff;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA metering, provisioning
+          GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO svc_auth_bff;
+      `,
+          ),
+        );
+        const original = ok(asOwner(source, aclSql)).split(/\r?\n/);
+        assert.ok(original.every((line) => !line.includes('"pg_catalog"')));
+        const expected = original.filter((line) => line.startsWith("keep|"));
+        const removedKinds = original
+          .filter((line) => line.startsWith("remove|"))
+          .map((line) => JSON.parse(line.slice(7))[0]);
+        assert.equal(
+          removedKinds.filter((kind) => kind === "relation").length,
+          56,
+        );
+        assert.equal(
+          removedKinds.filter((kind) => kind === "column").length,
+          8,
+        );
+        assert.equal(
+          removedKinds.filter((kind) => kind === "default").length,
+          6,
+        );
+        const inverse = ok(
+          asOwner(source, aclSql, ["-v", "auth_inverse=true"]),
+        );
+        assert.equal(inverse.split(/\r?\n/).length, removedKinds.length);
+        ok(
+          docker([
+            "exec",
+            container,
+            "pg_dump",
+            "-U",
+            "postgres",
+            "--role=auth_cutover_owner",
+            "-Fc",
+            "-f",
+            "/tmp/auth-acl.dump",
+            source,
+          ]),
+        );
+        ok(
+          docker([
+            "exec",
+            container,
+            "pg_restore",
+            "-U",
+            "postgres",
+            "--single-transaction",
+            "--exit-on-error",
+            "-d",
+            restored,
+            "/tmp/auth-acl.dump",
+          ]),
+        );
+        assert.deepEqual(
+          ok(asOwner(restored, aclSql)).split(/\r?\n/),
+          original,
+        );
+        const before = asOwner(restored, verifySql);
+        assert.notEqual(before.status, 0);
+        assert.match(before.stderr, /N08_AUTH_OUT_OF_SCOPE_WRITE/);
+        assert.equal(
+          ok(asOwner(restored, `${migration}\n${verifySql}`)),
+          "N08_SCHEMA_AND_ACL_OK",
+        );
+        assert.deepEqual(
+          ok(asOwner(restored, aclSql)).split(/\r?\n/),
+          expected,
+        );
+        ok(asOwner(restored, `BEGIN;\n${inverse}\nCOMMIT;`));
+        assert.deepEqual(
+          ok(asOwner(restored, aclSql)).split(/\r?\n/),
+          original,
+        );
+      } finally {
+        ok(docker(["rm", "-f", "-v", containerId]));
       }
     },
   );

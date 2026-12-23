@@ -32,6 +32,10 @@ case "$scope" in
     batch=N08
     migration=2027-01-16-bounded-payment-and-rollup-roles.sql
     ;;
+  auth-operations-role-boundary)
+    batch=N08
+    migration=2027-01-17-auth-operations-role-boundary.sql
+    ;;
   *) fail 'unknown cutover scope' ;;
 esac
 cutover="${batch,,}-cutover"
@@ -67,7 +71,7 @@ backup_root="$(dirname "$RUNTIME_DIR")/backups"
 evidence="$backup_root/$cutover-$N05_RUN_ID"
 sudo -n test -d "$backup_root" && sudo -n test ! -L "$backup_root" || fail 'backup directory unavailable'
 [[ "$(df -Pk "$backup_root" | awk 'NR==2 {print $4}')" -ge 1048576 ]] || fail 'backup disk space too low'
-# Keep the original lock path so both cutovers exclude each other.
+# Keep all database cutovers under the same host lock.
 exec 9>"$RUNTIME_DIR/.n05-cutover.lock"
 flock -n 9 || fail 'another database cutover is active'
 sudo -n mkdir -m 0700 -- "$evidence"
@@ -179,6 +183,9 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
      AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user
        AND (rolsuper OR (rolcreaterole AND current_setting('createrole_self_grant') = '')))
      AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('svc_billing_settlement','svc_usage_rollup'))
+   WHEN 'auth-operations-role-boundary' THEN NOT pg_is_in_recovery()
+     AND (SELECT ddl_hash FROM public.vx_ddl_baseline WHERE id=1)='ccad5de1a40fb24f64f25224917951da'
+     AND has_column_privilege('svc_auth_bff','billing.orders','status','UPDATE')
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset
@@ -222,6 +229,19 @@ SELECT :'scope'='bounded-payment-and-rollup-roles' AS capture_acl \gset
 \if :capture_acl
   \o /evidence/source-acl.txt
   \i /evidence/acl.sql
+  \o
+\endif
+SELECT :'scope'='auth-operations-role-boundary' AS capture_auth_acl \gset
+\if :capture_auth_acl
+  \o /evidence/auth-owner.sql
+  SELECT format('SET ROLE %I;',current_user);
+  \o /evidence/source-auth-acl.txt
+  \i /evidence/auth-acl.sql
+  \o /evidence/auth-rollback.sql
+  SELECT 'BEGIN; SET LOCAL lock_timeout = ''5s''; SET LOCAL statement_timeout = ''20s'';';
+  \set auth_inverse true
+  \i /evidence/auth-acl.sql
+  SELECT 'COMMIT;';
   \o
 \endif
 ROLLBACK;
@@ -277,6 +297,115 @@ $verify$;
 SELECT 'N08_SCHEMA_AND_ACL_OK';
 ROLLBACK;
 ROLES_SQL
+elif [[ "$scope" == auth-operations-role-boundary ]]; then
+  save rehearsal.sql < "$SCRIPT_DIR/../database/migrations/$migration"
+  # Compare application ACLs across the managed source and the logical restore.
+  save auth-acl.sql <<'AUTH_ACL_SQL'
+\if :{?auth_inverse}
+\else
+  \set auth_inverse false
+\endif
+WITH application_schemas AS (
+  SELECT oid,nspname,nspacl FROM pg_namespace
+  WHERE nspname NOT LIKE 'pg\_%' ESCAPE '\' AND nspname <> 'information_schema'
+), affected AS (
+  SELECT unnest(ARRAY[
+    'billing.orders','billing.invoices','billing.invoice_items','billing.order_events',
+    'metering.usage_events','metering.usage_event_pools','metering.usage_summary_hours',
+    'metering.usage_summary_days','metering.usage_summary_weeks','metering.usage_summary_months',
+    'metering.usage_summary_years','provisioning.background_jobs'
+  ]::regclass[])::oid AS oid
+  UNION ALL SELECT relid::oid FROM pg_partition_tree('metering.usage_events') WHERE level>0
+  UNION ALL SELECT relid::oid FROM pg_partition_tree('metering.usage_event_pools') WHERE level>0
+), column_targets(relation, name) AS (
+  VALUES ('billing.orders'::regclass,'status'), ('billing.orders','closed_at'),
+    ('billing.orders','close_reason'), ('billing.orders','updated_at'),
+    ('billing.invoices','bill_status'), ('billing.invoices','updated_at'),
+    ('billing.invoice_items','deleted_at'), ('billing.invoice_items','updated_at')
+), entries(kind, namespace, object, subobject, grantee, grantor, privilege, grantable, inverse) AS (
+  SELECT 'schema',n.nspname,NULL::name,NULL::name,a.grantee,a.grantor,a.privilege_type,a.is_grantable,NULL::text
+  FROM application_schemas n CROSS JOIN LATERAL aclexplode(n.nspacl) a
+  UNION ALL
+  SELECT 'relation',n.nspname,c.relname,NULL::name,a.grantee,a.grantor,a.privilege_type,a.is_grantable,
+    CASE WHEN p.oid IS NOT NULL AND a.grantee='svc_auth_bff'::regrole
+      AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE')
+      THEN format('GRANT %s ON TABLE %I.%I TO svc_auth_bff%s;',a.privilege_type,n.nspname,c.relname,
+                  CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) END
+  FROM pg_class c JOIN application_schemas n ON n.oid=c.relnamespace
+  LEFT JOIN affected p ON p.oid=c.oid CROSS JOIN LATERAL aclexplode(c.relacl) a
+  UNION ALL
+  SELECT 'column',n.nspname,c.relname,k.attname,a.grantee,a.grantor,a.privilege_type,a.is_grantable,
+    CASE WHEN t.relation IS NOT NULL AND a.grantee='svc_auth_bff'::regrole AND a.privilege_type='UPDATE'
+      THEN format('GRANT UPDATE (%I) ON TABLE %I.%I TO svc_auth_bff%s;',k.attname,n.nspname,c.relname,
+                  CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) END
+  FROM pg_attribute k JOIN pg_class c ON c.oid=k.attrelid JOIN application_schemas n ON n.oid=c.relnamespace
+  LEFT JOIN column_targets t ON t.relation=c.oid AND t.name=k.attname
+  CROSS JOIN LATERAL aclexplode(k.attacl) a WHERE k.attnum>0 AND NOT k.attisdropped
+  UNION ALL
+  SELECT 'default',n.nspname,pg_get_userbyid(d.defaclrole),d.defaclobjtype::text,
+    a.grantee,a.grantor,a.privilege_type,a.is_grantable,
+    CASE WHEN d.defaclrole=current_user::regrole AND d.defaclobjtype='r' AND n.nspname IN ('metering','provisioning')
+      AND a.grantee='svc_auth_bff'::regrole AND a.privilege_type IN ('INSERT','UPDATE','DELETE')
+      THEN format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT %s ON TABLES TO svc_auth_bff%s;',
+                  current_user,n.nspname,a.privilege_type,
+                  CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) END
+  FROM pg_default_acl d LEFT JOIN application_schemas n ON n.oid=d.defaclnamespace
+  CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+  WHERE d.defaclnamespace=0 OR n.oid IS NOT NULL
+), lines AS (
+  SELECT CASE WHEN inverse IS NULL THEN 'keep|' ELSE 'remove|' END ||
+    jsonb_build_array(kind,namespace,object,subobject,
+      CASE WHEN grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(grantee) END,
+      pg_get_userbyid(grantor),privilege,grantable)::text AS acl, inverse
+  FROM entries
+)
+SELECT item FROM (
+  SELECT CASE WHEN :'auth_inverse'::boolean THEN inverse ELSE acl END AS item
+  FROM lines WHERE NOT :'auth_inverse'::boolean OR inverse IS NOT NULL
+) snapshot ORDER BY item COLLATE "C";
+AUTH_ACL_SQL
+  save verify.sql <<'AUTH_VERIFY_SQL'
+BEGIN READ ONLY;
+DO $verify$
+DECLARE
+  auth regrole := 'svc_auth_bff';
+  target regclass;
+BEGIN
+  FOR target IN
+    SELECT unnest(ARRAY[
+      'billing.orders','billing.invoices','billing.invoice_items','billing.order_events',
+      'metering.usage_events','metering.usage_event_pools','metering.usage_summary_hours',
+      'metering.usage_summary_days','metering.usage_summary_weeks','metering.usage_summary_months',
+      'metering.usage_summary_years','provisioning.background_jobs'
+    ]::regclass[])
+    UNION ALL SELECT relid FROM pg_partition_tree('metering.usage_events') WHERE level>0
+    UNION ALL SELECT relid FROM pg_partition_tree('metering.usage_event_pools') WHERE level>0
+  LOOP
+    IF has_any_column_privilege(auth,target,'INSERT,UPDATE')
+      OR has_table_privilege(auth,target,'DELETE,TRUNCATE') THEN
+      RAISE EXCEPTION 'N08_AUTH_OUT_OF_SCOPE_WRITE: %', target;
+    END IF;
+  END LOOP;
+  IF NOT has_column_privilege(auth,'admin.operations_task_grants','revoked_at','UPDATE')
+     OR NOT has_column_privilege(auth,'admin.operations_task_grants','revision','UPDATE')
+     OR NOT has_table_privilege(auth,'admin.operations_metering_profiles','SELECT')
+     OR NOT has_table_privilege(auth,'metering.operations_cost_cursor_key','INSERT')
+     OR NOT has_table_privilege(auth,'metering.usage_events','SELECT') THEN
+    RAISE EXCEPTION 'N08_AUTH_REQUIRED_GRANT_MISSING';
+  END IF;
+  IF EXISTS (
+    SELECT FROM pg_default_acl d JOIN pg_namespace n ON n.oid=d.defaclnamespace
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+    WHERE d.defaclobjtype='r' AND n.nspname IN ('metering','provisioning')
+      AND a.grantee=auth AND a.privilege_type IN ('INSERT','UPDATE','DELETE')
+  ) THEN
+    RAISE EXCEPTION 'N08_AUTH_DEFAULT_WRITES_REMAIN';
+  END IF;
+END
+$verify$;
+SELECT 'N08_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+AUTH_VERIFY_SQL
 elif [[ "$scope" == operator-renewal ]]; then
   save verify.sql <<'SQL'
 BEGIN READ ONLY;
@@ -475,6 +604,22 @@ if [[ "$scope" == bounded-payment-and-rollup-roles ]]; then
   sudo -n grep -q '"svc_usage_rollup"' "$evidence/expected-role-grants.txt"
   sudo -n test -s "$evidence/source-acl.txt"
   sudo -n cat "$evidence/expected-role-grants.txt" "$evidence/source-acl.txt" | save expected-acl.txt
+elif [[ "$scope" == auth-operations-role-boundary ]]; then
+  sudo -n grep -q '^remove|' "$evidence/source-auth-acl.txt" || fail 'no Auth grants to contract'
+  sudo -n grep '^keep|' "$evidence/source-auth-acl.txt" | save expected-acl.txt
+  restore_psql -f /evidence/auth-owner.sql -f /evidence/auth-acl.sql | save restored-auth-acl.txt
+  sudo -n cmp -s "$evidence/source-auth-acl.txt" "$evidence/restored-auth-acl.txt" || fail 'restored ACL differs from source'
+  if ! {
+    restore_psql -f /evidence/auth-owner.sql -f /evidence/rehearsal.sql -f /evidence/verify.sql
+  } 2>&1 | save rehearsal.log; then fail 'Auth ACL migration rehearsal failed'; fi
+  restore_psql -f /evidence/auth-owner.sql -f /evidence/auth-acl.sql | save rehearsal-auth-acl.txt
+  sudo -n cmp -s "$evidence/expected-acl.txt" "$evidence/rehearsal-auth-acl.txt" || fail 'unexpected rehearsal ACL change'
+  if ! {
+    restore_psql -f /evidence/auth-owner.sql -f /evidence/auth-rollback.sql
+  } 2>&1 | save auth-rollback.log; then fail 'Auth ACL rollback rehearsal failed'; fi
+  restore_psql -f /evidence/auth-owner.sql -f /evidence/auth-acl.sql | save rollback-auth-acl.txt
+  sudo -n cmp -s "$evidence/source-auth-acl.txt" "$evidence/rollback-auth-acl.txt" || fail 'rollback did not restore the original grants'
+  printf '%s_AUTH_ACL_ROLLBACK_REHEARSED\n' "$batch"
 fi
 printf 'BACKUP_SHA256=%s\n' "$MIGRATE_BACKUP_SHA256" | save restore-receipt.txt
 printf '%s_RESTORE_VERIFIED_TABLES=%s\n' "$batch" "$(sudo -n awk 'END {print NR}' "$evidence/restored-counts.txt")"
@@ -495,6 +640,9 @@ sudo -n grep -Fxq "${batch}_SCHEMA_AND_ACL_OK" "$evidence/verification.log"
 if [[ "$scope" == bounded-payment-and-rollup-roles ]]; then
   sudo -n cat "$evidence/acl.sql" | production_sql | save after-acl.txt
   sudo -n cmp -s "$evidence/expected-acl.txt" "$evidence/after-acl.txt" || fail 'dedicated or existing grants differ from the reviewed replay'
+elif [[ "$scope" == auth-operations-role-boundary ]]; then
+  sudo -n cat "$evidence/auth-acl.sql" | production_sql | save after-acl.txt
+  sudo -n cmp -s "$evidence/expected-acl.txt" "$evidence/after-acl.txt" || fail 'Auth ACL differs from the reviewed replay'
 fi
 sudo -n cat "$evidence/count.sql" | production_sql 2>&1 |
   awk -v added="$added_relation" '!/^NOTICE:/ && (!length(added) || $0 != (added "|0"))' | save after-counts.txt
