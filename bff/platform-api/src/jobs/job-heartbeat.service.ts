@@ -1,18 +1,16 @@
 /**
- * job-heartbeat.service.ts — 后台任务心跳写入。
+ * Maintain the current heartbeat row for each scheduled job.
  * @package @vxture/bff-platform-api
+ * @layer Application
+ * @category job
+ * @author AI-Generated
+ * @date 2026-12-24
  *
- * 各 @Interval 作业在 tick 首尾调用（不列举——每加一个作业这里就会过期一次），
- * 原地 UPSERT 一行到
- * provisioning.background_jobs——是"这个作业现在活着吗、上次跑得怎么样"的当前态，
- * 不是逐 tick 追加的执行日志（最短 10s 一跳的作业逐条落库一天上万行，见该表 DDL
- * 表头注）。复用 ProvisioningModule 导出的 PROVISIONING_PG_POOL，不为一张心跳表
- * 单开一条连接。
- *
- * 心跳写入失败绝不能拖垮作业本身的真实工作——三个方法各自吞掉写库异常只记日志，
- * 调用方（各 job 的 tick()）不需要为心跳单独包一层 try/catch。
+ * The provisioning pool writes a status snapshot for Opera and the job monitor.
+ * Storage errors are logged so jobs can continue with their business work.
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
+// ⚠️ 跨层引用: Use the provisioning connection for scheduler status writes.
 import { PROVISIONING_PG_POOL } from "@vxture/service-provisioning";
 import type { Pool } from "pg";
 
@@ -23,29 +21,45 @@ export class JobHeartbeatService {
   constructor(@Inject(PROVISIONING_PG_POOL) private readonly pool: Pool) {}
 
   async recordStart(jobName: string, intervalMs: number): Promise<void> {
+    await this.startRun(jobName, intervalMs);
+  }
+
+  // --- Run identity ---------------------------------------------------------
+
+  /** Return the exact database start timestamp for a run-scoped completion. */
+  async startRun(jobName: string, intervalMs: number): Promise<string | null> {
     try {
-      await this.pool.query(
+      const { rows } = await this.pool.query<{ started_at: string }>(
         `insert into provisioning.background_jobs
            (job_name, status, interval_ms, last_started_at, updated_at)
-         values ($1, 'running', $2, now(), now())
+         values ($1, 'running', $2, clock_timestamp(), clock_timestamp())
          on conflict (job_name) do update set
            status = 'running',
            interval_ms = excluded.interval_ms,
-           last_started_at = now(),
-           updated_at = now()`,
+           last_started_at = greatest(
+             excluded.last_started_at,
+             provisioning.background_jobs.last_started_at + interval '1 microsecond'
+           ),
+           updated_at = clock_timestamp()
+         returning last_started_at::text as started_at`,
         [jobName, intervalMs],
       );
+      return rows[0]?.started_at ?? null;
     } catch (err) {
       this.logger.warn(
         `heartbeat recordStart failed for ${jobName}: ${String(err)}`,
       );
+      return null;
     }
   }
+
+  // --- Completion -----------------------------------------------------------
 
   async recordSuccess(
     jobName: string,
     durationMs: number,
     itemsProcessed: number,
+    runStartedAt?: string,
   ): Promise<void> {
     try {
       await this.pool.query(
@@ -57,8 +71,9 @@ export class JobHeartbeatService {
              last_error = null,
              run_count = run_count + 1,
              updated_at = now()
-         where job_name = $1`,
-        [jobName, durationMs, itemsProcessed],
+         where job_name = $1
+           and ($4::timestamptz is null or (last_started_at = $4 and status = 'running'))`,
+        [jobName, durationMs, itemsProcessed, runStartedAt ?? null],
       );
     } catch (err) {
       this.logger.warn(
@@ -71,6 +86,7 @@ export class JobHeartbeatService {
     jobName: string,
     durationMs: number,
     error: string,
+    runStartedAt?: string,
   ): Promise<void> {
     try {
       await this.pool.query(
@@ -81,8 +97,9 @@ export class JobHeartbeatService {
              last_error = $3,
              failure_count = failure_count + 1,
              updated_at = now()
-         where job_name = $1`,
-        [jobName, durationMs, error.slice(0, 1024)],
+         where job_name = $1
+           and ($4::timestamptz is null or (last_started_at = $4 and status = 'running'))`,
+        [jobName, durationMs, error.slice(0, 1024), runStartedAt ?? null],
       );
     } catch (err) {
       this.logger.warn(

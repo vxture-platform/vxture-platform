@@ -11,7 +11,10 @@ import { Module, type INestApplicationContext } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 // ⚠️ 跨层引用: Bind the production job to the domain pools.
 import { PROVISIONING_PG_POOL } from "@vxture/service-provisioning";
-import { COMMERCE_PG_POOL } from "@vxture/service-subscription";
+import {
+  COMMERCE_PG_POOL,
+  PgUsageRollupRepository,
+} from "@vxture/service-subscription";
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { Pool } from "pg";
@@ -64,6 +67,7 @@ const baseUrl = process.env.CAPABILITY_USAGE_TEST_DATABASE_URL;
 const database = `n08_rollup_${randomUUID().replaceAll("-", "")}`;
 const workspace = randomUUID();
 const product = randomUUID();
+const eventHour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);
 
 describe.runIf(Boolean(baseUrl))(
   "usage rollup job with separate live roles",
@@ -71,6 +75,8 @@ describe.runIf(Boolean(baseUrl))(
     let admin: Pool;
     let fixture: Pool;
     let commerce: Pool;
+    let operaReader: Pool;
+    let databaseUrl: string;
     let runPool: Pool;
     let app: INestApplicationContext;
     let created = false;
@@ -89,7 +95,8 @@ describe.runIf(Boolean(baseUrl))(
       await admin.query(`create database "${database}"`);
       created = true;
       url.pathname = `/${database}`;
-      fixture = new Pool({ connectionString: url.href });
+      databaseUrl = url.href;
+      fixture = new Pool({ connectionString: databaseUrl });
       await fixture.query(`do $$ begin
       if not exists (select from pg_roles where rolname = 'svc_opera_bff') then
         create role svc_opera_bff nologin;
@@ -122,8 +129,12 @@ describe.runIf(Boolean(baseUrl))(
         [product],
       );
       commerce = new Pool({
-        connectionString: url.href,
+        connectionString: databaseUrl,
         options: "-c role=platform_svc",
+      });
+      operaReader = new Pool({
+        connectionString: databaseUrl,
+        options: "-c role=reporting_ro",
       });
       url.username = "svc_usage_rollup";
       url.password = "";
@@ -153,6 +164,7 @@ describe.runIf(Boolean(baseUrl))(
       try {
         await app?.close();
         await commerce?.end();
+        await operaReader?.end();
         await fixture?.end();
         if (created) await admin.query(`drop database "${database}"`);
       } finally {
@@ -177,13 +189,20 @@ describe.runIf(Boolean(baseUrl))(
     const seed = (amount: number) =>
       fixture.query(
         `insert into metering.usage_events(workspace_id,product_id,metric_key,total_amount,created_at)
-     values ($1,$2,'n08.rollup',$3,date_trunc('hour',now()))`,
-        [workspace, product, amount],
+     values ($1,$2,'n08.rollup',$3,$4)`,
+        [workspace, product, amount, eventHour],
       );
 
     async function status() {
-      const { rows } = await fixture.query(
-        "select status,last_items_processed,run_count,failure_count from provisioning.background_jobs where job_name=$1",
+      const { rows } = await operaReader.query<{
+        status: string;
+        started_at: string;
+        last_items_processed: number | null;
+        run_count: string;
+        failure_count: string;
+      }>(
+        `select status,last_started_at::text as started_at,last_items_processed,run_count,failure_count
+         from provisioning.background_jobs where job_name=$1`,
         [JOB_NAME],
       );
       return rows[0];
@@ -249,6 +268,112 @@ describe.runIf(Boolean(baseUrl))(
           )
         ).rows,
       ).toEqual([{ count: 2 }]);
+    });
+
+    it("keeps the current heartbeat through handoff and resuming the original scheduler", async () => {
+      const originalJob = app.get(UsageRollupJob);
+      const originalHeartbeat = app.get(JobHeartbeatService);
+      const candidatePool = usageRollupPoolProvider.useFactory(commerce);
+      const candidateHeartbeatPool = new Pool({
+        connectionString: databaseUrl,
+        options: "-c role=platform_svc",
+      });
+      const candidateHeartbeat = new JobHeartbeatService(
+        candidateHeartbeatPool,
+      );
+      const candidateJob = new UsageRollupJob(
+        new PgUsageRollupRepository(candidatePool),
+        candidateHeartbeat,
+      );
+      const baseline = await status();
+      const successful = BigInt(baseline?.run_count ?? 0);
+      const failures = baseline?.failure_count ?? "0";
+      const previous = (await summaries())[0] ?? "0";
+      const expected = (BigInt(previous) + 3n).toString();
+      const writeFailure =
+        originalHeartbeat.recordFailure.bind(originalHeartbeat);
+      let releaseFailure!: () => void;
+      const delayedFailure = new Promise<void>((resolve) => {
+        releaseFailure = resolve;
+      });
+      const fail = vi
+        .spyOn(originalHeartbeat, "recordFailure")
+        .mockImplementationOnce(async (...args) => {
+          await delayedFailure;
+          await writeFailure(...args);
+        });
+      let oldRun: Promise<void> | undefined;
+
+      try {
+        await seed(3);
+        const lock = await fixture.connect();
+        try {
+          await lock.query("begin");
+          await lock.query(
+            "lock table metering.usage_summary_years in access exclusive mode",
+          );
+          oldRun = originalJob.tick();
+          await vi.waitFor(() => expect(fail).toHaveBeenCalledOnce(), {
+            timeout: 5_000,
+          });
+        } finally {
+          await lock.query("rollback");
+          lock.release();
+        }
+
+        await candidateJob.tick();
+        const current = await status();
+        expect(current).toMatchObject({
+          status: "success",
+          run_count: (successful + 1n).toString(),
+          failure_count: failures,
+        });
+        expect(await summaries()).toEqual(Array(5).fill(expected));
+
+        releaseFailure();
+        await oldRun;
+        await candidateHeartbeat.recordSuccess(
+          JOB_NAME,
+          0,
+          0,
+          current!.started_at,
+        );
+        expect(await status()).toEqual(current);
+
+        await originalJob.tick();
+        expect(await status()).toMatchObject({
+          status: "success",
+          run_count: (successful + 2n).toString(),
+          failure_count: failures,
+        });
+        expect(await summaries()).toEqual(Array(5).fill(expected));
+      } finally {
+        releaseFailure();
+        await oldRun;
+        fail.mockRestore();
+        await Promise.all([
+          new UsageRollupPoolLifecycle(
+            candidatePool,
+            commerce,
+          ).onModuleDestroy(),
+          candidateHeartbeatPool.end(),
+        ]);
+      }
+    }, 15_000);
+
+    it("recomputes projections when the heartbeat connection cannot register a run", async () => {
+      const baseline = await status();
+      const prior = (await summaries())[0] ?? "0";
+      const job = new UsageRollupJob(
+        new PgUsageRollupRepository(runPool),
+        new JobHeartbeatService(runPool),
+      );
+      await seed(2);
+      await job.tick();
+      expect(await summaries()).toEqual(
+        Array(5).fill((BigInt(prior) + 2n).toString()),
+      );
+      expect(await status()).toEqual(baseline);
     });
   },
 );

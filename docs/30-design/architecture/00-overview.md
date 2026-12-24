@@ -56,18 +56,6 @@ dependencies on UI libraries and browser SDKs follow the
 | Shared         | `packages/shared/*`                                                          | Utilities and types                                        |
 | Design System  | `@vxture/design-*` registry packages                                         | UI primitives maintained in the design repository          |
 
--------------------- | ---------------------------------- | --------------------------------- | --------------- |
-| Portal Web | `portals/*` | Platform management UI | Slow |
-| Agent Web | `agent-studio/*` | Agent product UI | Fast |
-| Agent Server | `agent-server/*` | Agent-private backend | Fast |
-| BFF | `bff/*` | Frontend ↔ backend bridge | Medium |
-| Services | `services/*/*` | Shared domain logic | Slow |
-| Core | `packages/core/*` | Platform infrastructure | Very slow |
-| Model Runtime Client | `packages/ai/model-runtime-client` | Shared Model Runtime capabilities | Medium |
-| Platform SDK | `packages/platform/*` | 3rd-party SDK wrappers | Low |
-| Design System | `packages/design/*` | UI primitives | Slow |
-| Shared | `packages/shared/*` | Utilities and types | Very slow |
-
 ---
 
 # 4. Platform Entrances and Product Integration
@@ -140,13 +128,23 @@ the **Service Layer** represents **business-level functionality**.
 Examples include billing, subscriptions, support tickets, and
 other domain services that are shared across the platform.
 
-The three business chains each track the fact owner, permitted writer, transaction or
-publication boundary, and recovery owner. Identity governs sessions and membership.
-Commerce governs orders, billing, payments, and subscription lifecycle. Metering governs
-usage events, quota deductions, and recomputable aggregates. Services that must commit
-financial facts together preserve the shared transaction for money, vouchers, and allocations.
-An independently deployed service requires a verified contract, production role binding,
-recovery behavior, and rollback. See the [data access design](../platform/30-data-access.md).
+The three business chains each record a fact owner, a permitted writer, a
+transaction or publication boundary, and a recovery owner. The deployed N08
+baseline uses the following boundaries.
+
+| Chain    | Domain facts and transaction boundary                                                                                                                                                                                                | Runtime boundary                                                                                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity | Account and organization services own account and membership facts. Auth owns central sessions and revocation. Each relying party owns its local session and recovery.                                                               | Auth BFF runs the central entry point. Its operations pool uses `svc_auth_bff` for the allowed authorization operations.                                             |
+| Commerce | Billing owns independent invoice collection. Order-funded money, wallet entries, voucher changes, and related allocations keep their existing atomic transaction. The order domain records fulfillment failures and manual handover. | Admin BFF handles operator entry points. Platform API runs automatic order and refund recovery against the persisted facts.                                          |
+| Metering | Raw usage and quota deductions retain their write and recovery paths. The five usage summaries are projections that can be rebuilt from raw events.                                                                                  | The summaries use `svc_usage_rollup`. Platform API still schedules the rollup and writes job status through its provisioning connection. Opera reads the job status. |
+
+A separately deployed component requires a verified consumer contract, a
+database role limited to its operation, and a record of its recovery and
+rollback responsibilities. Before transferring a schedule, verify who starts
+each run, how concurrent or late completions affect the reported state, and
+how the previous owner resumes without losing pending work. Usage rollup is the
+first candidate for this exercise. See the [service layer](./04-service-layer.md#independent-runtime-acceptance)
+and [data access design](../platform/30-data-access.md).
 
 ---
 

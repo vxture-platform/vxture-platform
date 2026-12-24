@@ -86,13 +86,14 @@ It does not appear in the package name. Consumers always import using `@vxture/s
 
 # 3. Current Domain Groups
 
-| Domain         | Directory                | Services                                                  |
-| -------------- | ------------------------ | --------------------------------------------------------- |
-| `commerce`     | `services/commerce/`     | `@vxture/service-billing`, `@vxture/service-subscription` |
-| `identity`     | `services/identity/`     | `@vxture/service-iam`                                     |
-| `notification` | `services/notification/` | `@vxture/service-mail`, `@vxture/service-sms`             |
-| `support`      | `services/support/`      | `@vxture/service-ticket`, `@vxture/workers`               |
-| `tenant`       | `services/tenant/`       | `@vxture/service-organization`                            |
+| Domain       | Directory                | Workspace packages                             |
+| ------------ | ------------------------ | ---------------------------------------------- |
+| Commerce     | `services/commerce/`     | Billing, Promotion, Provisioning, Subscription |
+| Identity     | `services/identity/`     | Account, IAM, Organization                     |
+| Notification | `services/notification/` | Dispatch, Mail, Notice, SMS                    |
+| Operations   | `services/ops/`          | Ops Todos                                      |
+| Platform     | `services/platform/`     | Customer Portal, Sharing                       |
+| Support      | `services/support/`      | Review, Ticket, Workers                        |
 
 **Adding a new service**:
 
@@ -187,6 +188,24 @@ Any frontend code
 
 Services must remain **isolated from each other**.
 Cross-domain orchestration belongs in the BFF aggregator layer, not in services.
+
+## Independent runtime acceptance
+
+A domain package can be hosted by a BFF or a worker. Its public interface,
+database grants, and business transaction remain separately reviewable.
+
+| Chain    | Required evidence                                                                                                                                                                                                                                               |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity | Identify the owner of authorization records and the realm and workspace scopes. Prove grant, same-key replay, revocation, and RP recovery through existing sessions. A revoked workspace loses access while another authorized workspace remains usable.        |
+| Commerce | Exercise Billing collection with its dedicated role. Verify atomic order, wallet, voucher, and refund allocation writes. Verify paid-order recovery, manual handover, and refund compensation across a process restart, with one effect per business operation. |
+| Metering | Rebuild the five projections with the rollup role. Rehearse overlap, a missed run, transaction rollback, and catch-up. Confirm that the displayed heartbeat observes the current run and that Opera can detect silence and failure after a schedule transfer.   |
+
+The rollout record identifies the current and candidate schedule owners, the
+database role for each data path, and the component that reports health. It
+also records how to stop the candidate and resume the previous schedule.
+A rollback rehearsal proves that pending work can be resumed and durable
+business effects remain idempotent. An independent rollup deployment remains a
+candidate until those checks pass.
 
 ---
 
