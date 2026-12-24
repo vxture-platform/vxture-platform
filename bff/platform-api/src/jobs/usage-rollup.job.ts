@@ -1,26 +1,26 @@
 /**
- * usage-rollup.job.ts — interval driver for the usage_summary_* downsampling
- * rollup (data_commerce_200 §9: events → hours → days → weeks/months →
- * years). 纯统计/看板 — NEVER a billing basis: billing reads usage_events over
- * the subscription-anchored cycle window; these five tables only feed the
- * console usage-analytics views.
+ * Run the five usage projections used for statistics and reporting.
+ * @package @vxture/bff-platform-api
+ * @layer Application
+ * @category job
+ * @author AI-Generated
+ * @date 2026-12-24
  *
- * The write logic (sliding-window recompute + idempotent upsert per layer)
- * lives in the commerce PgUsageRollupRepository; this class only drives it.
- * Cross-instance races are harmless by construction — both passes recompute
- * the same window to the same totals.
+ * PgUsageRollupRepository serializes projection updates across instances.
+ * The heartbeat ties each completion to the start that registered it.
  *
  * USAGE_ROLLUP_INTERVAL_MS tunes the cadence (default 300s — boards tolerate
  * minutes of lag; the recompute window is hours wide, so missed ticks heal).
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Interval } from "@nestjs/schedule";
+// ⚠️ 跨层引用: Delegate projection writes to the subscription repository.
 import type { PgUsageRollupRepository } from "@vxture/service-subscription";
 import { USAGE_ROLLUP_REPOSITORY } from "./usage-rollup.provider";
 import { JobHeartbeatService } from "./job-heartbeat.service";
 import { sweepIntervalMs } from "./sweep-interval.util";
 
-/** provisioning.background_jobs 主键，opera「任务调度」用它认作业。 */
+/** Stable job key consumed by the Opera scheduler view. */
 export const JOB_NAME = "usage-rollup";
 
 const DEFAULT_INTERVAL_MS = 300_000;
@@ -49,25 +49,32 @@ export class UsageRollupJob {
     if (this.inFlight) return;
     this.inFlight = true;
     const startedAt = Date.now();
-    await this.heartbeat.recordStart(JOB_NAME, this.intervalMs);
+    let runStartedAt: string | null = null;
     try {
+      runStartedAt = await this.heartbeat.startRun(JOB_NAME, this.intervalMs);
       const touched = await this.rollup.rollup();
       if (touched > 0) {
         this.logger.log(`usage rollup: ${touched} summary rows upserted`);
       }
-      await this.heartbeat.recordSuccess(
-        JOB_NAME,
-        Date.now() - startedAt,
-        touched,
-      );
+      if (runStartedAt !== null) {
+        await this.heartbeat.recordSuccess(
+          JOB_NAME,
+          Date.now() - startedAt,
+          touched,
+          runStartedAt,
+        );
+      }
     } catch (err) {
       // Never let a pass kill the interval; the next tick retries.
       this.logger.error(`usage rollup failed: ${String(err)}`);
-      await this.heartbeat.recordFailure(
-        JOB_NAME,
-        Date.now() - startedAt,
-        String(err),
-      );
+      if (runStartedAt !== null) {
+        await this.heartbeat.recordFailure(
+          JOB_NAME,
+          Date.now() - startedAt,
+          String(err),
+          runStartedAt,
+        );
+      }
     } finally {
       this.inFlight = false;
     }
