@@ -11,7 +11,15 @@ import assert from "node:assert/strict";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { Pool } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 // ⚠️ 跨层引用: Exercise the existing encrypted webhook-key implementation.
 import { deriveSecretKey, encryptSecret } from "@vxture/core-utils";
 import { PgProvisioningRepository } from "./repository/pg-provisioning.repository";
@@ -65,6 +73,7 @@ interface DeliveryRow {
   status: string;
   attempts: number;
   response_code: number | null;
+  leased_by: string | null;
   leased_until: Date | null;
   delivered_at: Date | null;
   updated_at: Date;
@@ -103,10 +112,14 @@ describe.skipIf(!enabled)("S06 platform voucher notification delivery", () => {
   let identityVerified = false;
   const previousMaster = process.env["PLATFORM_WEBHOOK_ENC_KEY"];
 
-  function dispatcher(pool: Pool) {
+  function dispatcher(
+    pool: Pool,
+    settings = cfg,
+    repository = new PgProvisioningRepository(pool),
+  ) {
     return new ProvisioningService(
-      new PgProvisioningRepository(pool),
-      cfg,
+      repository,
+      settings,
       { resolve: (ref) => (ref === "S06_TEST_SECRET" ? secret : null) },
       {
         deliveryFailed: (input) => {
@@ -543,6 +556,99 @@ describe.skipIf(!enabled)("S06 platform voucher notification delivery", () => {
     expect(received[0]?.payload).toEqual(queued.payload);
     expect((await row(id!)).leased_until).toBeNull();
     expect((await service.dispatchPending()).claimed).toBe(0);
+  });
+
+  it("rejects all old outcomes after a different dispatch pass takes over", async () => {
+    const id = await repo.enqueueEvent(input());
+    assert.ok(id);
+    const firstRepo = new PgProvisioningRepository(shared);
+    const nextRepo = new PgProvisioningRepository(worker);
+    const [old] = await firstRepo.claimBatch(30, 1);
+    assert.ok(old);
+    expect(await firstRepo.startDelivery(id, old.leaseId, 60)).toBe(true);
+    expect((await row(id)).leased_until?.getTime()).toBeGreaterThan(
+      Date.now() + 40_000,
+    );
+    await owner.query(
+      "update provisioning.webhook_deliveries set leased_until=clock_timestamp()-interval '1 second' where id=$1",
+      [id],
+    );
+    expect(await firstRepo.startDelivery(id, old.leaseId, 60)).toBe(false);
+    expect(await nextRepo.recoverExpiredLeases()).toBe(1);
+    const [current] = await nextRepo.claimBatch(30, 1);
+    assert.ok(current);
+    expect(current.leaseId).not.toBe(old.leaseId);
+    expect(current.payload).toEqual(old.payload);
+    expect(await firstRepo.markDelivered(id, old.leaseId, 200)).toBe(false);
+    expect(await nextRepo.markDelivered(id, current.leaseId, 204)).toBe(true);
+    expect(await firstRepo.markRetry(id, old.leaseId, 1, new Date(), 503)).toBe(
+      false,
+    );
+    expect(await firstRepo.markFailed(id, old.leaseId, 2, 503)).toBe(false);
+    expect(await nextRepo.markDelivered(id, current.leaseId, 200)).toBe(false);
+    expect(await row(id)).toMatchObject({
+      status: "delivered",
+      attempts: 0,
+      response_code: 204,
+      leased_by: null,
+      leased_until: null,
+    });
+  });
+
+  it("keeps the successful takeover and suppresses a late failure alert", async () => {
+    const id = await repo.enqueueEvent(input());
+    assert.ok(id);
+    const oldRepo = new PgProvisioningRepository(shared);
+    const finalize = oldRepo.markFailed.bind(oldRepo);
+    let signalReached!: () => void;
+    let resumeOld!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      signalReached = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      resumeOld = resolve;
+    });
+    vi.spyOn(oldRepo, "markFailed").mockImplementationOnce(async (...args) => {
+      signalReached();
+      await resume;
+      return finalize(...args);
+    });
+    receiverFailure = 503;
+    const oldPass = dispatcher(
+      shared,
+      { ...cfg, maxAttempts: 1 },
+      oldRepo,
+    ).dispatchPending();
+    try {
+      await Promise.race([
+        reached,
+        oldPass.then(() => {
+          throw new Error("Old pass finished before its final write");
+        }),
+      ]);
+      await owner.query(
+        "update provisioning.webhook_deliveries set leased_until=clock_timestamp()-interval '1 second' where id=$1",
+        [id],
+      );
+      receiverFailure = 0;
+      expect(await second.dispatchPending()).toMatchObject({
+        recovered: 1,
+        delivered: 1,
+      });
+    } finally {
+      resumeOld();
+      await oldPass;
+    }
+    expect(await oldPass).toMatchObject({ claimed: 1, failed: 0, retried: 0 });
+    expect(await row(id)).toMatchObject({
+      status: "delivered",
+      attempts: 0,
+      response_code: 200,
+      leased_by: null,
+    });
+    expect(received.map((delivery) => delivery.delivery)).toEqual([id, id]);
+    expect(applied.size).toBe(1);
+    expect(alerts).toHaveLength(0);
   });
 
   it("retry exhaustion persists failure, alerts once and stops automatic claims", async () => {

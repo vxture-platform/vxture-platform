@@ -27,6 +27,7 @@ const KEY = "test-master-key-2026";
 function build(delivery: Partial<ClaimedDelivery>) {
   const claimed: ClaimedDelivery = {
     id: "d-1",
+    leaseId: "claim-1",
     workspaceId: "ws-1",
     tenantId: "t-1",
     applicationId: "p-1",
@@ -42,9 +43,10 @@ function build(delivery: Partial<ClaimedDelivery>) {
   const repo = {
     recoverExpiredLeases: vi.fn(async () => 0),
     claimBatch: vi.fn(async () => [claimed]),
-    markDelivered: vi.fn(async () => undefined),
-    markRetry: vi.fn(async () => undefined),
-    markFailed: vi.fn(async () => undefined),
+    startDelivery: vi.fn(async () => true),
+    markDelivered: vi.fn(async () => true),
+    markRetry: vi.fn(async () => true),
+    markFailed: vi.fn(async () => true),
   };
   /* 记下每次投递用的签名头。签名头是**密钥的函数**——用了哪个密钥,
      这里就能看出来,不需要把私有方法暴露出去。 */
@@ -95,6 +97,24 @@ describe("webhook 密钥:密文优先于 env", () => {
     process.env.TENDERFORGE_PROVISION_WEBHOOK_SECRET = "env-secret";
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-10T12:00:00Z"));
+  });
+
+  it("skips a batch member that lost its lease before sending", async () => {
+    const { svc, posted, repo } = build({
+      webhookSecretRef: "TENDERFORGE_PROVISION_WEBHOOK_SECRET",
+    });
+    repo.startDelivery.mockResolvedValueOnce(false);
+    await expect(svc.dispatchPending()).resolves.toEqual({
+      recovered: 0,
+      claimed: 1,
+      delivered: 0,
+      retried: 0,
+      failed: 0,
+    });
+    expect(posted).toHaveLength(0);
+    expect(repo.markDelivered).not.toHaveBeenCalled();
+    expect(repo.markRetry).not.toHaveBeenCalled();
+    expect(repo.markFailed).not.toHaveBeenCalled();
   });
 
   it("两个都在时用密文那个", async () => {

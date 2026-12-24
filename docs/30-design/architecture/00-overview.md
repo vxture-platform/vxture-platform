@@ -67,12 +67,20 @@ dependencies on UI libraries and browser SDKs follow the
 | Workbench            | `workbench-bff`                                    | Daily subscription and product access for ruyin.work and the Ruyin desktop client                 |
 | Admin                | `admin-bff`                                        | Platform operations, including manual collection, refunds, and operator-assisted subscriptions    |
 | Opera and Arche      | `opera-bff` and `arche-bff`                        | Product operations and platform governance                                                        |
-| Customer Portal      | `tenant-bff`                                       | A tenant's customer-facing entrance with an independent build and deployment definition           |
+| Customer Portal      | `tenant-bff`                                       | Published tenant branding, host-bound sign-in, and member access to the tenant's bound workspace  |
 
 Console and Workbench can both display subscriptions and entitlements. Their views
 use common domain facts, and each application enforces its own scope and permissions.
+Customer Portal serves the approved configuration for an exact tenant hostname.
+Tenant BFF verifies current organization and workspace membership before returning
+the workspace and its available applications. Console exposes configuration and
+submission to authorized tenant users. Admin handles configuration and approval.
+Auth owns the central session, and Tenant BFF owns the host-bound RP session.
+
 A retirement decision requires evidence of actual consumers, an available replacement,
-and a verified rollback path. Customer Portal production usage remains to be verified.
+and a verified rollback path. For Customer Portal, verify the published hostname,
+member access, sign-in and logout callbacks, and continuity of the published
+configuration. Recent sign-in counts cover only one part of actual use.
 
 External products integrate through Auth BFF and Platform API. Interface details
 are maintained in the [product integration rules](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)

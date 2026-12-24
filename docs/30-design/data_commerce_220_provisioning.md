@@ -20,11 +20,11 @@
 
 通知仍通过 notice 包唯一系统写路；`svc_platform_api` 仅新增通知的 `expires_at/updated_at` 更新权限。迁移是独立增量文件，不运行重置或全量 seed。
 
-| 维度     | 订阅（metering/billing）                                    | 开通（本 schema）                                                                                     |
-| -------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| 表达     | 商业权利：workspace 买了哪个 plan_version、配额池余量、账单 | 业务空间初始化：外部产品仓这个 workspace 的业务空间是否已建/已拆                                      |
-| SoT      | `metering.subscriptions` + `quota_pools`                    | `provisionings`（状态机）                                                                             |
-| 触发关系 | 订阅创建/变更触发开通事件                                   | 开通不等于订阅：可"已订未开(pending)"、"退订但延迟拆除(仍 provisioned)"、"跨 plan 升降级期间保持不变" |
+| 维度     | 订阅（metering/billing）                                    | 开通（本 schema）                                                            |
+| -------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| 表达     | 商业权利：workspace 买了哪个 plan_version、配额池余量、账单 | 平台对外部产品工作区发出的开通或退开通指令，以及另行登记的产品回执           |
+| SoT      | `metering.subscriptions` + `quota_pools`                    | `provisionings`（状态机）                                                    |
+| 触发关系 | 订阅创建/变更触发开通事件                                   | 订阅状态描述商业权益。开通状态描述平台指令，产品回执和 HTTP 投递状态各自可查 |
 
 **方向性**：`webhook_deliveries` = 平台→产品（outbound、异步、webhook 推送）；metering 的 consume = 产品→平台（inbound、同步）。两者方向/协议/SoT 全不同，不可复用同一通道。
 
@@ -47,7 +47,7 @@
 
 约束：`UNIQUE(workspace_id, product_id)`——每 workspace+product 至多一条。
 
-**状态机**（三态，不超前加 transient/failed）：`pending`（订阅已建、待推送开通）→ `provisioned`（产品回执成功）→ `deprovisioned`（退订后拆除完成）。重新订阅 = **复用同一行**（受唯一约束），`deprovisioned → pending → provisioned` 回流，每跳 `version += 1`。
+**开通状态**：保留 `pending`、`provisioned`、`deprovisioned` 三态。当前入队事务按平台指令写入 `provisioned` 或 `deprovisioned`，同一工作区和产品复用原行，每次指令推进 `version`。产品回执写入 `metadata`，由独立读取路径核对。[开通状态与回执仓储](../../services/commerce/provisioning/src/repository/pg-provisioning.repository.ts)
 
 **`version` 双职**：① 乐观锁，防并发状态迁移互相覆盖；② 投递排序键——`webhook_deliveries` 携带迁移时的 `version`，产品端据此丢弃乱序到达的旧事件。
 
@@ -76,7 +76,7 @@
 | `response_code`                                      | int          | NULL                                 | 末次 HTTP 响应码                                                                                                                                                                                                                                                                                                                                                                                 |
 | `last_error`                                         | varchar(512) | NULL                                 |                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `signature`                                          | varchar(256) | NULL                                 | HMAC 头值（`product.product_webhooks.webhook_secret_ref` 签发）                                                                                                                                                                                                                                                                                                                                  |
-| `leased_by`                                          | varchar(64)  | NULL                                 | 抢占该行的 worker 标识                                                                                                                                                                                                                                                                                                                                                                           |
+| `leased_by`                                          | varchar(64)  | NULL                                 | 当前批次领取标识，每次领取重新生成                                                                                                                                                                                                                                                                                                                                                               |
 | `leased_until`                                       | timestamptz  | NULL                                 | 租约到期                                                                                                                                                                                                                                                                                                                                                                                         |
 | `last_attempt_at` / `next_retry_at` / `delivered_at` | timestamptz  | NULL                                 |                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `created_at` / `updated_at`                          | timestamptz  | NOT NULL DEFAULT now()               |                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -86,8 +86,9 @@
 **投递语义**：
 
 - **入队幂等**：`INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`。
-- **lease 领取**：`UPDATE ... SET status='delivering', leased_by=:w, leased_until=now()+lease WHERE ... status IN ('pending','failed') AND (next_retry_at IS NULL OR next_retry_at<=now()) AND (leased_until IS NULL OR leased_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT :n`——`SKIP LOCKED` 多 worker 并行不抢锁；租约过期即可被另一 worker 接管。
-- **retry/终态**：成功 → `delivered`；可重试失败 → `failed` + 指数退避 `next_retry_at`；`attempts>=max_attempts` → `dead`（死信，转人工/告警）。
+- **领取与接管**：派发作业先把已过期的 `delivering` 行放回 `pending`，清空租约。到期的 `pending` 行通过 `FOR UPDATE SKIP LOCKED` 批量领取，本批使用新生成的 `leased_by`。旧版本在途行在原租约到期后也可领取。
+- **发送与结果**：每条开始发送前校验仍持有其有效租约，并续租覆盖请求超时。成功、退避和耗尽都按投递 ID、领取标识与有效租约更新。成功写 `delivered`，可重试失败回到 `pending` 并登记下次时间，耗尽写 `failed` 并告警。旧结果不改变队列或触发耗尽告警。
+- **恢复语义**：投递仍是至少一次。接管保留同一条事件和投递 ID。请求已送达但结果未落库时，产品按同一 ID 去重。
 - **签名**：投递前按 `product_id` 查 `product.product_webhooks` 取端点+密钥，HMAC 签名（平台自签密钥，非 Provider Key）。
 - **非 append-only**：本表是**可变工作队列**，不套用 metering 的 append-only 触发器；亦无需分区（量远低于用量事件）。留存靠定期归档 `delivered` 旧行。
 
@@ -103,6 +104,16 @@
 | schema | `product`                                  | `provisioning`                       |
 
 调用链：`subscriptions` 变更 / `quota_pools` 预警 → `provisionings` 状态迁移(`version++`) → 幂等 `INSERT webhook_deliveries` → worker lease 领取 → 按 `product_id` join 端点+密钥 → HMAC 签名 POST → 落 `status`/`response_code`。
+
+### 3.1 业务提交与投递恢复
+
+| 入口               | 业务事务内的持久事实                                                     | 提交后的恢复责任                                               |
+| ------------------ | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| 订单履约           | 收款先提交。履约另在一个事务提交订单终态、订阅权益和相关产品的开通意图。 | 订单域从已付款未履约恢复，可转人工。投递作业从已入队意图重试。 |
+| Console 订阅券兑换 | 订阅、配额、券核销、回执和开通及缓存失效事件同一事务提交。               | 同键重试返回原回执。Provisioning 从已提交的投递继续。          |
+| Console 延期券     | 延长订阅和随期配额，券核销、历史、回执与订阅变更事件同一事务提交。       | 同键重试返回原回执。产品侧按变更事件刷新权益，开通版本沿用。   |
+
+上述业务事务中的入队错误随事务整体回滚。通用事件需要端点登记，缺少登记时按现行规则跳过。订阅变更、开通队列 2xx 与产品空间的自身就绪分别依据各自持久状态核对。
 
 ---
 

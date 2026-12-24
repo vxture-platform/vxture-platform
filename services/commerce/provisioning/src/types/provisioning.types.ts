@@ -102,6 +102,8 @@ export interface EnqueueProvisioningInput {
 /** A delivery claimed for dispatch, joined with its app's webhook config. */
 export interface ClaimedDelivery {
   id: string;
+  /** Identifies this claim across lease recovery and reclaims. */
+  leaseId: string;
   workspaceId: string;
   tenantId: string;
   applicationId: string;
