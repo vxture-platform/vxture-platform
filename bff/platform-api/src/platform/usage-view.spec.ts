@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildConsumeResponse,
+  buildTokenConsumeResponse,
   composeQuotaExhaustedNotice,
   parseConsumeBody,
   parseConsumeRequest,
@@ -170,6 +171,38 @@ describe("buildConsumeResponse (ADR-11 §11.7 ③)", () => {
       took: 100,
       remaining: 0,
     });
+  });
+});
+
+describe("buildTokenConsumeResponse", () => {
+  const facts = {
+    tokenEventId: "token-1",
+    creditsMicro: 2_000_000n,
+    creditSkipReason: null,
+    wholeDue: 2n,
+    usageEventId: null,
+    consume: null,
+    replayed: true,
+  };
+
+  it("returns the stored usage event on a settled replay without a fresh consume result", () => {
+    const response = buildTokenConsumeResponse(
+      { ...facts, usageEventId: "usage-1" },
+      [],
+    );
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toMatchObject({
+      replayed: true,
+      token_event_id: "token-1",
+      event_id: "usage-1",
+      credits_deducted: 2,
+    });
+  });
+
+  it("omits the commercial event for a replay with only a raw Token fact", () => {
+    const { body } = buildTokenConsumeResponse(facts, []);
+    expect(body.token_event_id).toBe("token-1");
+    expect(body).not.toHaveProperty("event_id");
   });
 });
 

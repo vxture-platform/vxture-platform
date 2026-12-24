@@ -207,6 +207,18 @@ A rollback rehearsal proves that pending work can be resumed and durable
 business effects remain idempotent. An independent rollup deployment remains a
 candidate until those checks pass.
 
+## Ownership across transaction boundaries
+
+Record the service that owns each business fact, the state that survives a restart, and the caller responsible for resuming work. BFFs assemble the use case. A shared transaction is an explicit dependency when independent deployment is considered.
+
+| Chain                   | Owned fact, commit and recovery                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity and visibility | Auth owns central sessions and RP logout delivery. Organization owns membership. Sharing commits the grant and invalidates the visibility anchor together. Provisioning receives the revocation notification after commit. Before enabling a new grant writer, verify which product consumes revocations and how a missed enqueue is recovered. Retain Customer Portal while its account and tenant flows and logout callback lack verified replacements or its usage is unknown.                                                  |
+| Commerce                | Billing owns standalone invoice settlement. Order settlement commits payment, ledger, voucher and refund allocation facts under their existing transaction rules. The order domain resumes fulfillment and refunds from persisted state and events. Subscription owns entitlement changes. Fulfillment commits durable provisioning work with its entitlement change. Provisioning owns delivery attempts, leases and terminal state. Review other subscription writers against the same handoff before extracting either service. |
+| Metering                | Token ingestion owns the raw event and its deduplication record. Quota deduction owns the commercial usage event. C3 returns the persisted commercial event ID when an already settled report is replayed. The independent rollup worker writes the five statistics projections using its dedicated role and records its own heartbeat. Provisioning stores heartbeat state, Opera reads it, and Platform API runs the alert check.                                                                                                |
+
+[Session design](../identity/020-session.md) · [Sharing](../data_sharing_200_schema.md#4-invalidate-事件派生c3-42p43-实施) · [Order settlement](../product_321_order-payment-and-settlement.md) · [Metering](../data_commerce_200_metering.md)
+
 ---
 
 # 8. Consumers

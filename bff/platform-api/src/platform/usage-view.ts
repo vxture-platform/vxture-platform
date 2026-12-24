@@ -576,13 +576,19 @@ export function parseConsumeRequest(
   };
 }
 
-/** token 形态的回执：有扣减时沿用 buildConsumeResponse（metric=ai.credit），否则给一个「只记了事实」的壳。 */
+/**
+ * Build a Token receipt using the stored commercial event ID on settled replays.
+ * @param r - Persisted Token facts and any result from the current deduction.
+ * @param pools - Credit pools used to build the usage breakdown.
+ * @returns The C3 receipt with any persisted event references.
+ */
 export function buildTokenConsumeResponse(
   r: {
     tokenEventId: string | null;
     creditsMicro: bigint | null;
     creditSkipReason: "pre_cutover" | "failed_attempt" | "no_rate" | null;
     wholeDue: bigint;
+    usageEventId: string | null;
     consume: EngineConsumeResult | null;
     replayed: boolean;
   },
@@ -599,6 +605,7 @@ export function buildTokenConsumeResponse(
       };
   const body: ConsumeResponseBody = {
     ...base,
+    ...(r.usageEventId ? { event_id: r.usageEventId } : {}),
     ...(r.tokenEventId ? { token_event_id: r.tokenEventId } : {}),
     ...(r.creditsMicro !== null
       ? { credits_micro: Number(r.creditsMicro) }
