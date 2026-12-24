@@ -17,6 +17,26 @@ import { Pool } from "pg";
 const USAGE_ROLLUP_POOL = Symbol("USAGE_ROLLUP_POOL");
 export const USAGE_ROLLUP_REPOSITORY = Symbol("USAGE_ROLLUP_REPOSITORY");
 
+export function createDedicatedUsageRollupPool(
+  connectionString: string,
+  applicationName: string,
+): Pool {
+  const url = URL.canParse(connectionString) ? new URL(connectionString) : null;
+  if (
+    !url ||
+    !["postgres:", "postgresql:"].includes(url.protocol) ||
+    decodeURIComponent(url.username) !== "svc_usage_rollup"
+  ) {
+    throw new Error("Usage rollup database requires the svc_usage_rollup role");
+  }
+  return new Pool({
+    connectionString,
+    max: 2,
+    connectionTimeoutMillis: 5_000,
+    application_name: applicationName,
+  });
+}
+
 export const usageRollupPoolProvider = {
   provide: USAGE_ROLLUP_POOL,
   inject: [COMMERCE_PG_POOL],
@@ -24,23 +44,10 @@ export const usageRollupPoolProvider = {
     const connectionString = process.env.USAGE_ROLLUP_DATABASE_URL?.trim();
     if (!connectionString) return existing;
 
-    const url = URL.canParse(connectionString)
-      ? new URL(connectionString)
-      : null;
-    if (
-      !url ||
-      !["postgres:", "postgresql:"].includes(url.protocol) ||
-      decodeURIComponent(url.username) !== "svc_usage_rollup"
-    ) {
-      throw new Error(
-        "Usage rollup database requires the svc_usage_rollup role",
-      );
-    }
-    return new Pool({
+    return createDedicatedUsageRollupPool(
       connectionString,
-      max: 2,
-      application_name: "platform-api-usage-rollup",
-    });
+      "platform-api-usage-rollup",
+    );
   },
 };
 

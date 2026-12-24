@@ -347,6 +347,14 @@ Console 用量分析 `GET /api/usage/analytics` 直接读取原始事件，用�
 
 计量域负责根据原始分区与上游留存量确定补算范围，平台运维负责确认作业心跳、故障窗口和运行。漏跑跨出自动重算窗口时，先核查源数据仍覆盖缺口，再以固定范围在隔离库验证补算，生产执行单独登记和验收。测试在新增事件提交后人为阻塞年表写入，验证其余四级也回滚，恢复运行后五级与原始用量合计一致，且重跑不多算。双实例回归在两个执行者等待事务锁期间提交新事件，验证两者结束后五级都保留新合计。[汇总真库回归](../../services/commerce/subscription/src/repository/pg-usage-rollup.repository.itest.spec.ts)
 
+### 五级汇总独立调度
+
+五级投影的计算和事务归计量域。生产默认由 Platform API 调度。独立运行时，两端设置 `USAGE_ROLLUP_SCHEDULER=worker`，Platform API 取消这一项调度，保留 HTTP、其他作业和告警。独立进程从同一 Platform API 镜像以 `node main.cjs usage-rollup-worker` 启动，仅接入 `USAGE_ROLLUP_DATABASE_URL` 所指数据库，使用 `svc_usage_rollup`，启动前检查实际登录身份和心跳权限。
+
+开通域继续保存作业心跳。独立进程调用 `metering.start_usage_rollup_run(integer)` 和 `metering.finish_usage_rollup_run(timestamptz, integer, integer, text)`，两者固定作用于 `usage-rollup` 行。计量角色无需心跳表权限，Opera 继续通过只读连接查看，告警沿用现有失败与静默判定。默认五分钟一轮，静默阈值为十五分钟，监控器重启后的十分钟宽限期适用。
+
+切换前应用心跳迁移并核对函数授权，停止 API 中的汇总并确认在途轮次结束，再启动独立进程。验收首轮心跳及五级总量与原始事件一致。回退时先向独立进程发送 SIGTERM，等待正在执行的一轮完成和连接关闭，再把 API 的调度模式恢复为 `api`，从现有数据继续重算。隔离 PostgreSQL 已验证进程接管、在途退出、原调度接回和静默判定。实际告警送达随部署验收。
+
 ## 10. `entitlement_caches`（短 TTL 缓存，非 SoT）
 
 | 字段           | 类型        | 约束                       | 说明 |

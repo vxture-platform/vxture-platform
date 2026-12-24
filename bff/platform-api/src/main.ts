@@ -12,11 +12,31 @@
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
-import { AppModule } from "./app.module";
 import { setupOpenApi } from "@vxture/core-config/openapi";
 import { AllExceptionsFilter } from "./filters/all-exceptions.filter";
 
 async function bootstrap() {
+  if (process.argv[2] === "usage-rollup-worker") {
+    const { runUsageRollupWorker } = await import("./jobs/usage-rollup.worker");
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    try {
+      await runUsageRollupWorker(controller.signal);
+    } catch {
+      Logger.error(
+        "Usage rollup worker startup failed. Verify its database role and heartbeat migration.",
+        "Bootstrap",
+      );
+      process.exitCode = 1;
+    } finally {
+      process.removeListener("SIGTERM", stop);
+      process.removeListener("SIGINT", stop);
+    }
+    return;
+  }
+  const { AppModule } = await import("./app.module");
   // TD-024 boot-smoke: resolve the full DI graph from the real esbuild bundle
   // with fake env, without listening, then exit (surfaces the esbuild
   // implicit-constructor-injection trap that tsc and unit tests miss).
