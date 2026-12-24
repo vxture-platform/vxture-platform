@@ -54,13 +54,20 @@ auth_grants() {
 }
 id=$(printf 'a%.0s' {1..64})
 second=$(printf 'b%.0s' {1..64})
+rollup_id=$(printf 'c%.0s' {1..64})
 case "$1 $2" in
   'image inspect') printf 'sha256:%s\n' "$id"; exit ;;
   'inspect --format')
     if [[ "$3" == *HostConfig.NetworkMode* ]]; then echo none; exit; fi
     if [[ "$3" == *Config.Labels* ]]; then echo "$N05_RUN_ID"; exit; fi
     state=true; [[ ! -e "$FIXTURE/stopped" ]] || state=false
-    if [[ "$3" == '{{.State.Running}}' ]]; then echo "$state"; exit; fi
+    if [[ "$3" == '{{.State.Running}}' ]]; then
+      if [[ "$4" == "$rollup_id" ]]; then
+        state=true; [[ ! -e "$FIXTURE/rollup-stopped" ]] || state=false
+      fi
+      echo "$state"
+      exit
+    fi
     if [[ "$3" != *'index .State "Health"'* ]]; then
       printf 'template: map has no entry for key "Health"\n' >&2
       exit 1
@@ -69,7 +76,7 @@ case "$1 $2" in
     for container in "${@:4}"; do
       writer_number=$((writer_number + 1))
       status=healthy
-      if [[ "$writer_number" == 9 ]]; then
+      if [[ "$writer_number" == 9 || "$container" == "$rollup_id" ]]; then
         status=none
       elif [[ "$writer_number" == 1 && "${FAIL_PHASE:-}" == unhealthy ]]; then
         status=unhealthy
@@ -81,15 +88,39 @@ case "$1 $2" in
     if [[ "$3" == 2 ]]; then event sandbox-stopped; exit; fi
     event stop-writers
     : > "$FIXTURE/stopped"
+    if [[ " $* " == *" $rollup_id "* ]]; then
+      event stop-rollup-worker
+      : > "$FIXTURE/rollup-stopped"
+    fi
     [[ "${FAIL_PHASE:-}" != stop ]]
     exit ;;
 esac
 case "$1" in
+  ps)
+    [[ "$*" == 'ps --filter name=^/vx-platform-usage-rollup-worker$ --format {{.Names}}' ]]
+    if [[ "${ROLLUP_RUNNING:-}" == yes ]]; then
+      printf 'vx-platform-usage-rollup-worker\n'
+    fi
+    ;;
   inspect)
-    if [[ "$4" == *Id* ]]; then printf 'true %s\n' "$id"
+    if [[ "$2" == vx-platform-usage-rollup-worker ]]; then
+      [[ "${ROLLUP_RUNNING:-}" == yes && "$4" == *Id* ]]
+      printf 'true %s\n' "$rollup_id"
+    elif [[ "$2" == "$rollup_id" ]]; then
+      if [[ -e "$FIXTURE/rollup-stopped" ]]; then echo false; else echo true; fi
+    elif [[ "$4" == *Id* ]]; then printf 'true %s\n' "$id"
     elif [[ -e "$FIXTURE/stopped" ]]; then echo false
     else echo true; fi ;;
-  start) event restart-writer; rm -f -- "$FIXTURE/stopped" ;;
+  start)
+    if [[ "$2" == "$rollup_id" ]]; then
+      [[ -e "$FIXTURE/rollup-stopped" ]]
+      event restart-rollup-worker
+      rm -f -- "$FIXTURE/rollup-stopped"
+    else
+      event restart-writer
+      rm -f -- "$FIXTURE/stopped"
+    fi
+    ;;
   port) : ;;
   exec)
     case "$*" in
@@ -252,7 +283,8 @@ if N05_CUTOVER_SCOPE=2026-12-17-other.sql bash "$SCRIPT" --plan; then exit 1; fi
 printf 'ok - offline plan rejects an unknown scope and a hash from another scope\n'
 
 run_case() {
-  local phase=$1 number=$2 batch=N05
+  local phase=$1 number=$2 batch=N05 expected_writers=10
+  [[ "${ROLLUP_RUNNING:-}" != yes ]] || expected_writers=11
   case "$N05_CUTOVER_SCOPE" in bounded-payment-and-rollup-roles|auth-operations-role-boundary) batch=N08 ;; esac
   rm -f -- "$T/auth-narrowed"
   : > "$T/events"
@@ -262,7 +294,7 @@ run_case() {
   else
     [[ "$phase" != success ]] || { cat "$T/output"; exit 1; }
   fi
-  [[ ! -e "$T/stopped" ]]
+  [[ ! -e "$T/stopped" && ! -e "$T/rollup-stopped" ]]
   if grep -q 'fixture-secret-never-print' "$T/output"; then echo 'Secret leaked'; exit 1; fi
   reject_events() {
     if grep -Eq "$1" "$T/events"; then printf 'Unexpected event: %s\n' "$1"; return 1; fi
@@ -284,7 +316,7 @@ run_case() {
       diff -u <(printf 'stop-writers\nbackup\nrestore\nmigrate\nverify\nrestart-writer\n') \
         <(grep -E '^(stop-writers|backup|restore|migrate|verify|restart-writer)$' "$T/events")
       grep -Fxq "${batch}_MIGRATION_VERIFIED" "$T/output"
-      grep -Fxq "${batch}_EXISTING_SERVICES_HEALTHY=10" "$T/output"
+      grep -Fxq "${batch}_EXISTING_SERVICES_HEALTHY=$expected_writers" "$T/output"
       if [[ "$batch" == N08 ]]; then
         cmp -s "$T/backups/n08-cutover-$N05_RUN_ID/expected-acl.txt" "$T/backups/n08-cutover-$N05_RUN_ID/after-acl.txt"
       fi
@@ -379,3 +411,11 @@ run_case verify 40
 run_case auth-acl 41
 run_case success 42
 run_interrupted 43
+
+ROLLUP_RUNNING=yes run_case success 44
+diff -u <(printf 'stop-rollup-worker\nmigrate\nrestart-rollup-worker\n') \
+  <(grep -E '^(stop-rollup-worker|migrate|restart-rollup-worker)$' "$T/events")
+ROLLUP_RUNNING=yes run_case restore 45
+diff -u <(printf 'stop-rollup-worker\nrestore\nrestart-rollup-worker\n') \
+  <(grep -E '^(stop-rollup-worker|restore|restart-rollup-worker)$' "$T/events")
+printf 'ok - an existing rollup worker pauses for migration and resumes even if restore fails\n'
