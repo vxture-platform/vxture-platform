@@ -12,7 +12,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/vx-stack-preview-test.XXXXXXXX")"
 trap '[[ -n "$fixture" && -d "$fixture/scripts" ]] && rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/"{bin,scripts/lib,guardrails,runtime/secrets,tmp}
 cp "$DEPLOY/scripts/30-deploy-platform-stack.sh" "$DEPLOY/scripts/31-regular-upgrade-platform.sh" "$fixture/scripts/"
-cp "$LIB_DIR/"{compose-env.sh,nginx-idp-port.sh,pin-image-digests.sh,prune-images.sh,env-values.sh} "$fixture/scripts/lib/"
+cp "$LIB_DIR/"{compose-env.sh,nginx-idp-port.sh,pin-image-digests.sh,prune-images.sh,env-values.sh,usage-rollup-runtime.sh} "$fixture/scripts/lib/"
 printf 'services: {}\n' > "$fixture/compose.platform.yml"
 printf 'previous-pin\n' > "$fixture/compose.pinned.yml"
 printf 'previous-release\n' > "$fixture/runtime/.last-deploy-tag"
@@ -54,11 +54,18 @@ case "$*" in
   'compose --help')
     [[ "${STACK_PREVIEW_MODE:-}" != unsupported ]] || exit 0
     echo 'Options: --dry-run';;
+  'compose --profile usage-rollup -f '*'/compose.platform.yml config --format json')
+    [[ "$VX_ROLLUP_WORKER_DATABASE_URL" == postgresql://svc_usage_rollup@db.example.test/fixture ]]
+    printf '{"services":{"platform-api":{"image":"registry.example.test/platform/api:preview-test"},"usage-rollup-worker":{"image":"registry.example.test/platform/api:preview-test"}}}\n';;
   'compose -f '*'/compose.platform.yml config --format json')
     [[ "${STACK_PREVIEW_MODE:-}" != config-failure ]] || { echo 'synthetic-secret-never-print' >&2; exit 62; }
     [[ "${STACK_PREVIEW_MODE:-}" != malformed ]] || { echo '{bad json'; exit 0; }
     [[ "${STACK_PREVIEW_MODE:-}" != incomplete ]] || { echo '{"services":{}}'; exit 0; }
-    printf '{"services":{"auth-bff":{"image":"registry.example.test/platform/auth:preview-test"},"workbench-bff":{"image":"registry.example.test/platform/workbench:preview-test"}}}\n';;
+    if [[ "$STACK_PREVIEW_MODE" == worker ]]; then
+      printf '{"services":{"platform-api":{"image":"registry.example.test/platform/api:preview-test","environment":{"USAGE_ROLLUP_SCHEDULER":"worker","USAGE_ROLLUP_DATABASE_URL":"postgresql://svc_usage_rollup@db.example.test/fixture"}},"opera-bff":{"environment":{"REPORTING_RO_DATABASE_URL":"postgresql://reporting_ro@db.example.test/fixture"}}}}\n'
+    else
+      printf '{"services":{"auth-bff":{"image":"registry.example.test/platform/auth:preview-test"},"workbench-bff":{"image":"registry.example.test/platform/workbench:preview-test"},"platform-api":{"image":"registry.example.test/platform/api:preview-test","environment":{}}}}\n'
+    fi;;
   'buildx imagetools inspect '*--raw)
     [[ "${STACK_PREVIEW_MODE:-}" != image-failure ]] || exit 1
     printf '{"manifests":[{"platform":{"architecture":"amd64","os":"linux"},"digest":"sha256:%064d"}]}\n' 1;;
@@ -87,6 +94,7 @@ DOCKER
 chmod +x "$fixture/bin/docker"
 export STACK_PREVIEW_FIXTURE="$fixture" PATH="$fixture/bin:$PATH" RUNTIME_DIR="$fixture/runtime" TMPDIR="$fixture/tmp"
 unset VX_IMAGE_REGISTRY VX_IMAGE_NAMESPACE VX_IMAGE_TAG VX_WORKER01_TAILNET_IP VX_WORKER02_TAILNET_IP || true
+export STACK_PREVIEW_MODE=""
 script30="$fixture/scripts/30-deploy-platform-stack.sh"
 script31="$fixture/scripts/31-regular-upgrade-platform.sh"
 count=0
@@ -121,7 +129,7 @@ failure_diagnostics() {
 # ============================================================================
 run_ok bash "$script30" --preview
 grep -q '\[preview\] Container vx-platform-auth-bff Running' "$fixture/output"
-[[ "$(grep -c 'image: registry.example.test/platform/.*@sha256:' "$fixture/preview-pin")" == 2 ]]
+[[ "$(grep -c 'image: registry.example.test/platform/.*@sha256:' "$fixture/preview-pin")" == 3 ]]
 [[ ! -e "$(cat "$fixture/preview-pin-path")" ]]
 unchanged
 no_diagnostics
@@ -132,6 +140,15 @@ grep -q '\[preview\] Container vx-platform-auth-bff Recreate' "$fixture/output"
 unchanged
 no_diagnostics
 passed 'same pinned images still expose configuration-driven recreation from stderr'
+
+rm -f "$fixture/calls"
+STACK_PREVIEW_MODE=worker run_ok bash "$script30" --preview
+grep -q 'usage-rollup-worker:' "$fixture/preview-pin"
+grep -q 'compose --dry-run.*--profile usage-rollup' "$fixture/calls"
+! grep -E 'compose .* (stop|exec) |^run ' "$fixture/calls"
+unchanged
+no_diagnostics
+passed 'worker preview pins the shared image without starting, stopping or probing containers'
 
 for mode in unsupported config-failure preview-failure malformed incomplete image-failure empty-preview; do
   STACK_PREVIEW_MODE="$mode" run_bad bash "$script30" --preview

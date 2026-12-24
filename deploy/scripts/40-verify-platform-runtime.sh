@@ -16,6 +16,7 @@ COMPOSE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # 空默认（会绑定全网卡）也不能缺值即炸（排障脚本正是最需要能跑的时候）。
 . "$COMPOSE_DIR/scripts/lib/compose-env.sh"
 . "$COMPOSE_DIR/scripts/lib/nginx-idp-port.sh"
+. "$COMPOSE_DIR/scripts/lib/usage-rollup-runtime.sh"
 load_compose_env
 load_workbench_desktop_env
 COMPOSE_FILE="$COMPOSE_DIR/compose.platform.yml"
@@ -77,7 +78,7 @@ check_required_files() {
 }
 
 compose_cmd() {
-  docker compose -f "$COMPOSE_FILE" "$@"
+  docker compose "${VX_ROLLUP_STACK_ARGS[@]}" -f "$COMPOSE_FILE" "$@"
 }
 
 check_service_health() {
@@ -205,11 +206,16 @@ echo ""
 
 # env 审计已由部署前 fail-fast 闸（30-deploy-platform-stack.sh）独占执行，部署中 env 不变，此处不再重复。
 
+usage_rollup_load -f "$COMPOSE_FILE"
+
 run_check "Docker Compose config" \
   compose_cmd config --quiet
 
 run_check "Docker Compose service status" \
   compose_cmd ps
+
+run_check "Usage rollup scheduling and heartbeat" \
+  usage_rollup_verify -f "$COMPOSE_FILE"
 
 echo "==> Internal health endpoints"
 check_platform_health

@@ -34,6 +34,7 @@ NGINX_COMPOSE_FILE="${NGINX_COMPOSE_FILE:-/srv/vxture/data/nginx/compose.yml}"
 # 现在由所有 compose 调用方共用，避免各脚本各拿一份、tailnet 变量漏喂。
 . "$COMPOSE_DIR/scripts/lib/compose-env.sh"
 . "$COMPOSE_DIR/scripts/lib/nginx-idp-port.sh"
+. "$COMPOSE_DIR/scripts/lib/usage-rollup-runtime.sh"
 load_compose_env
 load_workbench_desktop_env
 validate_workbench_desktop_runtime "$COMPOSE_DIR"
@@ -146,7 +147,8 @@ finish_stack_plan() {
 }
 trap finish_stack_plan EXIT
 PINNED_FILE="$PLAN_DIR/compose.pinned.yml"
-svc_images_json="$(docker compose -f "$COMPOSE_FILE" config --format json 2> "$PLAN_DIR/config.stderr")" || {
+usage_rollup_load --config-stderr "$PLAN_DIR/config.stderr" -f "$COMPOSE_FILE"
+svc_images_json="$(docker compose "${VX_ROLLUP_STACK_ARGS[@]}" -f "$COMPOSE_FILE" config --format json 2> "$PLAN_DIR/config.stderr")" || {
   echo "错误：docker compose config 失败，无法生成 pin 覆盖。" >&2
   exit 1
 }
@@ -183,7 +185,7 @@ while IFS=$'\t' read -r svc image; do
 done <<< "$service_images"
 
 # 此后所有 compose 调用都叠加 pin 覆盖：base 定义 + digest 钉死。
-COMPOSE_FILES=(-f "$COMPOSE_FILE" -f "$PINNED_FILE")
+COMPOSE_FILES=("${VX_ROLLUP_STACK_ARGS[@]}" -f "$COMPOSE_FILE" -f "$PINNED_FILE")
 
 # Compose sees configuration changes even when an image digest is unchanged.
 # Capture both streams privately: progress is on stderr and failures may echo env.
@@ -213,9 +215,10 @@ if [ "$PREVIEW_ONLY" = 1 ]; then
   echo 'Preview complete. No images pulled, containers changed or release markers written.'
   exit 0
 fi
+usage_rollup_preflight
 cp "$PINNED_FILE" "$COMPOSE_DIR/compose.pinned.yml"
 PINNED_FILE="$COMPOSE_DIR/compose.pinned.yml"
-COMPOSE_FILES=(-f "$COMPOSE_FILE" -f "$PINNED_FILE")
+COMPOSE_FILES=("${VX_ROLLUP_STACK_ARGS[@]}" -f "$COMPOSE_FILE" -f "$PINNED_FILE")
 
 # ── 拉取 + 替换（逐服务，2C2G 省内存）─────────────────────────────────────────
 # worker-01 = 2C2G。整栈一次性 `pull`（并行解压）+ `up -d`（尤其容器改名会全量重建）
@@ -233,8 +236,26 @@ echo "==> [4/4] 逐服务拉取并替换（memory-safe）"
 # 相邻重建，窗口就压成四次串行重建。`--no-deps` 本就不看依赖，重排对 compose 无副作用。
 # 纯函数在 lib/service-order.sh，有 lib/service-order.test.sh 钉三种乱序。
 . "$COMPOSE_DIR/scripts/lib/service-order.sh"
-SERVICES="$(order_services_internal_face_first "$(docker compose "${COMPOSE_FILES[@]}" config --services)")"
+configured_services="$(docker compose "${COMPOSE_FILES[@]}" config --services)"
+SERVICES="$(order_services_internal_face_first "$configured_services")"
+# When enabled, the API must relinquish the timer before the worker starts.
+if [[ "$VX_ROLLUP_MODE" == worker ]]; then
+  grep -Fxq usage-rollup-worker <<<"$SERVICES"
+  SERVICES="$(grep -vx usage-rollup-worker <<<"$SERVICES")"$'\n'usage-rollup-worker
+fi
 for svc in $SERVICES; do
+  if [[ "$svc" == platform-api && "$VX_ROLLUP_MODE" == api ]]; then
+    usage_rollup_stop -f "$COMPOSE_FILE"
+  elif [[ "$svc" == usage-rollup-worker ]]; then
+    handoff_deadline=$(( $(date +%s) + ${VX_READINESS_TIMEOUT:-90} ))
+    until usage_rollup_api_ready "${COMPOSE_FILES[@]}"; do
+      if (( $(date +%s) >= handoff_deadline )); then
+        echo "Platform API has not released usage rollup scheduling." >&2
+        exit 1
+      fi
+      sleep 3
+    done
+  fi
   echo "  -- $svc: pull"
   docker compose "${COMPOSE_FILES[@]}" pull "$svc" 2>&1 | grep -iE "Pulled|already|error|warn" | tail -1 || true
   echo "  -- $svc: up -d"
@@ -254,10 +275,6 @@ done
 # 收尾：移除改名/退役后的孤儿容器（已在跑的服务不重建）。
 docker compose "${COMPOSE_FILES[@]}" up -d --remove-orphans
 
-# 发布 tag 落 marker 供追溯：docker ps 现在显示 @sha256 而非 tag，核验「部署落没落」
-# 改看内容 digest / health version，这里额外记下本次发布号。
-printf '%s\n' "$VX_IMAGE_TAG" > "$RUNTIME_DIR/.last-deploy-tag" 2>/dev/null || true
-
 # ── 等待就绪 ──────────────────────────────────────────────────────────────────
 
 # 部署只负责"拉起并等待就绪"。完整健康/契约验证交给 40-verify-platform-runtime.sh，
@@ -271,12 +288,12 @@ while :; do
   # state 非 running，或 health 仍为 starting/unhealthy 的容器视为未就绪；无 healthcheck 的 running 容器视为就绪。
   pending="$(docker compose "${COMPOSE_FILES[@]}" ps --format '{{.Name}} {{.State}} {{.Health}}' \
     | awk '$2 != "running" || $3 == "starting" || $3 == "unhealthy" { print $1 "(" $2 "/" $3 ")" }')"
-  if [ -z "$pending" ]; then
+  if [ -z "$pending" ] && usage_rollup_verify "${COMPOSE_FILES[@]}"; then
     echo "  所有容器就绪。"
     break
   fi
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "  !! 超时仍未就绪：$pending" >&2
+    echo "  !! 超时仍未就绪：${pending:-usage rollup scheduler or heartbeat}" >&2
     docker compose "${COMPOSE_FILES[@]}" ps
     exit 1
   fi
@@ -286,4 +303,7 @@ done
 echo ""
 docker compose "${COMPOSE_FILES[@]}" ps --format "table {{.Name}}\t{{.Status}}"
 echo ""
+# 发布 tag 落 marker 供追溯：docker ps 现在显示 @sha256 而非 tag，核验「部署落没落」
+# 改看内容 digest / health version，这里额外记下本次发布号。
+printf '%s\n' "$VX_IMAGE_TAG" > "$RUNTIME_DIR/.last-deploy-tag" 2>/dev/null || true
 echo "平台栈已启动。下一步：bash scripts/40-verify-platform-runtime.sh"
