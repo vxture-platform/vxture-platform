@@ -1708,7 +1708,7 @@ if (process.argv[2] === "--seed-catalog") {
       );
       const workflow = read(".github/workflows/db-init.yml");
       await t.test(
-        "N05 and both N08 actions carry the reviewed scope through production approval",
+        "N05 and all N08 actions carry the reviewed scope through production approval",
         () => {
           const planJob = workflow.match(
             /^  cutover-plan:\n([\s\S]*?)(?=^  db-init:)/m,
@@ -1716,11 +1716,12 @@ if (process.argv[2] === "--seed-catalog") {
           const productionJob = workflow.match(/^  db-init:\n([\s\S]+)$/m)?.[1];
           assert.ok(planJob && productionJob);
           const actions =
-            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover'/;
+            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover'/;
           const scope =
-            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' \|\| inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
+            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' \|\| inputs\.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' \|\| inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
           assert.match(workflow, /^          - n08-cutover$/m);
           assert.match(workflow, /^          - n08-auth-cutover$/m);
+          assert.match(workflow, /^          - n08-rollup-cutover$/m);
           for (const legacyScope of [
             "cancellation-settlement",
             "operator-renewal",
@@ -1735,13 +1736,14 @@ if (process.argv[2] === "--seed-catalog") {
             planJob,
             /n08-auth-cutover:auth-operations-role-boundary/,
           );
+          assert.match(planJob, /n08-rollup-cutover:usage-rollup-heartbeat/);
           assert.match(planJob, scope);
           assert.match(planJob, /28e-n05-cutover\.sh --plan/);
           assert.doesNotMatch(planJob, /environment:|via SSH|systemd-run/);
           assert.match(productionJob, /needs: cutover-plan/);
           assert.match(
             productionJob,
-            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover'\) && needs\.cutover-plan\.result == 'success'/,
+            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover'\) && needs\.cutover-plan\.result == 'success'/,
           );
           assert.match(productionJob, /environment: production/);
           assert.match(productionJob, scope);
@@ -2948,6 +2950,47 @@ export DATABASE_URL='postgresql://postgres@127.0.0.1/upgraded?options=-c%20defau
               denied(sql("upgraded", injected), error);
             }
             assert.equal(ok(sql("upgraded", verification)), expected);
+          },
+        );
+        await t.test(
+          "usage rollup cutover rejects direct heartbeat writes and public function access",
+          () => {
+            const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
+              "\r\n",
+              "\n",
+            );
+            const verification = script.match(
+              /^  save verify\.sql <<'ROLLUP_VERIFY_SQL'\n([\s\S]*?)^ROLLUP_VERIFY_SQL$/m,
+            )?.[1];
+            assert.ok(
+              verification,
+              "N08 usage rollup verification SQL missing",
+            );
+            assert.equal(
+              ok(sql("upgraded", verification)),
+              "N08_SCHEMA_AND_ACL_OK",
+            );
+            for (const [change, error] of [
+              [
+                "GRANT UPDATE (status) ON provisioning.background_jobs TO svc_usage_rollup;",
+                "N08_ROLLUP_TABLE_ACL_MISMATCH",
+              ],
+              [
+                "GRANT EXECUTE ON FUNCTION metering.start_usage_rollup_run(integer) TO PUBLIC;",
+                "N08_ROLLUP_FUNCTION_SCOPE_MISMATCH",
+              ],
+            ]) {
+              const injected = verification.replace(
+                /^BEGIN READ ONLY;/,
+                () => "BEGIN;\n" + change,
+              );
+              assert.notEqual(injected, verification);
+              denied(sql("upgraded", injected), error);
+            }
+            assert.equal(
+              ok(sql("upgraded", verification)),
+              "N08_SCHEMA_AND_ACL_OK",
+            );
           },
         );
         await t.test(

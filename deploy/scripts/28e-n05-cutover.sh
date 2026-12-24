@@ -36,6 +36,10 @@ case "$scope" in
     batch=N08
     migration=2027-01-17-auth-operations-role-boundary.sql
     ;;
+  usage-rollup-heartbeat)
+    batch=N08
+    migration=2027-01-18-usage-rollup-heartbeat.sql
+    ;;
   *) fail 'unknown cutover scope' ;;
 esac
 cutover="${batch,,}-cutover"
@@ -80,6 +84,11 @@ printf '%s_EVIDENCE=%s\n' "$batch" "$evidence"
 writers=(vx-platform-auth-bff vx-platform-api vx-platform-admin-bff vx-platform-console-bff
   vx-platform-opera-bff vx-platform-arche-bff vx-platform-website-bff vx-platform-workbench-bff
   vx-product-edge-controller vx-customer-portal-bff-1)
+rollup_writer=$(docker ps --filter name=^/vx-platform-usage-rollup-worker$ --format '{{.Names}}')
+if [[ -n "$rollup_writer" ]]; then
+  [[ "$rollup_writer" == vx-platform-usage-rollup-worker ]] || fail 'unexpected usage rollup container'
+  writers+=("$rollup_writer")
+fi
 writer_ids=()
 for writer in "${writers[@]}"; do
   record=$(docker inspect "$writer" --format '{{.State.Running}} {{.Id}}')
@@ -185,6 +194,12 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
      AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('svc_billing_settlement','svc_usage_rollup'))
    WHEN 'auth-operations-role-boundary' THEN NOT pg_is_in_recovery()
      AND has_column_privilege('svc_auth_bff','billing.orders','status','UPDATE')
+   WHEN 'usage-rollup-heartbeat' THEN NOT pg_is_in_recovery()
+     AND has_schema_privilege(current_user,'metering','CREATE')
+     AND EXISTS (SELECT FROM pg_roles WHERE rolname='svc_usage_rollup' AND rolcanlogin AND NOT rolsuper)
+     AND to_regprocedure('metering.start_usage_rollup_run(integer)') IS NULL
+     AND to_regprocedure('metering.finish_usage_rollup_run(timestamptz,integer,integer,text)') IS NULL
+     AND pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='provisioning.background_jobs'::regclass))=current_user
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset
@@ -204,6 +219,11 @@ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE c.relkind IN ('r','p') AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND n.nspname <> 'information_schema'
 ORDER BY n.nspname COLLATE "C", c.relname COLLATE "C"
 \gexec
+SQL
+
+save rollup-heartbeats.sql <<'SQL'
+SET TIME ZONE 'UTC';
+SELECT to_jsonb(job)::text FROM provisioning.background_jobs job ORDER BY job_name COLLATE "C";
 SQL
 
 save backup.sql <<'SQL'
@@ -246,6 +266,14 @@ SELECT :'scope'='auth-operations-role-boundary' AS capture_auth_acl \gset
   \set auth_inverse true
   \i /evidence/auth-acl.sql
   SELECT 'COMMIT;';
+  \o
+\endif
+SELECT :'scope'='usage-rollup-heartbeat' AS capture_rollup \gset
+\if :capture_rollup
+  \o /evidence/rollup-owner.sql
+  SELECT format('SET ROLE %I;',current_user);
+  \o /evidence/source-rollup-heartbeats.txt
+  \i /evidence/rollup-heartbeats.sql
   \o
 \endif
 ROLLBACK;
@@ -414,6 +442,47 @@ $verify$;
 SELECT 'N08_SCHEMA_AND_ACL_OK';
 ROLLBACK;
 AUTH_VERIFY_SQL
+elif [[ "$scope" == usage-rollup-heartbeat ]]; then
+  save rehearsal.sql < "$SCRIPT_DIR/../database/migrations/$migration"
+  save verify.sql <<'ROLLUP_VERIFY_SQL'
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+DO $verify$
+DECLARE
+  worker oid := 'svc_usage_rollup'::regrole;
+  heartbeat oid := 'provisioning.background_jobs'::regclass;
+  start_run oid := 'metering.start_usage_rollup_run(integer)'::regprocedure;
+  finish_run oid := 'metering.finish_usage_rollup_run(timestamptz,integer,integer,text)'::regprocedure;
+BEGIN
+  IF has_table_privilege(worker,heartbeat,'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+     OR has_any_column_privilege(worker,heartbeat,'SELECT, INSERT, UPDATE, REFERENCES')
+     OR NOT has_schema_privilege(worker,'metering','USAGE') THEN
+    RAISE EXCEPTION 'N08_ROLLUP_TABLE_ACL_MISMATCH';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc p WHERE p.oid IN (start_run, finish_run)
+        AND p.proowner = current_user::regrole AND p.prosecdef
+        AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='sql')
+        AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+        AND p.prorettype = CASE WHEN p.oid=start_run THEN 'text'::regtype ELSE 'boolean'::regtype END) <> 2
+     OR EXISTS (SELECT FROM pg_proc p
+        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) AS a
+        WHERE p.oid IN (start_run, finish_run) AND a.grantee<>p.proowner
+          AND (a.grantee<>worker OR a.is_grantable OR a.privilege_type<>'EXECUTE'))
+     OR NOT has_function_privilege(worker,start_run,'EXECUTE')
+     OR NOT has_function_privilege(worker,finish_run,'EXECUTE') THEN
+    RAISE EXCEPTION 'N08_ROLLUP_FUNCTION_SCOPE_MISMATCH';
+  END IF;
+END
+$verify$;
+SELECT 'N08_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+ROLLUP_VERIFY_SQL
+  save rollup-routines.sql <<'ROLLUP_ROUTINES_SQL'
+SELECT pg_get_functiondef(oid) FROM pg_proc
+WHERE oid IN ('metering.start_usage_rollup_run(integer)'::regprocedure,
+  'metering.finish_usage_rollup_run(timestamptz,integer,integer,text)'::regprocedure)
+ORDER BY proname COLLATE "C";
+ROLLUP_ROUTINES_SQL
 elif [[ "$scope" == operator-renewal ]]; then
   save verify.sql <<'SQL'
 BEGIN READ ONLY;
@@ -628,6 +697,17 @@ elif [[ "$scope" == auth-operations-role-boundary ]]; then
   restore_psql -f /evidence/auth-owner.sql -f /evidence/auth-acl.sql | save rollback-auth-acl.txt
   sudo -n cmp -s "$evidence/source-auth-acl.txt" "$evidence/rollback-auth-acl.txt" || fail 'rollback did not restore the original grants'
   printf '%s_AUTH_ACL_ROLLBACK_REHEARSED\n' "$batch"
+elif [[ "$scope" == usage-rollup-heartbeat ]]; then
+  restore_psql -f /evidence/rollup-heartbeats.sql | save restored-rollup-heartbeats.txt
+  sudo -n cmp -s "$evidence/source-rollup-heartbeats.txt" "$evidence/restored-rollup-heartbeats.txt" ||
+    fail 'restored job heartbeats differ from source'
+  if ! {
+    restore_psql -f /evidence/rollup-owner.sql -f /evidence/rehearsal.sql -f /evidence/verify.sql
+  } 2>&1 | save rehearsal.log; then fail 'usage rollup migration rehearsal failed'; fi
+  restore_psql -f /evidence/rollup-heartbeats.sql | save rehearsed-rollup-heartbeats.txt
+  sudo -n cmp -s "$evidence/source-rollup-heartbeats.txt" "$evidence/rehearsed-rollup-heartbeats.txt" ||
+    fail 'migration rehearsal changed existing job heartbeats'
+  restore_psql -f /evidence/rollup-routines.sql | save rehearsed-rollup-routines.txt
 fi
 printf 'BACKUP_SHA256=%s\n' "$MIGRATE_BACKUP_SHA256" | save restore-receipt.txt
 printf '%s_RESTORE_VERIFIED_TABLES=%s\n' "$batch" "$(sudo -n awk 'END {print NR}' "$evidence/restored-counts.txt")"
@@ -651,6 +731,13 @@ if [[ "$scope" == bounded-payment-and-rollup-roles ]]; then
 elif [[ "$scope" == auth-operations-role-boundary ]]; then
   sudo -n cat "$evidence/auth-acl.sql" | production_sql | save after-acl.txt
   sudo -n cmp -s "$evidence/expected-acl.txt" "$evidence/after-acl.txt" || fail 'Auth ACL differs from the reviewed replay'
+elif [[ "$scope" == usage-rollup-heartbeat ]]; then
+  sudo -n cat "$evidence/rollup-routines.sql" | production_sql | save installed-rollup-routines.txt
+  sudo -n cmp -s "$evidence/rehearsed-rollup-routines.txt" "$evidence/installed-rollup-routines.txt" ||
+    fail 'production routines differ from the reviewed replay'
+  sudo -n cat "$evidence/rollup-heartbeats.sql" | production_sql | save after-rollup-heartbeats.txt
+  sudo -n cmp -s "$evidence/source-rollup-heartbeats.txt" "$evidence/after-rollup-heartbeats.txt" ||
+    fail 'production migration changed existing job heartbeats'
 fi
 sudo -n cat "$evidence/count.sql" | production_sql 2>&1 |
   awk -v added="$added_relation" '!/^NOTICE:/ && (!length(added) || $0 != (added "|0"))' | save after-counts.txt

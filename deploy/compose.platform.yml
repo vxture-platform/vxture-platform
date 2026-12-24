@@ -431,6 +431,7 @@ services:
     image: ${VX_IMAGE_REGISTRY:-ghcr.io}/${VX_IMAGE_NAMESPACE:-vxture}/platform_bff-platform-api:${VX_IMAGE_TAG:-latest}
     container_name: vx-platform-api
     restart: unless-stopped
+    stop_grace_period: 120s
     mem_limit: 128m # 实测 50MiB（worker-01，2026-08-17）
     cpus: 1.0
     pids_limit: 128
@@ -453,3 +454,21 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # The optional worker uses the same pinned image and a dedicated DB login.
+  usage-rollup-worker:
+    image: ${VX_IMAGE_REGISTRY:-ghcr.io}/${VX_IMAGE_NAMESPACE:-vxture}/platform_bff-platform-api:${VX_IMAGE_TAG:-latest}
+    container_name: vx-platform-usage-rollup-worker
+    profiles: [usage-rollup]
+    command: [node, main.cjs, usage-rollup-worker]
+    restart: unless-stopped
+    stop_grace_period: 120s
+    mem_limit: 96m
+    memswap_limit: 96m
+    cpus: 0.5
+    pids_limit: 64
+    networks: [vxture-prod]
+    environment:
+      USAGE_ROLLUP_SCHEDULER: worker
+      USAGE_ROLLUP_DATABASE_URL: ${VX_ROLLUP_WORKER_DATABASE_URL:-}
+      USAGE_ROLLUP_INTERVAL_MS: ${VX_ROLLUP_WORKER_INTERVAL_MS:-}
