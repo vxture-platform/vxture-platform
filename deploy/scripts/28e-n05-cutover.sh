@@ -195,11 +195,12 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
    WHEN 'auth-operations-role-boundary' THEN NOT pg_is_in_recovery()
      AND has_column_privilege('svc_auth_bff','billing.orders','status','UPDATE')
    WHEN 'usage-rollup-heartbeat' THEN NOT pg_is_in_recovery()
-     AND has_schema_privilege(current_user,'metering','CREATE')
+     AND has_schema_privilege(current_user,to_regnamespace('metering'),'CREATE')
      AND EXISTS (SELECT FROM pg_roles WHERE rolname='svc_usage_rollup' AND rolcanlogin AND NOT rolsuper)
      AND to_regprocedure('metering.start_usage_rollup_run(integer)') IS NULL
      AND to_regprocedure('metering.finish_usage_rollup_run(timestamptz,integer,integer,text)') IS NULL
-     AND pg_get_userbyid((SELECT relowner FROM pg_class WHERE oid='provisioning.background_jobs'::regclass))=current_user
+     AND EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('provisioning.background_jobs')
+       AND relowner=current_user::regrole)
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset

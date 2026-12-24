@@ -2429,6 +2429,39 @@ if (process.argv[2] === "--seed-catalog") {
             denied(sql(db, source, auth), "division by zero");
           }
           ok(sql(db, "DROP ROLE svc_auth_bff;"));
+
+          const rollup = options("usage-rollup-heartbeat", matching);
+          ok(sql(db, "CREATE ROLE svc_usage_rollup LOGIN;"));
+          for (const source of [check, backup]) {
+            denied(sql(db, source, rollup), "division by zero");
+          }
+          ok(
+            sql(
+              db,
+              "CREATE SCHEMA provisioning; CREATE TABLE provisioning.background_jobs (job_name text);",
+            ),
+          );
+          assert.equal(ok(sql(db, check, rollup)), "DRAIN=0:0:0");
+          assert.equal(ok(sql(db, backup, rollup)), "BACKUP_TARGET_OK");
+          ok(
+            sql(
+              db,
+              "CREATE ROLE other_owner; ALTER TABLE provisioning.background_jobs OWNER TO other_owner;",
+            ),
+          );
+          for (const source of [check, backup]) {
+            denied(sql(db, source, rollup), "division by zero");
+          }
+          ok(
+            sql(
+              db,
+              "ALTER TABLE provisioning.background_jobs OWNER TO postgres; DROP ROLE other_owner; CREATE FUNCTION metering.start_usage_rollup_run(integer) RETURNS text LANGUAGE sql AS 'SELECT NULL::text';",
+            ),
+          );
+          for (const source of [check, backup]) {
+            denied(sql(db, source, rollup), "division by zero");
+          }
+          ok(sql(db, "DROP ROLE svc_usage_rollup;"));
         },
       );
       ok(
