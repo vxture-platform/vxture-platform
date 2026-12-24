@@ -8,7 +8,8 @@
 #   · 同一服务传两遍 → 覆盖里只出现一次
 #   · 容器不在 / 本地缺镜像 / 册外服务 / 无参 → 在任何 compose 动作之前拒绝；
 #     一批里有一个不在 → 整批不动（不会先重建前面几个）
-#   · CONTAINER_OF 与 compose.platform.yml 的 service → container_name 一一对账（加服务忘记登记即红）
+#   · Require a matching container for every ordinary Compose service.
+#   · The optional usage rollup worker must use the coordinated deployment.
 #   · 仓里别处（.github/workflows、deploy/scripts）不得再长一份「拆 tag + compose up --force-recreate」
 #     ——db-init.yml 的 provision-secrets / sync-env 曾各抄一份，修 33 时没人看见；负例喂旧块
 #   · tailnet :8081 的前置门（E1 PR D）：auth-bff 在目标里、主机还在切换中（auth-bff 直接发布着 :8081、
@@ -202,15 +203,28 @@ fixture unknown
 run33 postgres
 [ "$RC" -eq 2 ] && [ ! -e "$FX/calls.log" ] && ok "册外服务 postgres → exit 2、一次 docker 都没碰" || bad "册外：rc=$RC calls=[$(cat "$FX/calls.log" 2>/dev/null || true)]"
 
+fixture rollup-worker
+container vx-platform-usage-rollup-worker "$REG/platform_bff-platform-api@sha256:$DIG_A"
+run33 usage-rollup-worker
+[ "$RC" -eq 2 ] && [ ! -e "$FX/calls.log" ] && ok "通用重建拒绝独立汇总 worker，零 Docker 动作" || bad "独立汇总 worker 绕过调度交接：rc=$RC"
+
 fixture noargs
 run33
 [ "$RC" -eq 2 ] && [ ! -e "$FX/calls.log" ] && printf '%s' "$OUT" | grep -q "用法" && ok "无参 → usage、exit 2、一次 docker 都没碰" || bad "无参：rc=$RC out=[$OUT]"
 
 # ── 6. CONTAINER_OF 与 compose.platform.yml 对账 ────────────────────────────────────
-compose_pairs="$(tr -d '\r' < "$COMPOSE_YML" | awk '
+all_compose_pairs="$(tr -d '\r' < "$COMPOSE_YML" | awk '
   /^  [a-z][a-z0-9-]*:[[:space:]]*$/ { svc=$1; sub(/:$/, "", svc) }
   /^    container_name:[[:space:]]/  { print svc "=" $2 }
 ' | sort)"
+rollup_pair=usage-rollup-worker=vx-platform-usage-rollup-worker
+printf '%s\n' "$all_compose_pairs" | grep -Fxq "$rollup_pair" &&
+  tr -d '\r' < "$COMPOSE_YML" | awk '
+    /^  [a-z][a-z0-9-]*:[[:space:]]*$/ { worker = ($1 == "usage-rollup-worker:") }
+    worker && /^    profiles: \[usage-rollup\]$/ { found++ }
+    END { exit (found != 1) }
+  ' && ok "独立汇总 worker 明确使用可选 profile" || bad "独立汇总 worker 缺失或不在可选 profile"
+compose_pairs="$(printf '%s\n' "$all_compose_pairs" | grep -Fvx "$rollup_pair")"
 script_pairs="$(sed -n '/^declare -A CONTAINER_OF=(/,/^)/p' "$SCRIPT" | grep -oE '^[[:space:]]*\[[a-z0-9-]+\]=[a-z0-9-]+' | sed -E 's/^[[:space:]]*\[([^]]+)\]=/\1=/' | sort || true)"
 n_compose="$(printf '%s\n' "$compose_pairs" | grep -c . || true)"
 [ -n "$compose_pairs" ] && [ "$compose_pairs" = "$script_pairs" ] && ok "CONTAINER_OF == compose 的 service→container_name（$n_compose 个）" || bad "CONTAINER_OF 与 compose 不一致：compose=[$(printf '%s ' $compose_pairs)] script=[$(printf '%s ' $script_pairs)]"
