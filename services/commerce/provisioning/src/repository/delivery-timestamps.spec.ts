@@ -19,15 +19,15 @@ import type { Pool } from "pg";
 import { PgProvisioningRepository } from "./pg-provisioning.repository";
 
 /** 只记 SQL；返回空结果集就够这四个方法跑完。 */
-function repoOf() {
+function repoOf(rowCount = 1) {
   /* 参数签名要显式写出来：零参的 `vi.fn` 会把 `mock.calls[0]` 推成空元组，
      取 `[0]` 当场 TS2493。 */
   const query = vi.fn(async (_sql: string, _args?: unknown[]) => ({
     rows: [] as unknown[],
-    rowCount: 0,
+    rowCount,
   }));
   const repo = new PgProvisioningRepository({ query } as unknown as Pool);
-  return { repo, sql: () => String(query.mock.calls[0]?.[0] ?? "") };
+  return { repo, query, sql: () => String(query.mock.calls[0]?.[0] ?? "") };
 }
 
 /**
@@ -56,10 +56,33 @@ function assignedColumns(setText: string): string[] {
     .filter((name) => name.length > 0);
 }
 
+describe("Delivery leases", () => {
+  it("renews only the live claim and records when the request starts", async () => {
+    const target = repoOf();
+    await expect(target.repo.startDelivery("d-1", "claim-1", 30)).resolves.toBe(
+      true,
+    );
+    expect(setClause(target.sql())).toContain(
+      "last_attempt_at=clock_timestamp()",
+    );
+    expect(target.sql()).toContain("status='delivering' and leased_by=$2");
+    expect(target.sql()).toContain("leased_until > clock_timestamp()");
+    expect(target.query.mock.calls[0]?.[1]).toEqual(["d-1", "claim-1", 30]);
+  });
+
+  it("reports when a completion no longer owns its claim", async () => {
+    const target = repoOf(0);
+    await expect(
+      target.repo.markDelivered("d-1", "claim-1", 204),
+    ).resolves.toBe(false);
+    expect(target.query.mock.calls[0]?.[1]).toEqual(["d-1", "claim-1", 204]);
+  });
+});
+
 describe("投递行的终态写入都刷 updated_at", () => {
   it("markDelivered：同时写 delivered_at 与 updated_at", async () => {
     const t = repoOf();
-    await t.repo.markDelivered("d-1", 204);
+    await t.repo.markDelivered("d-1", "claim-1", 204);
     const set = setClause(t.sql());
     expect(set).toContain("delivered_at=now()");
     expect(set).toContain("updated_at=now()");
@@ -68,7 +91,13 @@ describe("投递行的终态写入都刷 updated_at", () => {
 
   it("markRetry：刷 updated_at，但**不**写 delivered_at", async () => {
     const t = repoOf();
-    await t.repo.markRetry("d-1", 2, new Date("2026-09-17T00:00:00Z"), 500);
+    await t.repo.markRetry(
+      "d-1",
+      "claim-1",
+      2,
+      new Date("2026-09-17T00:00:00Z"),
+      500,
+    );
     const set = setClause(t.sql());
     expect(set).toContain("updated_at=now()");
     /* 重试不是投成。写了就把「什么时候投成的」变成「什么时候最后试的」。 */
@@ -77,7 +106,7 @@ describe("投递行的终态写入都刷 updated_at", () => {
 
   it("markFailed：刷 updated_at，不写 delivered_at", async () => {
     const t = repoOf();
-    await t.repo.markFailed("d-1", 8, 500);
+    await t.repo.markFailed("d-1", "claim-1", 8, 500);
     const set = setClause(t.sql());
     expect(set).toContain("updated_at=now()");
     expect(set).not.toContain("delivered_at");
@@ -96,11 +125,11 @@ describe("投递行的终态写入都刷 updated_at", () => {
        生产的 platform_svc 会 42501 整条回滚——而本地开发库的 owner 身份对它是瞎的。 */
     const cases: Array<() => Promise<unknown>> = [];
     const a = repoOf();
-    cases.push(() => a.repo.markDelivered("d-1", 200));
+    cases.push(() => a.repo.markDelivered("d-1", "claim-1", 200));
     const b = repoOf();
-    cases.push(() => b.repo.markRetry("d-1", 1, new Date(), 500));
+    cases.push(() => b.repo.markRetry("d-1", "claim-1", 1, new Date(), 500));
     const c = repoOf();
-    cases.push(() => c.repo.markFailed("d-1", 8, 500));
+    cases.push(() => c.repo.markFailed("d-1", "claim-1", 8, 500));
     const d = repoOf();
     cases.push(() => d.repo.recoverExpiredLeases());
 

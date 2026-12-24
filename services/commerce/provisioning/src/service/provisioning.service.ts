@@ -145,12 +145,13 @@ export class ProvisioningService {
       const outcome = await this.deliverOne(d);
       if (outcome === "delivered") delivered++;
       else if (outcome === "failed") failed++;
-      else retried++;
+      else if (outcome === "retried") retried++;
     }
     if (claimed.length > 0) {
       this.logger.log(
         `dispatch: recovered=${recovered} claimed=${claimed.length} ` +
-          `delivered=${delivered} retried=${retried} failed=${failed}`,
+          `delivered=${delivered} retried=${retried} failed=${failed} ` +
+          `superseded=${claimed.length - delivered - retried - failed}`,
       );
     }
     return { recovered, claimed: claimed.length, delivered, retried, failed };
@@ -191,7 +192,15 @@ export class ProvisioningService {
 
   private async deliverOne(
     d: ClaimedDelivery,
-  ): Promise<"delivered" | "retried" | "failed"> {
+  ): Promise<"delivered" | "retried" | "failed" | "superseded"> {
+    // The lease must cover the request even when an operator tunes the claim window.
+    const leaseSeconds = Math.max(
+      this.cfg.leaseSeconds,
+      Math.ceil(this.cfg.timeoutMs / 1000) + 1,
+    );
+    if (!(await this.repo.startDelivery(d.id, d.leaseId, leaseSeconds)))
+      return "superseded";
+
     const attempts = d.attempts + 1;
     const secret = this.resolveSecret(d);
 
@@ -215,11 +224,18 @@ export class ProvisioningService {
     }
 
     if (ok) {
-      await this.repo.markDelivered(d.id, responseCode);
-      return "delivered";
+      const recorded = await this.repo.markDelivered(
+        d.id,
+        d.leaseId,
+        responseCode,
+      );
+      return recorded ? "delivered" : "superseded";
     }
     if (attempts >= this.cfg.maxAttempts) {
-      await this.repo.markFailed(d.id, attempts, responseCode);
+      if (
+        !(await this.repo.markFailed(d.id, d.leaseId, attempts, responseCode))
+      )
+        return "superseded";
       await this.alerts.deliveryFailed({
         deliveryId: d.id,
         tenantId: d.tenantId,
@@ -236,8 +252,14 @@ export class ProvisioningService {
       this.cfg.backoffCapSec,
     );
     const nextRetryAt = new Date(Date.now() + delaySec * 1000);
-    await this.repo.markRetry(d.id, attempts, nextRetryAt, responseCode);
-    return "retried";
+    const recorded = await this.repo.markRetry(
+      d.id,
+      d.leaseId,
+      attempts,
+      nextRetryAt,
+      responseCode,
+    );
+    return recorded ? "retried" : "superseded";
   }
 
   /** POST the signed payload to the app webhook; returns the HTTP status. */

@@ -185,18 +185,18 @@ export class PgProvisioningRepository {
 
   /**
    * Claim up to `batchSize` due deliveries for this instance via FOR UPDATE SKIP
-   * LOCKED + a lease, then join each row's app webhook config. Concurrent
-   * dispatchers never claim the same row.
+   * LOCKED and a fresh claim ID, then join each row's webhook settings.
+   * A recovered row receives a new claim ID even in the same process.
    */
   async claimBatch(
     leaseSeconds: number,
     batchSize: number,
   ): Promise<ClaimedDelivery[]> {
+    const leaseId = randomUUID();
     const claimed = await this.pool.query<ClaimRow>(
       `update provisioning.webhook_deliveries d
-       set status = 'delivering',
-           leased_until = now() + ($1 * interval '1 second'),
-           last_attempt_at = now()
+       set status = 'delivering', leased_by=$3,
+           leased_until = clock_timestamp() + ($1 * interval '1 second')
        from (
          select id from provisioning.webhook_deliveries
          where status = 'pending'
@@ -209,7 +209,7 @@ export class PgProvisioningRepository {
        returning d.id, d.workspace_id, d.tenant_id,
                  d.product_id as application_id, d.event_type,
                  d.payload, d.attempts`,
-      [leaseSeconds, batchSize],
+      [leaseSeconds, batchSize, leaseId],
     );
     if (claimed.rows.length === 0) return [];
 
@@ -228,6 +228,7 @@ export class PgProvisioningRepository {
       const cfg = cfgByProduct.get(r.application_id);
       return {
         id: r.id,
+        leaseId,
         workspaceId: r.workspace_id,
         tenantId: r.tenant_id,
         applicationId: r.application_id,
@@ -241,6 +242,23 @@ export class PgProvisioningRepository {
     });
   }
 
+  /** Renew the current claim before sending so time spent in the batch counts against the initial lease. */
+  async startDelivery(
+    id: string,
+    leaseId: string,
+    leaseSeconds: number,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `update provisioning.webhook_deliveries
+         set leased_until=greatest(leased_until, clock_timestamp() + ($3 * interval '1 second')),
+             last_attempt_at=clock_timestamp()
+       where id=$1 and status='delivering' and leased_by=$2
+         and leased_until > clock_timestamp()`,
+      [id, leaseId, leaseSeconds],
+    );
+    return result.rowCount === 1;
+  }
+
   /**
    * Mark a delivery delivered (2xx).
    *
@@ -251,56 +269,69 @@ export class PgProvisioningRepository {
    *   · `updated_at` 停在创建时间——一行重试好几次、最后投成，运维查「它最后一次
    *     动是什么时候」会得到错答案。
    */
-  async markDelivered(id: string, responseCode: number | null): Promise<void> {
-    await this.pool.query(
+  async markDelivered(
+    id: string,
+    leaseId: string,
+    responseCode: number | null,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
       `update provisioning.webhook_deliveries
-         set status='delivered', response_code=$2, leased_until=null,
+         set status='delivered', response_code=$3, leased_by=null, leased_until=null,
              delivered_at=now(), updated_at=now()
-       where id=$1`,
-      [id, responseCode],
+       where id=$1 and status='delivering' and leased_by=$2
+         and leased_until > clock_timestamp()`,
+      [id, leaseId, responseCode],
     );
+    return result.rowCount === 1;
   }
 
   /** Return a delivery to the queue with the next retry time. */
   async markRetry(
     id: string,
+    leaseId: string,
     attempts: number,
     nextRetryAt: Date,
     responseCode: number | null,
-  ): Promise<void> {
-    await this.pool.query(
+  ): Promise<boolean> {
+    const result = await this.pool.query(
       `update provisioning.webhook_deliveries
-         set status='pending', attempts=$2, next_retry_at=$3,
-             response_code=$4, leased_until=null, updated_at=now()
-       where id=$1`,
-      [id, attempts, nextRetryAt, responseCode],
+         set status='pending', attempts=$3, next_retry_at=$4,
+             response_code=$5, leased_by=null, leased_until=null, updated_at=now()
+       where id=$1 and status='delivering' and leased_by=$2
+         and leased_until > clock_timestamp()`,
+      [id, leaseId, attempts, nextRetryAt, responseCode],
     );
+    return result.rowCount === 1;
   }
 
-  /** Mark a delivery permanently failed (retries exhausted). */
+  /** Mark a delivery permanently failed once retries are exhausted. */
   async markFailed(
     id: string,
+    leaseId: string,
     attempts: number,
     responseCode: number | null,
-  ): Promise<void> {
-    await this.pool.query(
+  ): Promise<boolean> {
+    const result = await this.pool.query(
       `update provisioning.webhook_deliveries
-         set status='failed', attempts=$2, response_code=$3, leased_until=null,
-             updated_at=now()
-       where id=$1`,
-      [id, attempts, responseCode],
+         set status='failed', attempts=$3, response_code=$4, leased_by=null,
+             leased_until=null, updated_at=now()
+       where id=$1 and status='delivering' and leased_by=$2
+         and leased_until > clock_timestamp()`,
+      [id, leaseId, attempts, responseCode],
     );
+    return result.rowCount === 1;
   }
 
-  /** Recover rows whose lease expired (crashed/stuck dispatcher) back to pending. */
+  /** Recover rows whose lease expired (crashed or stuck dispatcher). */
   async recoverExpiredLeases(): Promise<number> {
-    const res = await this.pool.query(
+    const result = await this.pool.query(
       `update provisioning.webhook_deliveries
-         set status='pending', leased_until=null, updated_at=now()
-       where status='delivering' and leased_until < now()`,
+         set status='pending', leased_by=null, leased_until=null, updated_at=now()
+       where status='delivering' and leased_until <= clock_timestamp()`,
     );
-    return res.rowCount ?? 0;
+    return result.rowCount ?? 0;
   }
+
   /**
    * 记下产品侧的开通回执——「这个工作区的空间，我建好了」。
    *
