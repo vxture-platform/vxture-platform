@@ -52,7 +52,10 @@ import { SharingExpiryJob } from "./jobs/sharing-expiry.job";
 import { SubscriptionOperatorNoticeJob } from "./jobs/subscription-operator-notice.job";
 import { SubscriptionRenewalJob } from "./jobs/subscription-renewal.job";
 import { TrialExpiryJob } from "./jobs/trial-expiry.job";
-import { UsageRollupJob } from "./jobs/usage-rollup.job";
+import {
+  schedulesUsageRollupInApi,
+  UsageRollupJob,
+} from "./jobs/usage-rollup.job";
 import {
   UsageRollupPoolLifecycle,
   usageRollupPoolProvider,
@@ -169,10 +172,14 @@ import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-ex
     // P2-h：公告推送（站内 + 按偏好邮件），publish_at 到点即播
     AnnouncementBroadcastJob,
     WsBasePoolJob,
-    usageRollupPoolProvider,
-    usageRollupRepositoryProvider,
-    UsageRollupPoolLifecycle,
-    UsageRollupJob,
+    ...(schedulesUsageRollupInApi(process.env.USAGE_ROLLUP_SCHEDULER)
+      ? [
+          usageRollupPoolProvider,
+          usageRollupRepositoryProvider,
+          UsageRollupPoolLifecycle,
+          UsageRollupJob,
+        ]
+      : []),
     // 批 5b:自助删除账号 30 天保留期到期清扫
     AccountDeletionPurgeJob,
   ],

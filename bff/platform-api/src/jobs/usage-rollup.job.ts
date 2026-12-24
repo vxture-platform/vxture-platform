@@ -25,11 +25,22 @@ export const JOB_NAME = "usage-rollup";
 
 const DEFAULT_INTERVAL_MS = 300_000;
 
-const rollupIntervalMs = (): number => {
+export const rollupIntervalMs = (): number => {
   const raw = process.env.USAGE_ROLLUP_INTERVAL_MS;
   if (raw === undefined || raw === "") return DEFAULT_INTERVAL_MS;
   return sweepIntervalMs(raw);
 };
+
+export function schedulesUsageRollupInApi(mode: string | undefined): boolean {
+  if (mode === "worker") return false;
+  if (mode === undefined || mode === "" || mode === "api") return true;
+  throw new Error("USAGE_ROLLUP_SCHEDULER must be api or worker");
+}
+
+export type UsageRollupHeartbeat = Pick<
+  JobHeartbeatService,
+  "startRun" | "recordSuccess" | "recordFailure"
+>;
 
 @Injectable()
 export class UsageRollupJob {
@@ -41,7 +52,7 @@ export class UsageRollupJob {
     @Inject(USAGE_ROLLUP_REPOSITORY)
     private readonly rollup: PgUsageRollupRepository,
     @Inject(JobHeartbeatService)
-    private readonly heartbeat: JobHeartbeatService,
+    private readonly heartbeat: UsageRollupHeartbeat,
   ) {}
 
   @Interval(rollupIntervalMs())

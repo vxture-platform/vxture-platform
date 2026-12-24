@@ -188,6 +188,14 @@ WITH namespaces AS (
     FROM pg_proc p JOIN namespaces n ON n.oid=p.pronamespace WHERE p.prokind IN ('f','p')
       AND NOT EXISTS(SELECT FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')
   UNION ALL
+  SELECT 'routine-rights:'||n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')'
+      ||':'||CASE WHEN acl.grantee=0 THEN 'public' ELSE pg_get_userbyid(acl.grantee)::text END,
+    jsonb_build_object('execute',acl.privilege_type='EXECUTE','grantable',acl.is_grantable)
+    FROM pg_proc p JOIN namespaces n ON n.oid=p.pronamespace
+    CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+    WHERE n.nspname='metering' AND p.proname IN ('start_usage_rollup_run','finish_usage_rollup_run')
+      AND acl.grantee<>p.proowner
+  UNION ALL
   SELECT 'view:'||nspname||'.'||relname,jsonb_build_object('definition',pg_get_viewdef(oid,true))
     FROM relations WHERE relkind IN ('v','m')
   UNION ALL

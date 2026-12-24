@@ -20,16 +20,39 @@ import { readdirSync, readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { JobHeartbeatService } from "./job-heartbeat.service";
-import { JOB_NAME, UsageRollupJob } from "./usage-rollup.job";
+import { classifyJob, STARTUP_GRACE_MS } from "./job-health";
+import {
+  JOB_NAME,
+  schedulesUsageRollupInApi,
+  UsageRollupJob,
+} from "./usage-rollup.job";
 import {
   UsageRollupPoolLifecycle,
   usageRollupPoolProvider,
   usageRollupRepositoryProvider,
 } from "./usage-rollup.provider";
+import { runUsageRollupWorker } from "./usage-rollup.worker";
 
 // --- Configuration and connection ownership ---------------------------------
 
 describe("usage rollup pool configuration", () => {
+  it("keeps API scheduling as the default and requires an explicit worker mode", async () => {
+    expect(schedulesUsageRollupInApi(undefined)).toBe(true);
+    expect(schedulesUsageRollupInApi("api")).toBe(true);
+    expect(schedulesUsageRollupInApi("worker")).toBe(false);
+    expect(() => schedulesUsageRollupInApi("workers")).toThrow(
+      "USAGE_ROLLUP_SCHEDULER",
+    );
+    vi.stubEnv("USAGE_ROLLUP_SCHEDULER", "api");
+    try {
+      await expect(
+        runUsageRollupWorker(new AbortController().signal),
+      ).rejects.toThrow("requires USAGE_ROLLUP_SCHEDULER=worker");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("uses the current pool when disabled and leaves its lifecycle to its owner", async () => {
     vi.stubEnv("USAGE_ROLLUP_DATABASE_URL", "");
     const existing = new Pool();
@@ -375,5 +398,126 @@ describe.runIf(Boolean(baseUrl))(
       );
       expect(await status()).toEqual(baseline);
     });
+
+    it("lets only the rollup login execute the scoped heartbeat functions", async () => {
+      await expect(
+        runPool.query(
+          "update provisioning.background_jobs set status='failed' where job_name='order-payment-expiry'",
+        ),
+      ).rejects.toMatchObject({ code: "42501" });
+      await expect(
+        operaReader.query("select metering.start_usage_rollup_run(300000)"),
+      ).rejects.toMatchObject({ code: "42501" });
+      const start = async () =>
+        (
+          await runPool.query<{ stamp: string }>(
+            "select metering.start_usage_rollup_run(300000) as stamp",
+          )
+        ).rows[0]!.stamp;
+      const finish = async (stamp: string, error: string | null) =>
+        (
+          await runPool.query<{ accepted: boolean }>(
+            "select metering.finish_usage_rollup_run($1, 20, 5, $2) as accepted",
+            [stamp, error],
+          )
+        ).rows[0]!.accepted;
+      const old = await start();
+      const current = await start();
+      expect(await finish(current, null)).toBe(true);
+      const reported = await status();
+      expect(await finish(old, "late failure")).toBe(false);
+      expect(await finish(current, null)).toBe(false);
+      expect(await status()).toEqual(reported);
+    });
+
+    it("reports worker failure, catch-up and silence before resuming API scheduling", async () => {
+      const original = app.get(UsageRollupJob);
+      const baseline = await status();
+      const target = (BigInt((await summaries())[0] ?? "0") + 7n).toString();
+      const runCount = BigInt(baseline?.run_count ?? 0);
+      const failureCount = BigInt(baseline?.failure_count ?? 0);
+      const controller = new AbortController();
+      vi.stubEnv("USAGE_ROLLUP_SCHEDULER", "worker");
+      vi.stubEnv("USAGE_ROLLUP_INTERVAL_MS", "5000");
+      const reportedHealth = async () => {
+        const { rows } = await operaReader.query<{
+          status: string;
+          interval_ms: number;
+          last_started_at: Date;
+          last_error: string | null;
+          failure_count: string;
+        }>(
+          `select status,interval_ms,last_started_at,last_error,failure_count
+             from provisioning.background_jobs where job_name=$1`,
+          [JOB_NAME],
+        );
+        const row = rows[0]!;
+        return {
+          jobName: JOB_NAME,
+          status: row.status,
+          intervalMs: row.interval_ms,
+          lastStartedAt: row.last_started_at,
+          lastError: row.last_error,
+          failureCount: Number(row.failure_count),
+        };
+      };
+      await seed(7);
+      const lock = await fixture.connect();
+      let worker: Promise<void> | undefined;
+      try {
+        try {
+          await lock.query("begin");
+          await lock.query(
+            "lock table metering.usage_summary_years in access exclusive mode",
+          );
+          worker = runUsageRollupWorker(controller.signal);
+          await vi.waitFor(
+            async () => {
+              expect(await status()).toMatchObject({
+                status: "failed",
+                run_count: runCount.toString(),
+                failure_count: (failureCount + 1n).toString(),
+              });
+            },
+            { timeout: 5_000 },
+          );
+          expect(
+            classifyJob(await reportedHealth(), Date.now(), STARTUP_GRACE_MS),
+          ).toBe("failed");
+        } finally {
+          await lock.query("rollback");
+          lock.release();
+        }
+        await vi.waitFor(
+          async () => {
+            expect(await status()).toMatchObject({
+              status: "success",
+              run_count: (runCount + 1n).toString(),
+              failure_count: (failureCount + 1n).toString(),
+            });
+          },
+          { timeout: 8_000 },
+        );
+        expect(await summaries()).toEqual(Array(5).fill(target));
+        controller.abort();
+        await worker;
+        const stopped = await reportedHealth();
+        const timeAfterSilence =
+          stopped.lastStartedAt.getTime() + 15 * 60_000 + 1;
+        expect(classifyJob(stopped, timeAfterSilence, STARTUP_GRACE_MS)).toBe(
+          "stalled",
+        );
+
+        vi.stubEnv("USAGE_ROLLUP_SCHEDULER", "api");
+        await original.tick();
+        expect(
+          classifyJob(await reportedHealth(), Date.now(), STARTUP_GRACE_MS),
+        ).toBe("ok");
+        expect(await summaries()).toEqual(Array(5).fill(target));
+      } finally {
+        controller.abort();
+        await worker;
+      }
+    }, 20_000);
   },
 );
