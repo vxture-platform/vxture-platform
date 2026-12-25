@@ -1926,9 +1926,6 @@ importers:
       '@vxture/core-config':
         specifier: workspace:*
         version: link:../../../packages/core/config
-      '@vxture/service-notice':
-        specifier: workspace:*
-        version: link:../../notification/notice
       '@vxture/service-promotion':
         specifier: workspace:*
         version: link:../promotion

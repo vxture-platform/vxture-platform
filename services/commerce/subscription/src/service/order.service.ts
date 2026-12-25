@@ -48,10 +48,6 @@ import {
   type CustomerNotifyInput,
 } from "./customer-notifier";
 import type { OpsAlerter } from "./ops-alerter";
-import type {
-  CreateSystemNoticeInput,
-  CreateSystemNoticeResult,
-} from "@vxture/service-notice";
 import {
   DEFAULT_CONSUMABLE_SHARE,
   computeProration,
@@ -129,19 +125,23 @@ export function addCycle(base: Date, unit: string, count: number): Date {
 
 /* ── 自动续费的两条「库里没有行可观测」的信号（2026-09-28 第二批 C-1）────────── */
 
+interface AutoRenewNotice {
+  readonly targetPlanes: readonly ("admin" | "opera")[];
+  readonly severity: "warning";
+  readonly title: string;
+  readonly body: string;
+  readonly link: string | null;
+  readonly referenceType: typeof OPS_SIGNAL_REFERENCE_TYPE;
+  readonly referenceId: string;
+  readonly expiresAt: null;
+}
+
 /**
- * 运营通告的写侧 + 跨 schema 的可视码解析。装配处注入（platform-api 的
- * operator-alerts.wiring），与 setCustomerNotifier / setOpsAlerter 同一手法：
- * SubscriptionModule 是自包含模块，跨模块 DI 令牌在这里看不见。未注入 = 不写（本地 / 单测）。
- *
- * 为什么连「租户叫什么」也走这个口子：本包的池只碰 billing / metering / product，
- * tenant_no 与显示名住 tenancy —— 那是装配处那一侧的授权面。而通告的标题、正文、链接里
- * 一律不许出现 UUID（全站铁律），所以「这是谁的订阅」只能由能读 tenancy 的那一侧回答。
+ * The application resolves tenant display identity and persists the notice.
+ * The renewal pass awaits a write attempt and ignores its receipt.
  */
 export interface OpsNoticePort {
-  createSystemNotice(
-    input: CreateSystemNoticeInput,
-  ): Promise<CreateSystemNoticeResult>;
+  createSystemNotice(input: AutoRenewNotice): Promise<unknown>;
   resolveTenantIdentity(
     tenantId: string,
   ): Promise<{ no: string | null; name: string | null }>;
@@ -231,19 +231,15 @@ function redactUuids(text: string): string {
 }
 
 /**
- * 纯函数：事实 → 一条待写的系统通告。单测逐支断言的就是它。
+ * A missing price also reaches Opera. Only Admin receives the tenant link.
+ * Both warnings remain visible until acted on.
  *
- * 两支都是 warning、都不过期：一个到期日只会来一次，通告留着直到有人处理它
- * （批一的口径：在等运营动手的那一档不设过期）。
- *
- * 链接：失败那支给 admin 的租户页（`/tenants/{tenant_no}`，两个平面里只有 admin 有这页，
- * 而这支只投 admin）。跳过那支同时投 opera（缺价目是目录侧的事），**相对路径在两个平面里
- * 各自解析**，opera 没有租户页，给了就是一个点开 404 的链接——所以那支不给链接，
- * 正文直说去哪补价目。
+ * @param facts - The current renewal attempt and display context.
+ * @returns The operations notice input with its deduplication key.
  */
 export function composeAutoRenewNotice(
   facts: AutoRenewNoticeFacts,
-): CreateSystemNoticeInput {
+): AutoRenewNotice {
   const who = noticeTenantLabel(facts.tenant);
   const plan = `${facts.productName} ${facts.planName}`.trim();
   const cycle = `${facts.cycleCount} ${facts.cycleUnit}`;
