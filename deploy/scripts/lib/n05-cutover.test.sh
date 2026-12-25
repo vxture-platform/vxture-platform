@@ -20,6 +20,7 @@ printf 'SELECT 2;\n' > "$T/deploy/database/migrations/2026-12-17-other.sql"
 printf 'SELECT 3;\n' > "$T/deploy/database/migrations/2026-12-17-operator-subscription-renewal-idempotency.sql"
 printf 'SELECT 4;\n' > "$T/deploy/database/migrations/2026-12-17-subscription-operator-notice-outbox.sql"
 cp "$ROOT/database/migrations/"2027-01-{16-bounded-payment-and-rollup-roles,17-auth-operations-role-boundary}.sql "$T/deploy/database/migrations/"
+cp "$ROOT/database/migrations/2027-01-19-operator-notice-mirror-outbox.sql" "$T/deploy/database/migrations/"
 printf 'DATABASE_URL=fixture-secret-never-print\n' > "$T/runtime/secrets/platform.env"
 
 # ===========================================================================
@@ -127,12 +128,22 @@ case "$1" in
       *'pg_isready'*) : ;;
       *'pg_restore'*) event restore; [[ "${FAIL_PHASE:-}" != restore ]] ;;
       *'/evidence/roles.sql'*) : ;;
-      *'/evidence/count.sql'*) source_counts ;;
+      *'/evidence/count.sql'*)
+        source_counts
+        if [[ -e "$FIXTURE/mirror-rehearsed" ]]; then
+          rows=0; [[ "${FAIL_PHASE:-}" != rehearsal-count ]] || rows=1
+          printf 'support.operator_mirror_outbox|%s\n' "$rows"
+        fi
+        ;;
       *'/evidence/rehearsal.sql'*)
         event rehearsal
         [[ "${FAIL_PHASE:-}" != rehearsal ]]
         if [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
           : > "$FIXTURE/auth-narrowed"
+        elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-mirror-outbox ]]; then
+          [[ "$*" == *'/evidence/mirror-owner.sql'* && "$*" == *'/evidence/verify.sql'* ]]
+          : > "$FIXTURE/mirror-rehearsed"
+          printf 'N08_MIRROR_CATALOG=["fixture"]\nN08_SCHEMA_AND_ACL_OK\n'
         fi
         ;;
       *'/evidence/auth-rollback.sql'*)
@@ -168,6 +179,9 @@ case "$1" in
           grep -Fq "AS capture_auth_acl" "$dest/backup.sql"
           cmp -s "$dest/rehearsal.sql" "$FIXTURE/deploy/database/migrations/$FIXTURE_MIGRATION"
           auth_grants original > "$dest/source-auth-acl.txt"
+        elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-mirror-outbox ]]; then
+          grep -Fxq '\o /evidence/mirror-owner.sql' <(sed 's/^[[:space:]]*//' "$dest/backup.sql")
+          cmp -s "$dest/rehearsal.sql" "$FIXTURE/deploy/database/migrations/$FIXTURE_MIGRATION"
         fi
         ;;
       *'--network none'*)
@@ -184,6 +198,9 @@ case "$1" in
           [[ "$MIGRATE_RESTORE_EVIDENCE" == "n08-cutover-$N05_RUN_ID.restore-receipt" ]]
         elif [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
           grep -Fxq auth-rollback-rehearsal "$FIXTURE/events"
+        elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-mirror-outbox ]]; then
+          [[ -e "$FIXTURE/mirror-rehearsed" ]]
+          [[ "$MIGRATE_RESTORE_EVIDENCE" == "n08-cutover-$N05_RUN_ID.restore-receipt" ]]
         fi
         sql=$(cat)
         [[ "$(grep '^\\i /migrations/' <<<"$sql")" == "\\i /migrations/$FIXTURE_MIGRATION" ]] || exit 91
@@ -208,6 +225,13 @@ case "$1" in
             event verify
             if [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
               grep -Fq N08_AUTH_OUT_OF_SCOPE_WRITE <<<"$sql"
+            elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-mirror-outbox ]]; then
+              grep -Fq N08_MIRROR_COLUMN_ACL_MISMATCH <<<"$sql"
+              if [[ "${FAIL_PHASE:-}" == catalog ]]; then
+                printf 'N08_MIRROR_CATALOG=["unexpected"]\n'
+              else
+                printf 'N08_MIRROR_CATALOG=["fixture"]\n'
+              fi
             else
               grep -Fq 'N08_ROLE_ATTRIBUTES_OR_MEMBERSHIPS_MISMATCH' <<<"$sql"
             fi
@@ -241,6 +265,9 @@ case "$1" in
             elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-outbox ]]; then
               rows=0; [[ "${FAIL_PHASE:-}" != count ]] || rows=1
               printf 'metering.operator_subscription_notices|%s\n' "$rows"
+            elif [[ "$N05_CUTOVER_SCOPE" == operator-notice-mirror-outbox ]]; then
+              rows=0; [[ "${FAIL_PHASE:-}" != count ]] || rows=1
+              printf 'support.operator_mirror_outbox|%s\n' "$rows"
             elif [[ "${FAIL_PHASE:-}" == count ]]; then
               printf 'metering.subscription_histories|1\n'
             fi
@@ -285,8 +312,10 @@ printf 'ok - offline plan rejects an unknown scope and a hash from another scope
 run_case() {
   local phase=$1 number=$2 batch=N05 expected_writers=10
   [[ "${ROLLUP_RUNNING:-}" != yes ]] || expected_writers=11
-  case "$N05_CUTOVER_SCOPE" in bounded-payment-and-rollup-roles|auth-operations-role-boundary) batch=N08 ;; esac
-  rm -f -- "$T/auth-narrowed"
+  case "$N05_CUTOVER_SCOPE" in
+    bounded-payment-and-rollup-roles|auth-operations-role-boundary|operator-notice-mirror-outbox) batch=N08 ;;
+  esac
+  rm -f -- "$T/auth-narrowed" "$T/mirror-rehearsed"
   : > "$T/events"
   export N05_RUN_ID="$number-1" FAIL_PHASE="$phase"
   if bash "$SCRIPT" >"$T/output" 2>&1; then
@@ -305,10 +334,10 @@ run_case() {
       grep -Fxq "$batch cutover failed: existing services are not healthy" "$T/output"
       reject_events '^(stop-writers|backup|migrate|restart-writer)$'
       ;;
-    stop|drain|backup|restore|rehearsal|auth-rollback)
+    stop|drain|backup|restore|rehearsal|rehearsal-count|auth-rollback)
       grep -Fxq restart-writer "$T/events"
       reject_events "^migrate$" ;;
-    migration|verify|count|acl|existing-acl|auth-acl)
+    migration|verify|count|acl|existing-acl|auth-acl|catalog)
       grep -Fxq migrate "$T/events"
       grep -Fxq restart-writer "$T/events"
       if grep -q "${batch}_MIGRATION_VERIFIED" "$T/output"; then exit 1; fi ;;
@@ -317,7 +346,10 @@ run_case() {
         <(grep -E '^(stop-writers|backup|restore|migrate|verify|restart-writer)$' "$T/events")
       grep -Fxq "${batch}_MIGRATION_VERIFIED" "$T/output"
       grep -Fxq "${batch}_EXISTING_SERVICES_HEALTHY=$expected_writers" "$T/output"
-      if [[ "$batch" == N08 ]]; then
+      if [[ "$N05_CUTOVER_SCOPE" == operator-notice-mirror-outbox ]]; then
+        cmp -s "$T/backups/n08-cutover-$N05_RUN_ID/rehearsed-mirror-catalog.txt" "$T/backups/n08-cutover-$N05_RUN_ID/installed-mirror-catalog.txt"
+        diff -u <(printf 'restore\nrehearsal\nmigrate\n') <(grep -E '^(restore|rehearsal|migrate)$' "$T/events")
+      elif [[ "$batch" == N08 ]]; then
         cmp -s "$T/backups/n08-cutover-$N05_RUN_ID/expected-acl.txt" "$T/backups/n08-cutover-$N05_RUN_ID/after-acl.txt"
       fi
       if [[ "$N05_CUTOVER_SCOPE" == auth-operations-role-boundary ]]; then
@@ -419,3 +451,21 @@ ROLLUP_RUNNING=yes run_case restore 45
 diff -u <(printf 'stop-rollup-worker\nrestore\nrestart-rollup-worker\n') \
   <(grep -E '^(stop-rollup-worker|restore|restart-rollup-worker)$' "$T/events")
 printf 'ok - an existing rollup worker pauses for migration and resumes even if restore fails\n'
+
+export N05_CUTOVER_SCOPE=operator-notice-mirror-outbox
+export FIXTURE_MIGRATION=2027-01-19-operator-notice-mirror-outbox.sql
+auth_hash=$MIGRATE_PLAN_SHA256
+MIGRATE_PLAN_SHA256=$(plan_hash)
+bash "$SCRIPT" --plan | grep -Fxq 'N08_MIGRATION_FILE=2027-01-19-operator-notice-mirror-outbox.sql'
+if MIGRATE_PLAN_SHA256="$auth_hash" bash "$SCRIPT" --plan; then exit 1; fi
+run_case target 46
+run_case restore 47
+run_case rehearsal 48
+run_case rehearsal-count 49
+run_case migration 50
+run_case verify 51
+run_case catalog 52
+run_case count 53
+ROLLUP_RUNNING=yes run_case success 54
+diff -u <(printf 'stop-rollup-worker\nmigrate\nrestart-rollup-worker\n') \
+  <(grep -E '^(stop-rollup-worker|migrate|restart-rollup-worker)$' "$T/events")

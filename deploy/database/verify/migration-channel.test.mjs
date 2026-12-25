@@ -1716,12 +1716,13 @@ if (process.argv[2] === "--seed-catalog") {
           const productionJob = workflow.match(/^  db-init:\n([\s\S]+)$/m)?.[1];
           assert.ok(planJob && productionJob);
           const actions =
-            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover'/;
+            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover' \|\| inputs\.action == 'n08-notice-mirror-cutover'/;
           const scope =
-            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' \|\| inputs\.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' \|\| inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
+            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-notice-mirror-cutover' && 'operator-notice-mirror-outbox' \|\| inputs\.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' \|\| inputs\.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' \|\| inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
           assert.match(workflow, /^          - n08-cutover$/m);
           assert.match(workflow, /^          - n08-auth-cutover$/m);
           assert.match(workflow, /^          - n08-rollup-cutover$/m);
+          assert.match(workflow, /^          - n08-notice-mirror-cutover$/m);
           for (const legacyScope of [
             "cancellation-settlement",
             "operator-renewal",
@@ -1737,15 +1738,31 @@ if (process.argv[2] === "--seed-catalog") {
             /n08-auth-cutover:auth-operations-role-boundary/,
           );
           assert.match(planJob, /n08-rollup-cutover:usage-rollup-heartbeat/);
+          assert.match(
+            planJob,
+            /n08-notice-mirror-cutover:operator-notice-mirror-outbox/,
+          );
           assert.match(planJob, scope);
           assert.match(planJob, /28e-n05-cutover\.sh --plan/);
           assert.doesNotMatch(planJob, /environment:|via SSH|systemd-run/);
           assert.match(productionJob, /needs: cutover-plan/);
           assert.match(
             productionJob,
-            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover'\) && needs\.cutover-plan\.result == 'success'/,
+            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover' \|\| inputs\.action == 'n08-notice-mirror-cutover'\) && needs\.cutover-plan\.result == 'success'/,
           );
           assert.match(productionJob, /environment: production/);
+          assert.match(
+            productionJob,
+            /n08-notice-mirror-cutover'\) && github\.sha/,
+          );
+          assert.match(
+            productionJob,
+            /n08-notice-mirror-cutover\|migrate-seed/,
+          );
+          assert.match(
+            productionJob,
+            /\|\| \[ \"\$DB_ACTION\" = n08-notice-mirror-cutover \]; then/,
+          );
           assert.match(productionJob, scope);
           assert.match(productionJob, /envs:[^\n]*,N05_CUTOVER_SCOPE,/);
           assert.match(
@@ -2156,6 +2173,174 @@ if (process.argv[2] === "--seed-catalog") {
           original,
         );
       } finally {
+        ok(docker(["rm", "-f", "-v", containerId]));
+      }
+    },
+  );
+
+  test(
+    "N08 notice mirror cutover rehearses the exact queue and grants",
+    { timeout: 120000 },
+    async (t) => {
+      const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
+        "\r\n",
+        "\n",
+      );
+      const verification = script.match(
+        /^  save verify\.sql <<'MIRROR_VERIFY_SQL'\n([\s\S]*?)^MIRROR_VERIFY_SQL$/m,
+      )?.[1];
+      const counts = script.match(
+        /^save count\.sql <<'SQL'\n([\s\S]*?)^SQL$/m,
+      )?.[1];
+      const target = script.match(
+        /^save target\.sql <<'SQL'\n([\s\S]*?)^SQL$/m,
+      )?.[1];
+      assert.ok(
+        verification && counts && target,
+        "N08 mirror cutover SQL missing",
+      );
+      const migration = read(
+        "deploy/database/migrations/2027-01-19-operator-notice-mirror-outbox.sql",
+      );
+      const live = "vxturestudio_platform_main";
+      const restored = "notice_mirror_restore";
+      const asOwner = (db, input, extra) =>
+        sql(db, `SET ROLE mirror_fixture_owner;\n${input}`, extra);
+      const containerId = ok(
+        docker([
+          "run",
+          "--detach",
+          "--pull=never",
+          "--network",
+          "none",
+          "--name",
+          container,
+          "--label",
+          `codex.run=${runId}`,
+          "--env",
+          "POSTGRES_HOST_AUTH_METHOD=trust",
+          "postgres:18-alpine",
+        ]),
+      );
+      try {
+        for (let i = 0; ; i++) {
+          if (
+            docker([
+              "exec",
+              container,
+              "pg_isready",
+              "-h",
+              "127.0.0.1",
+              "-U",
+              "postgres",
+            ]).status === 0
+          )
+            break;
+          assert.ok(i < 40, "isolated PostgreSQL did not start");
+          await setTimeout(250);
+        }
+        ok(
+          sql(
+            "postgres",
+            `
+        CREATE ROLE mirror_fixture_owner IN ROLE pg_read_all_stats;
+        CREATE ROLE platform_svc;
+        CREATE ROLE reporting_ro;
+        CREATE ROLE svc_admin_bff;
+        CREATE ROLE svc_console_bff;
+        CREATE ROLE svc_platform_api;
+        CREATE ROLE svc_auth_bff;
+        CREATE ROLE svc_website_bff;
+        CREATE DATABASE ${live} OWNER mirror_fixture_owner;
+        CREATE DATABASE ${restored} OWNER mirror_fixture_owner;
+      `,
+          ),
+        );
+        ok(
+          asOwner(
+            live,
+            `
+        CREATE SCHEMA support;
+        GRANT USAGE ON SCHEMA support TO platform_svc, reporting_ro, svc_admin_bff, svc_console_bff;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA support GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO platform_svc;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA support GRANT SELECT ON TABLES TO reporting_ro;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA support GRANT INSERT, UPDATE ON TABLES TO svc_admin_bff, svc_console_bff, svc_auth_bff;
+        CREATE TABLE support.inbox_messages (id integer PRIMARY KEY);
+        INSERT INTO support.inbox_messages VALUES (1), (2);
+      `,
+          ),
+        );
+        const fingerprint = ok(asOwner(live, identitySql));
+        const targetArgs = [
+          "-v",
+          `target=${fingerprint}`,
+          "-v",
+          "scope=operator-notice-mirror-outbox",
+        ];
+        ok(asOwner(live, target, targetArgs));
+        const before = ok(asOwner(live, counts));
+        const dump = ok(
+          docker(["exec", container, "pg_dump", "-U", "postgres", "-d", live]),
+        );
+        ok(sql(restored, dump));
+        assert.equal(ok(asOwner(restored, counts)), before);
+        ok(asOwner(restored, migration));
+        const rehearsed = ok(asOwner(restored, verification));
+        assert.match(rehearsed, /^N08_MIRROR_CATALOG=\[/m);
+        assert.match(rehearsed, /^N08_SCHEMA_AND_ACL_OK$/m);
+        assert.equal(ok(asOwner(live, counts)), before);
+        ok(asOwner(live, migration));
+        assert.equal(ok(asOwner(live, verification)), rehearsed);
+        assert.equal(
+          ok(asOwner(live, counts)),
+          `${before}\nsupport.operator_mirror_outbox|0`,
+        );
+        assert.notEqual(asOwner(live, target, targetArgs).status, 0);
+
+        const drift = [
+          [
+            "ALTER INDEX support.idx_operator_mirror_outbox_due RENAME TO wrong_due;",
+            "N08_MIRROR_INDEX_MISMATCH",
+          ],
+          [
+            "GRANT UPDATE (title) ON support.operator_mirror_outbox TO svc_platform_api;",
+            "N08_MIRROR_COLUMN_ACL_MISMATCH",
+          ],
+          [
+            "REVOKE INSERT (body) ON support.operator_mirror_outbox FROM svc_console_bff;",
+            "N08_MIRROR_COLUMN_ACL_MISMATCH",
+          ],
+          [
+            "GRANT DELETE ON support.operator_mirror_outbox TO platform_svc;",
+            "N08_MIRROR_TABLE_ACL_MISMATCH",
+          ],
+          [
+            "GRANT SELECT ON support.operator_mirror_outbox TO PUBLIC;",
+            "N08_MIRROR_UNEXPECTED_GRANT",
+          ],
+          [
+            "INSERT INTO support.operator_mirror_outbox (reference_id,severity,title,body) VALUES ('old','info','title','body');",
+            "N08_MIRROR_SCHEMA_MISMATCH",
+          ],
+        ];
+        for (const [change, error] of drift) {
+          const result = asOwner(
+            live,
+            verification.replace("BEGIN READ ONLY;", `BEGIN;\n${change}`),
+          );
+          assert.notEqual(result.status, 0);
+          assert.match(result.stderr, new RegExp(error));
+        }
+        assert.equal(ok(asOwner(live, verification)), rehearsed);
+        t.diagnostic(
+          "N08_MIRROR_REHEARSAL=1;EXISTING_TABLES_UNCHANGED=1;EMPTY_QUEUES=2;DRIFT_CASES=6",
+        );
+      } finally {
+        const info = JSON.parse(ok(docker(["inspect", containerId])))[0];
+        assert.equal(info.Id, containerId);
+        assert.equal(info.Name, `/${container}`);
+        assert.equal(info.Config.Labels["codex.run"], runId);
+        assert.equal(info.HostConfig.NetworkMode, "none");
         ok(docker(["rm", "-f", "-v", containerId]));
       }
     },

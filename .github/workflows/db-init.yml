@@ -16,6 +16,7 @@ name: db-init
 #   action=n08-cutover       -> same guarded window for the single settlement and rollup role migration.
 #   action=n08-auth-cutover  -> same window for the Auth operations ACL change.
 #   action=n08-rollup-cutover -> same window for the scoped usage rollup heartbeat functions.
+#   action=n08-notice-mirror-cutover -> same window for the operator mirror outbox.
 #   action=migrate           -> 28d replay migrations/*.sql (idempotent, POPULATED db)
 #                               -> cutover gate + session lock; keep writes stopped.
 #                               Structural review and baseline restamp are separate approvals.
@@ -71,6 +72,7 @@ on:
           - n08-cutover
           - n08-auth-cutover
           - n08-rollup-cutover
+          - n08-notice-mirror-cutover
           - migration-plan
           - migrate-seed
           - reset
@@ -90,11 +92,11 @@ on:
         required: false
         default: ""
       migration_plan_sha256:
-        description: "migrate/n05-cutover/n08-cutover/n08-auth-cutover/n08-rollup-cutover: reviewed migration plan SHA-256"
+        description: "migrate/n05-cutover/n08-cutover/n08-auth-cutover/n08-rollup-cutover/n08-notice-mirror-cutover: reviewed migration plan SHA-256"
         required: false
         default: ""
       migration_target_sha256:
-        description: "n05-cutover/n08-cutover/n08-auth-cutover/n08-rollup-cutover: live database fingerprint from the read-only inventory"
+        description: "n05-cutover/n08-cutover/n08-auth-cutover/n08-rollup-cutover/n08-notice-mirror-cutover: live database fingerprint from the read-only inventory"
         required: false
         default: ""
       n05_cutover_scope:
@@ -143,7 +145,7 @@ concurrency:
 jobs:
   cutover-plan:
     name: Review cutover scope before production approval
-    if: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover') }}
+    if: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover' || inputs.action == 'n08-notice-mirror-cutover') }}
     runs-on: ubuntu-latest
     steps:
       - name: Require confirmed immutable main commit
@@ -160,7 +162,7 @@ jobs:
       - name: Verify the exact cutover migration and target
         env:
           DB_ACTION: ${{ inputs.action }}
-          N05_CUTOVER_SCOPE: ${{ inputs.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' || inputs.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' || inputs.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' || inputs.n05_cutover_scope }}
+          N05_CUTOVER_SCOPE: ${{ inputs.action == 'n08-notice-mirror-cutover' && 'operator-notice-mirror-outbox' || inputs.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' || inputs.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' || inputs.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' || inputs.n05_cutover_scope }}
           MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
           MIGRATE_TARGET_SHA256: ${{ inputs.migration_target_sha256 }}
           MIGRATE_FROM: ${{ inputs.migrate_from }}
@@ -170,7 +172,7 @@ jobs:
           set -euo pipefail
           [[ -z "$MIGRATE_FROM" && -z "$MIGRATE_UNTIL" && -z "$MIGRATION_EVIDENCE" ]]
           case "$DB_ACTION:$N05_CUTOVER_SCOPE" in
-            n05-cutover:cancellation-settlement|n05-cutover:operator-renewal|n05-cutover:operator-notice-outbox|n08-cutover:bounded-payment-and-rollup-roles|n08-auth-cutover:auth-operations-role-boundary|n08-rollup-cutover:usage-rollup-heartbeat) ;;
+            n05-cutover:cancellation-settlement|n05-cutover:operator-renewal|n05-cutover:operator-notice-outbox|n08-cutover:bounded-payment-and-rollup-roles|n08-auth-cutover:auth-operations-role-boundary|n08-rollup-cutover:usage-rollup-heartbeat|n08-notice-mirror-cutover:operator-notice-mirror-outbox) ;;
             *) echo 'Cutover action and scope do not match' >&2; exit 1 ;;
           esac
           bash deploy/scripts/28e-n05-cutover.sh --plan
@@ -179,8 +181,8 @@ jobs:
     needs: cutover-plan
     if: >-
       ${{ !cancelled() &&
-          (((inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover') && needs.cutover-plan.result == 'success') ||
-           (!(inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover') && needs.cutover-plan.result == 'skipped')) }}
+          (((inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover' || inputs.action == 'n08-notice-mirror-cutover') && needs.cutover-plan.result == 'success') ||
+           (!(inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover' || inputs.action == 'n08-notice-mirror-cutover') && needs.cutover-plan.result == 'skipped')) }}
     name: worker-01 DB ${{ inputs.action }}
     runs-on: ubuntu-latest
     # production 环境承接环境级 DEPLOY_HOST_* 秘钥（DEPLOY_HOST_TAILNET_IP / DEPLOY_HOST_USER /
@@ -197,7 +199,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover') && github.sha || inputs.ref }}
+          ref: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover' || inputs.action == 'n08-notice-mirror-cutover') && github.sha || inputs.ref }}
 
       # expected_sha gate (data_platform_320 §9.5-①): the only DB-mutating pipeline
       # must consume a PINNED version, not a floating ref. The 2026-07-04 cutover ran
@@ -212,7 +214,7 @@ jobs:
           HEAD_SHA="$(git rev-parse HEAD)"
           if [ -z "$EXPECTED_SHA" ]; then
             case "$DB_ACTION" in
-              reset|migrate|n05-cutover|n08-cutover|n08-auth-cutover|n08-rollup-cutover|migrate-seed|seed|provision-secrets|test-delivery|restamp-ddl-baseline|opener-seats-repair)
+              reset|migrate|n05-cutover|n08-cutover|n08-auth-cutover|n08-rollup-cutover|n08-notice-mirror-cutover|migrate-seed|seed|provision-secrets|test-delivery|restamp-ddl-baseline|opener-seats-repair)
                 echo "::error::DB-mutating action '$DB_ACTION' requires expected_sha (ref tips move; pin the verified version). HEAD=$HEAD_SHA" >&2
                 exit 1
                 ;;
@@ -306,7 +308,7 @@ jobs:
           #   ssh-keyscan -t ed25519 <host> | ssh-keygen -lf - | awk '{print $2}'
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           source: "deploy/scripts,deploy/database,deploy/guardrails,deploy/.env.*.example,deploy/secrets/*.example"
-          target: "${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover') && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}"
+          target: "${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover' || inputs.action == 'n08-notice-mirror-cutover') && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}"
           rm: true
           timeout: 120s
           command_timeout: 10m
@@ -323,7 +325,7 @@ jobs:
           MIGRATE_UNTIL: ${{ inputs.migrate_until }}
           MIGRATE_PLAN_SHA256: ${{ inputs.migration_plan_sha256 }}
           N05_APPROVED_TARGET: ${{ inputs.migration_target_sha256 }}
-          N05_CUTOVER_SCOPE: ${{ inputs.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' || inputs.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' || inputs.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' || inputs.n05_cutover_scope }}
+          N05_CUTOVER_SCOPE: ${{ inputs.action == 'n08-notice-mirror-cutover' && 'operator-notice-mirror-outbox' || inputs.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' || inputs.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' || inputs.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' || inputs.n05_cutover_scope }}
           N05_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           TEST_DELIVERY_PRODUCT: ${{ inputs.test_delivery_product }}
           TEST_DELIVERY_ACCOUNT: ${{ inputs.test_delivery_account }}
@@ -332,7 +334,7 @@ jobs:
           # Per-run staging dir (platform#223): a fixed /tmp path is shared state
           # between concurrent CD runs on the same host, and scp `rm: true` wipes
           # it before writing.
-          STAGE_DIR: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover') && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}
+          STAGE_DIR: ${{ (inputs.action == 'n05-cutover' || inputs.action == 'n08-cutover' || inputs.action == 'n08-auth-cutover' || inputs.action == 'n08-rollup-cutover' || inputs.action == 'n08-notice-mirror-cutover') && format('/tmp/vxture-deploy-{0}-{1}', github.run_id, github.run_attempt) || format('/tmp/vxture-deploy-{0}', github.run_id) }}
         with:
           host: ${{ secrets.DEPLOY_HOST_TAILNET_IP }}
           username: ${{ secrets.DEPLOY_HOST_USER }}
@@ -374,7 +376,7 @@ jobs:
               bash "$SRC/scripts/30-verify-platform-baseline.sh"
               exit 0
             fi
-            if [ "$DB_ACTION" = n05-cutover ] || [ "$DB_ACTION" = n08-cutover ] || [ "$DB_ACTION" = n08-auth-cutover ] || [ "$DB_ACTION" = n08-rollup-cutover ]; then
+            if [ "$DB_ACTION" = n05-cutover ] || [ "$DB_ACTION" = n08-cutover ] || [ "$DB_ACTION" = n08-auth-cutover ] || [ "$DB_ACTION" = n08-rollup-cutover ] || [ "$DB_ACTION" = n08-notice-mirror-cutover ]; then
               # Keep the maintenance process independent of the runner's SSH session.
               unit="vx-$N05_RUN_ID-${DB_ACTION%-cutover}"
               sudo -n systemd-run --quiet --wait --collect --unit="$unit" \

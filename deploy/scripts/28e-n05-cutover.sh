@@ -40,6 +40,11 @@ case "$scope" in
     batch=N08
     migration=2027-01-18-usage-rollup-heartbeat.sql
     ;;
+  operator-notice-mirror-outbox)
+    batch=N08
+    migration=2027-01-19-operator-notice-mirror-outbox.sql
+    added_relation=support.operator_mirror_outbox
+    ;;
   *) fail 'unknown cutover scope' ;;
 esac
 cutover="${batch,,}-cutover"
@@ -201,6 +206,10 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
      AND to_regprocedure('metering.finish_usage_rollup_run(timestamptz,integer,integer,text)') IS NULL
      AND EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('provisioning.background_jobs')
        AND relowner=current_user::regrole)
+   WHEN 'operator-notice-mirror-outbox' THEN NOT pg_is_in_recovery()
+     AND to_regclass('support.inbox_messages') IS NOT NULL
+     AND to_regclass('support.operator_mirror_outbox') IS NULL
+     AND has_schema_privilege(current_user,to_regnamespace('support'),'CREATE')
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset
@@ -275,6 +284,12 @@ SELECT :'scope'='usage-rollup-heartbeat' AS capture_rollup \gset
   SELECT format('SET ROLE %I;',current_user);
   \o /evidence/source-rollup-heartbeats.txt
   \i /evidence/rollup-heartbeats.sql
+  \o
+\endif
+SELECT :'scope'='operator-notice-mirror-outbox' AS capture_mirror_owner \gset
+\if :capture_mirror_owner
+  \o /evidence/mirror-owner.sql
+  SELECT format('SET ROLE %I;',current_user);
   \o
 \endif
 ROLLBACK;
@@ -585,6 +600,103 @@ $verify$;
 SELECT 'N05_SCHEMA_AND_ACL_OK';
 ROLLBACK;
 OUTBOX_SQL
+elif [[ "$scope" == operator-notice-mirror-outbox ]]; then
+  save rehearsal.sql < "$SCRIPT_DIR/../database/migrations/$migration"
+  save verify.sql <<'MIRROR_VERIFY_SQL'
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+DO $verify$
+DECLARE
+  relation regclass := 'support.operator_mirror_outbox'::regclass;
+  expected record;
+  col text;
+  snapshot_columns constant text[] := ARRAY['reference_id','severity','title','body','link','expires_at'];
+  delivery_columns constant text[] := ARRAY['available_at','attempt_count','completed_at'];
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_class WHERE oid=relation AND relkind='r' AND relpersistence='p'
+      AND relowner=current_user::regrole AND NOT relrowsecurity)
+     OR (SELECT count(*) FROM pg_attribute WHERE attrelid=relation AND attnum>0 AND NOT attisdropped) <> 10
+     OR (SELECT count(*) FROM pg_constraint WHERE conrelid=relation AND contype='c' AND convalidated) <> 2
+     OR EXISTS (SELECT FROM support.operator_mirror_outbox) THEN
+    RAISE EXCEPTION 'N08_MIRROR_SCHEMA_MISMATCH';
+  END IF;
+
+  IF (SELECT count(*) FROM pg_index WHERE indrelid=relation) <> 2
+     OR EXISTS (SELECT FROM pg_index WHERE indrelid=relation AND (NOT indisvalid OR NOT indisready))
+     OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=relation AND contype='p'
+          AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (reference_id)')
+     OR NOT EXISTS (SELECT FROM pg_index WHERE indrelid=relation AND indisvalid AND indisready
+          AND indexrelid=to_regclass('support.idx_operator_mirror_outbox_due')
+          AND pg_get_indexdef(indexrelid)='CREATE INDEX idx_operator_mirror_outbox_due ON support.operator_mirror_outbox USING btree (available_at, reference_id) WHERE (completed_at IS NULL)') THEN
+    RAISE EXCEPTION 'N08_MIRROR_INDEX_MISMATCH';
+  END IF;
+
+  IF EXISTS (
+    SELECT FROM (
+      SELECT acl.* FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl WHERE c.oid=relation
+      UNION ALL
+      SELECT acl.* FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) acl
+        WHERE a.attrelid=relation AND a.attnum>0 AND NOT a.attisdropped
+    ) grants LEFT JOIN pg_roles r ON r.oid=grants.grantee
+    WHERE grants.grantee<>current_user::regrole AND (grants.is_grantable
+      OR coalesce(r.rolname,'PUBLIC') NOT IN ('platform_svc','reporting_ro','svc_admin_bff','svc_console_bff','svc_platform_api'))
+  ) THEN
+    RAISE EXCEPTION 'N08_MIRROR_UNEXPECTED_GRANT';
+  END IF;
+
+  FOR expected IN SELECT * FROM (VALUES
+    ('platform_svc',true,true,true), ('svc_platform_api',true,true,true),
+    ('svc_admin_bff',false,true,false), ('svc_console_bff',false,true,false),
+    ('reporting_ro',true,false,false), ('svc_auth_bff',false,false,false)
+  ) AS roles(name, can_select, can_insert, can_update) LOOP
+    IF ((expected.can_select OR expected.can_insert) AND NOT has_schema_privilege(expected.name,'support','USAGE'))
+       OR has_table_privilege(expected.name,relation,'SELECT') <> expected.can_select
+       OR has_table_privilege(expected.name,relation,'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') THEN
+      RAISE EXCEPTION 'N08_MIRROR_TABLE_ACL_MISMATCH role=%', expected.name;
+    END IF;
+    FOR col IN SELECT attname::text FROM pg_attribute WHERE attrelid=relation AND attnum>0 AND NOT attisdropped LOOP
+      IF has_column_privilege(expected.name,relation,col,'SELECT') <> expected.can_select
+         OR has_column_privilege(expected.name,relation,col,'INSERT') <> (expected.can_insert AND col=ANY(snapshot_columns))
+         OR has_column_privilege(expected.name,relation,col,'UPDATE') <> (expected.can_update AND col=ANY(delivery_columns))
+         OR has_column_privilege(expected.name,relation,col,'REFERENCES') THEN
+        RAISE EXCEPTION 'N08_MIRROR_COLUMN_ACL_MISMATCH role=% column=%', expected.name, col;
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$verify$;
+
+-- Compare definitions and grants using stable names rather than database OIDs.
+WITH target AS (SELECT 'support.operator_mirror_outbox'::regclass AS relation), catalog AS (
+  SELECT jsonb_build_array('table', pg_get_userbyid(c.relowner)) AS entry
+    FROM pg_class c, target WHERE c.oid=target.relation
+  UNION ALL
+  SELECT jsonb_build_array('column', a.attnum, a.attname, format_type(a.atttypid,a.atttypmod), a.attnotnull,
+    pg_get_expr(d.adbin,d.adrelid))
+    FROM pg_attribute a JOIN target ON a.attrelid=target.relation
+    LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+    WHERE a.attnum>0 AND NOT a.attisdropped
+  UNION ALL
+  SELECT jsonb_build_array('constraint', c.conname,pg_get_constraintdef(c.oid))
+    FROM pg_constraint c, target WHERE c.conrelid=target.relation
+  UNION ALL
+  SELECT jsonb_build_array('index', pg_get_indexdef(i.indexrelid)) FROM pg_index i, target WHERE i.indrelid=target.relation
+), grants AS (
+  SELECT NULL::name AS column_name, acl.* FROM pg_class c JOIN target ON c.oid=target.relation
+    CROSS JOIN LATERAL aclexplode(c.relacl) acl
+  UNION ALL
+  SELECT a.attname, acl.* FROM pg_attribute a JOIN target ON a.attrelid=target.relation
+    CROSS JOIN LATERAL aclexplode(a.attacl) acl WHERE a.attnum>0 AND NOT a.attisdropped
+), evidence AS (
+  SELECT entry FROM catalog
+  UNION ALL
+  SELECT jsonb_build_array('grant',column_name,pg_get_userbyid(grantor),coalesce(r.rolname,'PUBLIC'),privilege_type,is_grantable)
+    FROM grants LEFT JOIN pg_roles r ON r.oid=grants.grantee
+)
+SELECT 'N08_MIRROR_CATALOG=' || jsonb_agg(entry ORDER BY entry::text COLLATE "C")::text FROM evidence;
+SELECT 'N08_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+MIRROR_VERIFY_SQL
 else
   save verify.sql <<'SQL'
 BEGIN READ ONLY;
@@ -709,6 +821,15 @@ elif [[ "$scope" == usage-rollup-heartbeat ]]; then
   sudo -n cmp -s "$evidence/source-rollup-heartbeats.txt" "$evidence/rehearsed-rollup-heartbeats.txt" ||
     fail 'migration rehearsal changed existing job heartbeats'
   restore_psql -f /evidence/rollup-routines.sql | save rehearsed-rollup-routines.txt
+elif [[ "$scope" == operator-notice-mirror-outbox ]]; then
+  if ! {
+    restore_psql -f /evidence/mirror-owner.sql -f /evidence/rehearsal.sql -f /evidence/verify.sql
+  } 2>&1 | save rehearsal.log; then fail 'operator notice mirror migration rehearsal failed'; fi
+  sudo -n grep -Fxq 'N08_SCHEMA_AND_ACL_OK' "$evidence/rehearsal.log"
+  sudo -n grep '^N08_MIRROR_CATALOG=' "$evidence/rehearsal.log" | save rehearsed-mirror-catalog.txt
+  restore_psql -f /evidence/count.sql | awk -v added="$added_relation" '$0 != (added "|0")' | save rehearsed-counts.txt
+  sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/rehearsed-counts.txt" ||
+    fail 'notice mirror rehearsal changed existing table counts'
 fi
 printf 'BACKUP_SHA256=%s\n' "$MIGRATE_BACKUP_SHA256" | save restore-receipt.txt
 printf '%s_RESTORE_VERIFIED_TABLES=%s\n' "$batch" "$(sudo -n awk 'END {print NR}' "$evidence/restored-counts.txt")"
@@ -739,6 +860,10 @@ elif [[ "$scope" == usage-rollup-heartbeat ]]; then
   sudo -n cat "$evidence/rollup-heartbeats.sql" | production_sql | save after-rollup-heartbeats.txt
   sudo -n cmp -s "$evidence/source-rollup-heartbeats.txt" "$evidence/after-rollup-heartbeats.txt" ||
     fail 'production migration changed existing job heartbeats'
+elif [[ "$scope" == operator-notice-mirror-outbox ]]; then
+  sudo -n grep '^N08_MIRROR_CATALOG=' "$evidence/verification.log" | save installed-mirror-catalog.txt
+  sudo -n cmp -s "$evidence/rehearsed-mirror-catalog.txt" "$evidence/installed-mirror-catalog.txt" ||
+    fail 'production notice mirror catalog differs from the reviewed replay'
 fi
 sudo -n cat "$evidence/count.sql" | production_sql 2>&1 |
   awk -v added="$added_relation" '!/^NOTICE:/ && (!length(added) || $0 != (added "|0"))' | save after-counts.txt
