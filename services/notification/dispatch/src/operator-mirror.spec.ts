@@ -8,7 +8,6 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
-import type { CreateSystemNoticeInput } from "@vxture/service-notice";
 import {
   MIRROR_ORDER_SQL,
   MIRROR_REFUND_SQL,
@@ -972,12 +971,14 @@ function fakePool(opts: {
 }
 
 function writer(impl?: () => Promise<never>) {
-  const written: CreateSystemNoticeInput[] = [];
-  const createSystemNotice = vi.fn(async (input: CreateSystemNoticeInput) => {
-    if (impl) await impl();
-    written.push(input);
-    return { inserted: true, id: `n-${written.length}` };
-  });
+  const written: ReturnType<typeof composeOperatorNotice>[] = [];
+  const createSystemNotice = vi.fn(
+    async (input: ReturnType<typeof composeOperatorNotice>) => {
+      if (impl) await impl();
+      written.push(input);
+      return { inserted: true, id: `n-${written.length}` };
+    },
+  );
   return { notices: { createSystemNotice }, written, createSystemNotice };
 }
 

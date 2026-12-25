@@ -132,6 +132,16 @@ svc:rl:{scope}:1d:{phone}     ← 1 天限流计数（TTL 86400s）
 | 短信（业务通知）               | **已接入**（P2-i，2026-09-04；待模板报备） | `SmsService.sendTemplate`（阿里云短信服务 Dysmsapi `SendSms`，与验证码的号码认证预置模板不同）；dispatcher 第三通道：该模板配了 `ALIYUN_SMS_TPL_*` 且用户开了 sms 偏好（默认关）且有手机号才发；变量截 20 字、金额去币符；账本记 channel=sms + BizId。模板文案与 env 键见 `deploy/secrets/platform-sms.env.example`——报备通过、填上模板码即生效，不改代码                                                                                                                                                                                                                                                                                                                                                                   |
 | Push 通知                      | 二期                                       | APNs / FCM，依赖 App 上线                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
+### 客户通知与运营镜像
+
+Dispatch 写入客户收件箱和投递账本。Admin、Console 和 Platform API 在应用装配处将 `OperatorMirror` 连接到 Notice 的系统通告写入器，沿用各自的数据库池。Auth 和 Console 的账号安全分发器关闭镜像，Dispatch 也排除账号安全模板。
+
+同一个客户事件首次成功写入收件箱后，分发器尝试生成 Admin 运营通告。内容沿用首次送达的客户文案，Notice 以 `customer_event` 和模板、业务引用组成的稳定键去重。镜像独立于客户投递提交，写入失败留下日志。若重放时所有收件箱写入均命中去重键，就不会再次尝试镜像，运营通告仍可能缺失。
+
+持久补投需明确哪些事件应当产生镜像，以及故障前保存的意图和文案版本。验收时独立恢复运营通告，核对去重、权限、失败告警以及账号安全隔离。客户收件箱、邮件和短信各保留原有投递结果。
+
+[客户通知分发器](../../services/notification/dispatch/src/dispatcher.ts) · [运营通告写入器](../../services/notification/notice/src/repository/pg-notice.repository.ts)
+
 ---
 
 ## 参考文档
