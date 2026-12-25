@@ -235,7 +235,8 @@ WITH namespaces AS (
       'delete',has_table_privilege(role.oid,r.oid,'DELETE'),'truncate',has_table_privilege(role.oid,r.oid,'TRUNCATE'),
       'updateColumns',(SELECT coalesce(jsonb_agg(a.attname ORDER BY a.attname),'[]') FROM pg_attribute a
         WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped AND has_column_privilege(role.oid,r.oid,a.attnum,'UPDATE')))
-    || CASE WHEN role.rolname IN ('svc_billing_settlement','svc_usage_rollup') THEN
+    || CASE WHEN role.rolname IN ('svc_billing_settlement','svc_usage_rollup')
+       OR (r.nspname='support' AND r.relname='operator_mirror_outbox') THEN
       jsonb_build_object(
         'selectColumns',(SELECT coalesce(jsonb_agg(a.attname ORDER BY a.attname),'[]') FROM pg_attribute a
           WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped AND has_column_privilege(role.oid,r.oid,a.attnum,'SELECT')),

@@ -110,7 +110,9 @@ describe("customerNotificationsProvider", () => {
   it("安全那一个显式关掉了运营镜像（共享那一个照旧镜像）", () => {
     const wired = build();
     expect(mirrorOf(wired.securityDispatcher)).toBeNull();
-    expect(mirrorOf(wired.dispatcher)).toBeInstanceOf(OperatorMirror);
+    const mirror = mirrorOf(wired.dispatcher);
+    expect(mirror).toBeInstanceOf(OperatorMirror);
+    expect(mirror).toHaveProperty("prepare", expect.any(Function));
   });
 });
 

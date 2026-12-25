@@ -23,7 +23,6 @@ import { Pool } from "pg";
 import { MailService } from "@vxture/core-mail";
 import { NotificationPreferencesService } from "@vxture/service-account";
 // ⚠️ 跨层引用: Compose the notification port with the Notice writer.
-import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   NotificationDispatcher,
   OperatorMirror,
@@ -85,11 +84,7 @@ function customerNotifier(
   const logger = new Logger("CustomerNotifications");
   return new NotificationDispatcher(pool, {
     mail,
-    operatorMirror: new OperatorMirror(
-      pool,
-      new PgNoticeRepository(pool),
-      logger,
-    ),
+    operatorMirror: new OperatorMirror(pool, logger),
     // P2-i：通知短信（阿里云短信服务）；模板码 ALIYUN_SMS_TPL_*，没配的模板不发
     sms: new SmsService(),
     smsTemplates: smsTemplatesFromEnv(),

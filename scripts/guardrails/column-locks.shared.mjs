@@ -81,6 +81,13 @@ export const EXTRA_ANCHOR = new Set([
   "promotion.voucher_events.metadata",
   "metering.token_usage_idempotencies.end_user_id",
   // The worker may only advance an operator notice's delivery state.
+  "support.operator_mirror_outbox.reference_id",
+  "support.operator_mirror_outbox.severity",
+  "support.operator_mirror_outbox.title",
+  "support.operator_mirror_outbox.body",
+  "support.operator_mirror_outbox.link",
+  "support.operator_mirror_outbox.expires_at",
+  "support.operator_mirror_outbox.created_at",
   "metering.operator_subscription_notices.position",
   "metering.operator_subscription_notices.subscription_id",
   "metering.operator_subscription_notices.tenant_id",

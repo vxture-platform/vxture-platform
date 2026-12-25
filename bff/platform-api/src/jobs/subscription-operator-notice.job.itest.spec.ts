@@ -15,6 +15,8 @@ import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   NotificationDispatcher,
   OperatorMirror,
+  OperatorMirrorOutboxRepository,
+  type NotifyInput,
   mirrorDedupeKey,
 } from "@vxture/service-notification";
 import {
@@ -25,6 +27,7 @@ import {
 import type { ProvisioningService } from "@vxture/service-provisioning";
 import type { CustomerNotificationsWiring } from "../notifications/customer-notifications.wiring";
 import { JobHeartbeatService } from "./job-heartbeat.service";
+import { OperatorMirrorOutboxJob } from "./operator-mirror-outbox.job";
 import { SubscriptionOperatorNoticeJob } from "./subscription-operator-notice.job";
 
 // ── Disposable database and fixtures ───────────────────────────────────────
@@ -35,6 +38,8 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
     let owner: Pool;
     let worker: Pool;
     let admin: Pool;
+    let reader: Pool;
+    let consoleWriter: Pool;
     let queue: OperatorSubscriptionNoticeRepository;
     let subscriptionId: string;
     let tenantId: string;
@@ -65,6 +70,11 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       ]);
       worker = new Pool({ ...settings, options: "-c role=svc_platform_api" });
       admin = new Pool({ ...settings, options: "-c role=svc_admin_bff" });
+      reader = new Pool({ ...settings, options: "-c role=reporting_ro" });
+      consoleWriter = new Pool({
+        ...settings,
+        options: "-c role=svc_console_bff",
+      });
       queue = new OperatorSubscriptionNoticeRepository(worker);
       userId = randomUUID();
       tenantId = randomUUID();
@@ -113,7 +123,13 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
     }, 30000);
 
     afterAll(async () => {
-      await Promise.all([owner?.end(), worker?.end(), admin?.end()]);
+      await Promise.all([
+        owner?.end(),
+        worker?.end(),
+        admin?.end(),
+        reader?.end(),
+        consoleWriter?.end(),
+      ]);
     });
 
     async function enqueue(
@@ -167,6 +183,50 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
         { dispatcher } as CustomerNotificationsWiring,
         new JobHeartbeatService(worker),
       );
+    }
+
+    function mirrorJob() {
+      return new OperatorMirrorOutboxJob(
+        worker,
+        new JobHeartbeatService(worker),
+      );
+    }
+
+    function mirrorInput(): NotifyInput {
+      return {
+        tenantId,
+        templateCode: "subscription.suspended",
+        reference: {
+          type: "subscription",
+          id: "spec-mirror-replay:" + randomUUID(),
+        },
+        params: {
+          productName: "Notice test product",
+          planName: "Notice test plan",
+        },
+      };
+    }
+
+    async function counts(input: NotifyInput) {
+      const key = mirrorDedupeKey(input.templateCode, input.reference);
+      const result = await owner.query<{
+        inbox: number;
+        notices: number;
+        visible: number;
+        pending: number;
+        completed: number;
+        attempts: number;
+      }>(
+        `select
+           (select count(*)::int from support.inbox_messages where tenant_id=$1 and reference_id=$2) as inbox,
+           (select count(*)::int from admin.operator_notices where reference_type='customer_event' and reference_id=$3) as notices,
+           (select count(*)::int from admin.operator_notices where reference_type='customer_event' and reference_id=$3 and deleted_at is null) as visible,
+           (select count(*)::int from support.operator_mirror_outbox where reference_id=$3 and completed_at is null) as pending,
+           (select count(*)::int from support.operator_mirror_outbox where reference_id=$3 and completed_at is not null) as completed,
+           coalesce((select attempt_count from support.operator_mirror_outbox where reference_id=$3), 0) as attempts`,
+        [tenantId, input.reference.id, key],
+      );
+      return result.rows[0];
     }
 
     async function makeDue(historyId: string) {
@@ -227,11 +287,7 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       const dispatcher = new NotificationDispatcher(worker, {
         mail,
         logger,
-        operatorMirror: new OperatorMirror(
-          worker,
-          new PgNoticeRepository(worker),
-          logger,
-        ),
+        operatorMirror: new OperatorMirror(worker, logger),
         prefs: new NotificationPreferencesService(worker),
       });
       await Promise.all([job(dispatcher).tick(), job(dispatcher).tick()]);
@@ -256,6 +312,7 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
             `${template_code}:subscription:${reference_id}`,
         )
         .sort();
+      await mirrorJob().tick();
       const mirrors = await owner.query(
         `select reference_id, target_planes from admin.operator_notices
           where reference_type = 'customer_event' and reference_id = any($1::text[])
@@ -335,30 +392,19 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       expect(mail.send).not.toHaveBeenCalled();
     });
 
-    it("keeps customer delivery committed when the mirror write fails and replay skips it", async () => {
-      const input = {
-        tenantId,
-        templateCode: "subscription.suspended",
-        reference: {
-          type: "subscription",
-          id: "spec-mirror-replay:" + randomUUID(),
-        },
-        params: {
-          productName: "Notice test product",
-          planName: "Notice test plan",
-        },
-      } as const;
+    it("recovers a mirror after downstream failure without replaying customer channels", async () => {
+      const input = mirrorInput();
       const key = mirrorDedupeKey(input.templateCode, input.reference);
       const mail = { send: vi.fn().mockResolvedValue(undefined) };
+      const sms = { sendTemplate: vi.fn().mockResolvedValue("spec-message") };
       const logger = { warn: vi.fn() };
       const options = {
         mail,
+        sms,
+        smsTemplates: { "subscription.suspended": "SPEC" },
+        prefs: { allows: async () => true },
         logger,
-        operatorMirror: new OperatorMirror(
-          worker,
-          new PgNoticeRepository(worker),
-          logger,
-        ),
+        operatorMirror: new OperatorMirror(worker, logger),
       };
       await owner.query(`
         create function admin.spec_reject_mirror() returns trigger language plpgsql as $$
@@ -378,10 +424,19 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
         ).resolves.toMatchObject({
           inboxCreated: 1,
           emailsSent: 1,
+          smsSent: 1,
         });
-        expect(logger.warn).toHaveBeenCalledWith(
-          expect.stringContaining("synthetic mirror write failure"),
+        await mirrorJob().tick();
+        expect(await counts(input)).toMatchObject({
+          inbox: 1,
+          notices: 0,
+          pending: 1,
+          attempts: 1,
+        });
+        const failure = await owner.query(
+          "select status from provisioning.background_jobs where job_name='operator-mirror-outbox'",
         );
+        expect(failure.rows).toEqual([{ status: "failed" }]);
       } finally {
         await owner.query(`
           drop trigger spec_reject_mirror on admin.operator_notices;
@@ -391,19 +446,216 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
 
       await expect(
         new NotificationDispatcher(worker, options).notify(input),
-      ).resolves.toMatchObject({
-        inboxCreated: 0,
-        emailsSent: 0,
+      ).resolves.toMatchObject({ inboxCreated: 0, emailsSent: 0, smsSent: 0 });
+      await owner.query(
+        "update support.operator_mirror_outbox set available_at=clock_timestamp() where reference_id=$1",
+        [key],
+      );
+      await Promise.all([mirrorJob().tick(), mirrorJob().tick()]);
+      expect(await counts(input)).toMatchObject({
+        inbox: 1,
+        notices: 1,
+        pending: 0,
+        completed: 1,
+        attempts: 1,
       });
-      const recorded = await owner.query(
-        `select
-           (select count(*)::int from support.inbox_messages where tenant_id=$1 and reference_id=$2) as inbox,
-           (select count(*)::int from admin.operator_notices where reference_type='customer_event' and reference_id=$3) as mirror`,
+      const saved = await owner.query(
+        `select q.body = n.body as matching_snapshot,
+                strpos(q.body, i.body) > 0 as matches_inbox
+           from support.operator_mirror_outbox q
+           join admin.operator_notices n on n.reference_type='customer_event' and n.reference_id=q.reference_id
+           join support.inbox_messages i on i.tenant_id=$1 and i.reference_id=$2
+          where q.reference_id=$3`,
         [tenantId, input.reference.id, key],
       );
-      expect(recorded.rows).toEqual([{ inbox: 1, mirror: 0 }]);
-      expect(mail.send).toHaveBeenCalledTimes(1);
-      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(saved.rows).toEqual([
+        { matching_snapshot: true, matches_inbox: true },
+      ]);
+      expect(mail.send).toHaveBeenCalledOnce();
+      expect(sms.sendTemplate).toHaveBeenCalledOnce();
+
+      await owner.query(
+        "update admin.operator_notices set deleted_at=now() where reference_type='customer_event' and reference_id=$1",
+        [key],
+      );
+      // A new recipient for the existing business event must not reopen its notice.
+      const lateRecipient = randomUUID();
+      await owner.query(
+        "insert into account.users (id,account,phone,phone_verified_at) values ($1,$2,'13800008742',now())",
+        [lateRecipient, "spec-late-" + lateRecipient.slice(0, 8)],
+      );
+      await new NotificationDispatcher(worker, options).notify({
+        ...input,
+        exactRecipients: [lateRecipient],
+        inboxOnly: true,
+      });
+      await mirrorJob().tick();
+      expect(await counts(input)).toMatchObject({
+        inbox: 2,
+        notices: 1,
+        visible: 0,
+        completed: 1,
+      });
+      expect(mail.send).toHaveBeenCalledOnce();
+      expect(sms.sendTemplate).toHaveBeenCalledOnce();
+    });
+
+    it("rolls back the inbox insert when it cannot commit the mirror snapshot", async () => {
+      const input = mirrorInput();
+      const mail = { send: vi.fn().mockResolvedValue(undefined) };
+      const logger = { warn: vi.fn() };
+      const dispatcher = new NotificationDispatcher(worker, {
+        mail,
+        logger,
+        operatorMirror: new OperatorMirror(worker, logger),
+      });
+      await owner.query(`
+        create function support.spec_reject_mirror_snapshot() returns trigger language plpgsql as $$
+        begin raise exception 'synthetic snapshot failure'; end $$;
+        create trigger spec_reject_mirror_snapshot before insert on support.operator_mirror_outbox
+        for each row execute function support.spec_reject_mirror_snapshot();
+      `);
+      try {
+        await expect(dispatcher.notifyWithInboxOutcome(input)).resolves.toBe(
+          "retry",
+        );
+        expect(await counts(input)).toMatchObject({ inbox: 0, pending: 0 });
+        expect(mail.send).not.toHaveBeenCalled();
+      } finally {
+        await owner.query(`
+          drop trigger spec_reject_mirror_snapshot on support.operator_mirror_outbox;
+          drop function support.spec_reject_mirror_snapshot();
+        `);
+      }
+      await expect(dispatcher.notifyWithInboxOutcome(input)).resolves.toBe(
+        "delivered",
+      );
+      await mirrorJob().tick();
+      expect(await counts(input)).toMatchObject({
+        inbox: 1,
+        notices: 1,
+        completed: 1,
+      });
+      expect(mail.send).toHaveBeenCalledOnce();
+    });
+
+    it("rolls back the Notice insert when the database transaction cannot finish", async () => {
+      const input = mirrorInput();
+      const logger = { warn: vi.fn() };
+      const dispatcher = new NotificationDispatcher(worker, {
+        logger,
+        operatorMirror: new OperatorMirror(worker, logger),
+      });
+      await dispatcher.notify(input);
+      const mirrorQueue = new OperatorMirrorOutboxRepository(worker);
+      const writer = new PgNoticeRepository(worker);
+      const write = (
+        notice: Parameters<PgNoticeRepository["createSystemNotice"]>[0],
+        client: NonNullable<
+          Parameters<PgNoticeRepository["createSystemNotice"]>[1]
+        >,
+      ) => writer.createSystemNotice(notice, client);
+      let releaseWriter: () => void;
+      const held = new Promise<void>((resolve) => {
+        releaseWriter = resolve;
+      });
+      let announceClaim: () => void;
+      const claimed = new Promise<void>((resolve) => {
+        announceClaim = resolve;
+      });
+      const first = mirrorQueue.deliverNext(async (notice, client) => {
+        await write(notice, client);
+        announceClaim();
+        await held;
+        throw new Error("interrupt delivery before completion");
+      });
+      try {
+        await Promise.race([claimed, first]);
+        await expect(mirrorQueue.deliverNext(write)).resolves.toBe("empty");
+        expect(await counts(input)).toMatchObject({
+          inbox: 1,
+          notices: 0,
+          pending: 1,
+        });
+      } finally {
+        releaseWriter!();
+      }
+      await expect(first).resolves.toBe("retry");
+      expect(await counts(input)).toMatchObject({
+        inbox: 1,
+        notices: 0,
+        pending: 1,
+      });
+      const key = mirrorDedupeKey(input.templateCode, input.reference);
+      await owner.query(
+        "update support.operator_mirror_outbox set available_at=clock_timestamp() where reference_id=$1",
+        [key],
+      );
+      await expect(mirrorQueue.deliverNext(write)).resolves.toBe("delivered");
+      expect(await counts(input)).toMatchObject({
+        inbox: 1,
+        notices: 1,
+        completed: 1,
+      });
+    });
+
+    it("limits queue privileges and never mirrors account security events", async () => {
+      const auth = await owner.query(
+        `select has_table_privilege('svc_auth_bff','support.operator_mirror_outbox','SELECT') as can_read,
+                has_any_column_privilege('svc_auth_bff','support.operator_mirror_outbox','INSERT,UPDATE') as can_write`,
+      );
+      expect(auth.rows).toEqual([{ can_read: false, can_write: false }]);
+      for (const role of [admin, consoleWriter, reader, worker]) {
+        await expect(
+          role.query(
+            "update support.operator_mirror_outbox set body='changed'",
+          ),
+        ).rejects.toMatchObject({ code: "42501" });
+        await expect(
+          role.query("delete from support.operator_mirror_outbox"),
+        ).rejects.toMatchObject({ code: "42501" });
+      }
+      for (const role of [admin, consoleWriter, reader]) {
+        await expect(
+          role.query(
+            "update support.operator_mirror_outbox set completed_at=now()",
+          ),
+        ).rejects.toMatchObject({ code: "42501" });
+      }
+      const append = `insert into support.operator_mirror_outbox
+        (reference_id,severity,title,body) values ($1,'info','Spec','Spec')`;
+      await expect(
+        reader.query(append, ["spec-reader-denied"]),
+      ).rejects.toMatchObject({ code: "42501" });
+      for (const role of [admin, consoleWriter]) {
+        const ref = "spec-append:" + randomUUID();
+        expect((await role.query(append, [ref])).rowCount).toBe(1);
+        await owner.query(
+          "delete from support.operator_mirror_outbox where reference_id=$1",
+          [ref],
+        );
+      }
+      const logger = { warn: vi.fn() };
+      const input = {
+        ...mirrorInput(),
+        templateCode: "account.locked" as const,
+        reference: { type: "security" as const, id: randomUUID() },
+        exactRecipients: [userId],
+        inboxOnly: true,
+      };
+      const prepare = vi.spyOn(new OperatorMirror(worker, logger), "prepare");
+      await expect(
+        new NotificationDispatcher(worker, {
+          logger,
+          operatorMirror: { prepare },
+        }).notify(input),
+      ).resolves.toMatchObject({ inboxCreated: 1 });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(await counts(input)).toMatchObject({
+        inbox: 1,
+        notices: 0,
+        pending: 0,
+      });
     });
   },
 );

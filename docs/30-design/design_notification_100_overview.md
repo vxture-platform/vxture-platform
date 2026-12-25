@@ -134,13 +134,13 @@ svc:rl:{scope}:1d:{phone}     ← 1 天限流计数（TTL 86400s）
 
 ### 客户通知与运营镜像
 
-Dispatch 写入客户收件箱和投递账本。Admin、Console 和 Platform API 在应用装配处将 `OperatorMirror` 连接到 Notice 的系统通告写入器，沿用各自的数据库池。Auth 和 Console 的账号安全分发器关闭镜像，Dispatch 也排除账号安全模板。
+Admin、Console 和 Platform API 装配 Dispatch。首个成功的客户收件箱写入与一份运营通告快照同一 SQL 语句提交。快照包含面向 Admin 的标题、正文、链接、严重度和到期时间，正文引用当时的客户文案。账号安全通知不写快照。没有收件人或全部受偏好限制时也不写。历史收件箱记录不会在新增收件人或重放时推断并补建旧通告。
 
-同一个客户事件首次成功写入收件箱后，分发器尝试生成 Admin 运营通告。内容沿用首次送达的客户文案，Notice 以 `customer_event` 和模板、业务引用组成的稳定键去重。镜像独立于客户投递提交，写入失败留下日志。若重放时所有收件箱写入均命中去重键，就不会再次尝试镜像，运营通告仍可能缺失。
+Dispatch 持有 `support.operator_mirror_outbox`。Platform API 的调度每 10 秒处理至多 20 条，`FOR UPDATE SKIP LOCKED` 让多个实例各自领取。Notice 在同一数据库事务内写 `admin.operator_notices`，成功或已有通告时完成队列记录。写入失败时回退到保存点，保留快照，按 30 秒起步、最长 16 分钟退避，并登记作业失败。连接退出时未完成的事务自动释放行锁，下一实例可接管。同一快照的写入与确认一起提交，运营撤回后完成记录继续占据去重键。
 
-持久补投需明确哪些事件应当产生镜像，以及故障前保存的意图和文案版本。验收时独立恢复运营通告，核对去重、权限、失败告警以及账号安全隔离。客户收件箱、邮件和短信各保留原有投递结果。
+客户站内信落库后按收件箱唯一键发送邮件和短信。Notice 失败可单独恢复，补投作业没有客户通知发送器。若首笔快照写入失败，收件箱写入一并回滚，原业务事务保持已提交。已有客户通知重试入口可重跑收件箱和快照。独立数据库连接只追加快照或更新投递字段，发布顺序为先安装增量表和权限，再部署应用。快照的生命周期应和运营通告一起治理。
 
-[客户通知分发器](../../services/notification/dispatch/src/dispatcher.ts) · [运营通告写入器](../../services/notification/notice/src/repository/pg-notice.repository.ts)
+[客户通知分发器](../../services/notification/dispatch/src/dispatcher.ts) · [镜像队列](../../services/notification/dispatch/src/operator-mirror-outbox.repository.ts) · [运营通告写入器](../../services/notification/notice/src/repository/pg-notice.repository.ts)
 
 ---
 

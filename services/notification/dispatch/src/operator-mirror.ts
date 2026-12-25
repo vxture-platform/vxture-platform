@@ -16,8 +16,8 @@
  *
  * ── 一事一条 ──
  * A customer event uses the key customer_event + template, reference type and reference ID.
- * Notice deduplicates repeated write attempts by that key. The dispatcher skips
- * the mirror when a replay finds that every recipient already has the message.
+ * Dispatch snapshots the first committed customer delivery. The outbox retains
+ * the event key after delivery, including when an operator withdraws the notice.
  *
  * ── 严重度与保留 ──
  * warning = 在等运营动手（退款申请、退订退款、申报待确认、退款执行失败），不过期、直到
@@ -29,9 +29,7 @@
  * 一致」：运营看到的就是客户看到的，不另编一套说法。金额参数由调用方用
  * formatNotifyMoney 格式化过（已带币符），这里不再加。
  *
- * ── 失败 ──
- * 镜像只记日志，绝不影响客户消息（客户那条已经落库）。运营这边没镜像成功是运营侧的
- * 缺口，待办接口（@vxture/service-ops-todos）直接算库里的状态兜底。
+ * The job retries Notice writes independently of the customer delivery channels.
  */
 import type { Pool } from "pg";
 import {
@@ -562,7 +560,7 @@ export interface OperatorMirrorFacts {
   readonly now?: Date | undefined;
 }
 
-interface OperatorMirrorNotice {
+export interface OperatorMirrorNotice {
   readonly targetPlanes: typeof OPERATOR_MIRROR_PLANES;
   readonly severity: OperatorMirrorSeverity;
   readonly title: string;
@@ -623,11 +621,6 @@ function mirrorBody(
   return parts.join(" · ");
 }
 
-/** The application supplies the writer and chooses its database connection. */
-export interface SystemNoticeWriter {
-  createSystemNotice(input: OperatorMirrorNotice): Promise<unknown>;
-}
-
 export interface MirrorLogger {
   warn(message: string): void;
 }
@@ -639,12 +632,12 @@ export interface OperatorMirrorInput {
   readonly params: TemplateParams;
 }
 
-/** 分发器看到的镜像面。测试用它注入一个会抛的实现，证明客户消息不受影响。 */
+/** Prepares the immutable snapshot saved with the first customer inbox message. */
 export interface OperatorMirrorPort {
-  mirror(
+  prepare(
     input: OperatorMirrorInput,
     customer: { readonly title: string; readonly body: string },
-  ): Promise<void>;
+  ): Promise<OperatorMirrorNotice | null>;
 }
 
 const UUID_RE =
@@ -668,48 +661,43 @@ export const MIRROR_REFUND_SQL = `select r.refund_no, o.order_no
 export class OperatorMirror implements OperatorMirrorPort {
   constructor(
     private readonly pool: Pool,
-    private readonly notices: SystemNoticeWriter,
     private readonly logger: MirrorLogger,
   ) {}
 
-  /**
-   * 永不抛。三步各自降级：租户查不到就不带租户名，可视码解析不到就不带链接，
-   * 写库失败只记日志——客户那条消息已经落库，这里的任何失败都不该反过来影响它。
-   */
-  async mirror(
+  async prepare(
     input: OperatorMirrorInput,
     customer: { readonly title: string; readonly body: string },
-  ): Promise<void> {
+  ): Promise<OperatorMirrorNotice | null> {
     const key = mirrorDedupeKey(input.templateCode, input.reference);
-    try {
-      const entry = OPERATOR_MIRROR[input.templateCode];
-      const [tenant, resolved] = await Promise.all([
-        entry.broadcast
-          ? Promise.resolve({ name: null, no: null })
-          : this.safe(
-              () => this.lookupTenant(input.tenantId),
-              { name: null, no: null },
-              `${key}: tenant lookup failed`,
-            ),
-        this.safe(
-          () => this.resolveCodes(input.reference, input.params),
-          { orderNo: null, refundNo: null },
-          `${key}: reference lookup failed`,
-        ),
-      ]);
-      await this.notices.createSystemNotice(
-        composeOperatorNotice({
-          code: input.templateCode,
-          reference: input.reference,
-          params: input.params,
-          customer,
-          tenant,
-          resolved,
-        }),
+    if ([...key].length > 128) {
+      this.logger.warn(
+        "Operator mirror reference exceeds the Notice key limit",
       );
-    } catch (err) {
-      this.logger.warn(`operator mirror skipped for ${key} — ${String(err)}`);
+      return null;
     }
+    const entry = OPERATOR_MIRROR[input.templateCode];
+    const [tenant, resolved] = await Promise.all([
+      entry.broadcast
+        ? Promise.resolve({ name: null, no: null })
+        : this.safe(
+            () => this.lookupTenant(input.tenantId),
+            { name: null, no: null },
+            `${key}: tenant lookup failed`,
+          ),
+      this.safe(
+        () => this.resolveCodes(input.reference, input.params),
+        { orderNo: null, refundNo: null },
+        `${key}: reference lookup failed`,
+      ),
+    ]);
+    return composeOperatorNotice({
+      code: input.templateCode,
+      reference: input.reference,
+      params: input.params,
+      customer,
+      tenant,
+      resolved,
+    });
   }
 
   private async safe<T>(

@@ -183,6 +183,23 @@ CREATE INDEX idx_inbox_messages_account_live    ON support.inbox_messages (accou
 CREATE INDEX idx_inbox_messages_account_unread  ON support.inbox_messages (account_id) WHERE read_at IS NULL;
 CREATE INDEX idx_inbox_messages_tenant          ON support.inbox_messages (tenant_id);
 
+-- Commit one immutable snapshot with the first inbox insert for each event.
+CREATE TABLE support.operator_mirror_outbox (
+    reference_id varchar(128) PRIMARY KEY,
+    severity varchar(16) NOT NULL CHECK (severity IN ('info', 'warning')),
+    title varchar(256) NOT NULL,
+    body text NOT NULL,
+    link varchar(512),
+    expires_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    available_at timestamptz NOT NULL DEFAULT now(),
+    attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    completed_at timestamptz
+);
+CREATE INDEX idx_operator_mirror_outbox_due
+    ON support.operator_mirror_outbox (available_at, reference_id)
+    WHERE completed_at IS NULL;
+
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 5. product_reviews（客户评价：产品 / 价格 / 服务三项，可变 + 软删）
 -- owner 2026-09-20 定：admin 运营总览要展示服务/产品/价格三类评价，而平台此前
