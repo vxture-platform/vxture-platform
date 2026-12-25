@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
 import { NotificationDispatcher, type NotifyInput } from "./dispatcher";
-import { OperatorMirror, type SystemNoticeWriter } from "./operator-mirror";
+import { OperatorMirror, type OperatorMirrorNotice } from "./operator-mirror";
 import { interpolate, render } from "./templates";
-
-type MirroredNotice = Parameters<SystemNoticeWriter["createSystemNotice"]>[0];
 
 // Exercise the inbox unique key and the mirror writer with independent fakes.
 function fakePool(
@@ -12,13 +10,13 @@ function fakePool(
     owner?: string | null;
     emails?: Record<string, string>;
     languages?: Record<string, string>;
-    mirrorFails?: boolean;
+    outboxFails?: boolean;
     inboxFails?: boolean;
   } = {},
 ) {
   const inbox = new Set<string>();
   const logs: Record<string, unknown>[] = [];
-  const notices: MirroredNotice[] = [];
+  const notices: OperatorMirrorNotice[] = [];
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
     if (sql.includes("select owner_user_id from tenancy.tenants")) {
       return {
@@ -47,7 +45,7 @@ function fakePool(
         rowCount: 1,
       };
     }
-    if (sql.includes("select 1 from support.inbox_messages")) {
+    if (sql.startsWith("select 1 from support.inbox_messages")) {
       return {
         rows: [],
         rowCount: inbox.has(params.slice(0, 4).join("|")) ? 1 : 0,
@@ -57,6 +55,22 @@ function fakePool(
       if (opts.inboxFails) throw new Error("inbox unavailable");
       const key = [params[1], params[2], params[6], params[7]].join("|");
       if (inbox.has(key)) return { rows: [], rowCount: 0 };
+      if (sql.includes("support.operator_mirror_outbox")) {
+        if (opts.outboxFails) throw new Error("outbox unavailable");
+        const referenceId = String(params[8]);
+        if (!notices.some((notice) => notice.referenceId === referenceId)) {
+          notices.push({
+            referenceId,
+            targetPlanes: ["admin"],
+            referenceType: "customer_event",
+            severity: params[9] === "warning" ? "warning" : "info",
+            title: String(params[10]),
+            body: String(params[11]),
+            link: typeof params[12] === "string" ? params[12] : null,
+            expiresAt: params[13] instanceof Date ? params[13] : null,
+          });
+        }
+      }
       inbox.add(key);
       return { rows: [{ id: `msg-${inbox.size}` }], rowCount: 1 };
     }
@@ -83,27 +97,14 @@ function fakePool(
     throw new Error(`unexpected sql: ${sql}`);
   });
   const pool = { query } as unknown as Pool;
-  const createSystemNotice = vi.fn(async (notice: MirroredNotice) => {
-    if (opts.mirrorFails) throw new Error("operator_notices down");
-    const exists = notices.some(
-      (stored) =>
-        stored.referenceType === notice.referenceType &&
-        stored.referenceId === notice.referenceId,
-    );
-    if (!exists) notices.push(notice);
-  });
-  return { pool, query, inbox, logs, notices, createSystemNotice };
+  return { pool, query, inbox, logs, notices };
 }
 
 function operatorMirror(
   f: ReturnType<typeof fakePool>,
   logger = { warn: () => {} },
 ) {
-  return new OperatorMirror(
-    f.pool,
-    { createSystemNotice: f.createSystemNotice },
-    logger,
-  );
+  return new OperatorMirror(f.pool, logger);
 }
 
 const input: NotifyInput = {
@@ -605,8 +606,6 @@ describe("运营镜像", () => {
       recipients: ["u-2"],
     });
     expect(out.inboxCreated).toBe(2);
-    // 写入只发生一次——不是每个收件人各写一次再靠去重挡。
-    expect(f.createSystemNotice).toHaveBeenCalledTimes(1);
     expect(f.notices).toHaveLength(1);
     const n = f.notices[0]!;
     expect(n.targetPlanes).toEqual(["admin"]);
@@ -632,14 +631,12 @@ describe("运营镜像", () => {
       operatorMirror: operatorMirror(f),
     });
     await d.notify(input); // owner 首次 → 1 条镜像
-    // owner 冲突、u-2 新落 → 在 u-2 上试一次，被去重锚挡下：仍只有 1 条。
+    // A new recipient cannot replace the first snapshot.
     await d.notify({ ...input, recipients: ["u-2"] });
     expect(f.notices).toHaveLength(1);
-    expect(f.createSystemNotice).toHaveBeenCalledTimes(2);
-    // 全部冲突 → 没有「第一个成功的收件人」，镜像不试。
+    // A replay for existing recipients adds no messages or snapshots.
     const again = await d.notify(input);
     expect(again.inboxCreated).toBe(0);
-    expect(f.createSystemNotice).toHaveBeenCalledTimes(2);
   });
 
   it("警告类：退款申请 → warning、不过期、链接落到订单页", async () => {
@@ -663,57 +660,36 @@ describe("运营镜像", () => {
     expect(n.expiresAt).toBeNull();
   });
 
-  it("镜像写库抛 → 客户消息不受影响：站内照落、邮件照发、不计 skipped，只记日志", async () => {
-    const settings = { emails: { "owner-1": "o@x.test" }, mirrorFails: true };
+  it("retries the first inbox insert when its outbox write fails", async () => {
+    const settings = { emails: { "owner-1": "o@x.test" }, outboxFails: true };
     const f = fakePool(settings);
     const mail = { send: vi.fn(async () => undefined) };
     const logger = { warn: vi.fn() };
-    const options = { mail, logger, operatorMirror: operatorMirror(f, logger) };
-    const out = await new NotificationDispatcher(f.pool, options).notify(input);
-    expect(out).toMatchObject({
-      inboxCreated: 1,
-      emailsSent: 1,
-      emailsFailed: 0,
-      skipped: 0,
-    });
-    expect(f.notices).toHaveLength(0);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("operator mirror skipped"),
-    );
-
-    settings.mirrorFails = false;
-    const replay = await new NotificationDispatcher(f.pool, options).notify(
-      input,
-    );
-    expect(replay).toMatchObject({ inboxCreated: 0, emailsSent: 0 });
-    expect(mail.send).toHaveBeenCalledTimes(1);
-    expect(f.createSystemNotice).toHaveBeenCalledTimes(1);
-    expect(f.notices).toHaveLength(0);
-  });
-
-  it("注入的镜像本身抛（不是库抛）同样不影响；显式 null 则不镜像", async () => {
-    const f = fakePool({ emails: { "owner-1": "o@x.test" } });
-    const mail = { send: vi.fn(async () => undefined) };
-    const warn = vi.fn();
-    const out = await new NotificationDispatcher(f.pool, {
+    const dispatcher = new NotificationDispatcher(f.pool, {
       mail,
-      logger: { warn },
-      operatorMirror: {
-        mirror: async () => {
-          throw new Error("boom");
-        },
-      },
-    }).notify(input);
-    expect(out).toMatchObject({ inboxCreated: 1, emailsSent: 1, skipped: 0 });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0]![0])).toContain("operator mirror threw");
-
-    const off = fakePool();
-    await new NotificationDispatcher(off.pool, { operatorMirror: null }).notify(
-      input,
+      logger,
+      operatorMirror: operatorMirror(f, logger),
+    });
+    await expect(dispatcher.notifyWithInboxOutcome(input)).resolves.toBe(
+      "retry",
     );
-    expect(off.notices).toHaveLength(0);
-    expect(off.createSystemNotice).toHaveBeenCalledTimes(0);
+    expect(f.inbox.size).toBe(0);
+    expect(f.notices).toHaveLength(0);
+    expect(mail.send).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("outbox unavailable"),
+    );
+
+    settings.outboxFails = false;
+    await expect(dispatcher.notifyWithInboxOutcome(input)).resolves.toBe(
+      "delivered",
+    );
+    await expect(dispatcher.notifyWithInboxOutcome(input)).resolves.toBe(
+      "delivered",
+    );
+    expect(f.inbox.size).toBe(1);
+    expect(f.notices).toHaveLength(1);
+    expect(mail.send).toHaveBeenCalledOnce();
   });
 });
 
@@ -736,7 +712,7 @@ describe("tenant-independent security notifications", () => {
   it("delivers only to the account, sends to the old email and stores an accounts link", async () => {
     const f = fakePool({ emails: { acct: "new@example.com" } });
     const mail = { send: vi.fn(async () => {}) };
-    const mirror = { mirror: vi.fn(async () => {}) };
+    const mirror = { prepare: vi.fn(async () => null) };
     const d = new NotificationDispatcher(f.pool, {
       mail,
       operatorMirror: mirror,
@@ -759,7 +735,7 @@ describe("tenant-independent security notifications", () => {
     expect(
       f.query.mock.calls.some(([sql]) => sql.includes("from tenancy.tenants")),
     ).toBe(false);
-    expect(mirror.mirror).not.toHaveBeenCalled();
+    expect(mirror.prepare).not.toHaveBeenCalled();
     const logs = f.query.mock.calls.filter(([sql]) =>
       sql.includes("insert into support.notification_logs"),
     );
@@ -813,7 +789,7 @@ describe("tenant-independent security notifications", () => {
       ...security,
       tenantId: "personal",
     });
-    expect(f.createSystemNotice).toHaveBeenCalledTimes(0);
+    expect(f.notices).toHaveLength(0);
   });
 });
 

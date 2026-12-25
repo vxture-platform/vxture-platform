@@ -541,6 +541,22 @@ GRANT UPDATE (actor_type, actor_id, actor_console, tenant_id, action, result, re
 REVOKE UPDATE ON support.notification_logs FROM platform_svc;
 GRANT UPDATE (tenant_id, account_id, channel, template_code, status, reference_type, reference_id, recipient, subject, provider, provider_message_id, error_message, retry_count, delivered_at, opened_at) ON support.notification_logs TO platform_svc;
 
+-- support.operator_mirror_outbox: snapshots are write-once, delivery fields are mutable.
+-- The customer applications can append mirrors. Only the scheduler consumes them.
+REVOKE ALL ON support.operator_mirror_outbox
+    FROM svc_auth_bff, svc_admin_bff, svc_console_bff, svc_platform_api;
+GRANT USAGE ON SCHEMA support TO svc_platform_api;
+GRANT SELECT ON support.operator_mirror_outbox TO reporting_ro, svc_platform_api;
+GRANT INSERT (reference_id, severity, title, body, link, expires_at)
+    ON support.operator_mirror_outbox TO svc_admin_bff, svc_console_bff, svc_platform_api;
+REVOKE UPDATE ON support.operator_mirror_outbox FROM platform_svc;
+REVOKE INSERT, DELETE ON support.operator_mirror_outbox FROM platform_svc;
+GRANT SELECT ON support.operator_mirror_outbox TO platform_svc;
+GRANT INSERT (reference_id, severity, title, body, link, expires_at)
+    ON support.operator_mirror_outbox TO platform_svc;
+GRANT UPDATE (available_at, attempt_count, completed_at) ON support.operator_mirror_outbox TO platform_svc;
+GRANT UPDATE (available_at, attempt_count, completed_at) ON support.operator_mirror_outbox TO svc_platform_api;
+
 -- support.inbox_messages  [anchor: id, created_at]
 REVOKE UPDATE ON support.inbox_messages FROM platform_svc;
 GRANT UPDATE (tenant_id, account_id, template_code, title, body, link, reference_type, reference_id, read_at, deleted_at) ON support.inbox_messages TO platform_svc;

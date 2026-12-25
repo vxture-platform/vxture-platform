@@ -36,6 +36,7 @@ import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   NotificationDispatcher,
   OperatorMirror,
+  OperatorMirrorOutboxRepository,
   broadcastAnnouncements,
 } from "@vxture/service-notification";
 import { OrdersRouter } from "./orders.router";
@@ -345,11 +346,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     const logger = { warn: () => {} };
     const notifier = new NotificationDispatcher(pool, {
       mail: null,
-      operatorMirror: new OperatorMirror(
-        pool,
-        new PgNoticeRepository(pool),
-        logger,
-      ),
+      operatorMirror: new OperatorMirror(pool, logger),
       // P2-i：短信走假 sender + 一个模板码，验证账本落 sms 行（真阿里云在生产由 env 决定）
       sms: { sendTemplate: async () => "BIZ-e2e" },
       smsTemplates: { "order.fulfilled": "SMS_E2E" },
@@ -2038,6 +2035,15 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     for (const message of inbox.rows) {
       expect(message.link).toBe(`/subscribe/pay/${orderId}`);
       expect(message.read_at).toBeNull();
+    }
+    const mirrorQueue = new OperatorMirrorOutboxRepository(pool);
+    const noticeWriter = new PgNoticeRepository(pool);
+    while (
+      (await mirrorQueue.deliverNext((notice, client) =>
+        noticeWriter.createSystemNotice(notice, client),
+      )) !== "empty"
+    ) {
+      // The isolated fixture contains only snapshots from this suite.
     }
     const operatorNotices = await pool.query(
       `select reference_id, target_planes from admin.operator_notices

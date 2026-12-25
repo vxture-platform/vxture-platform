@@ -970,18 +970,6 @@ function fakePool(opts: {
   return { pool: { query } as unknown as Pool, query, seen };
 }
 
-function writer(impl?: () => Promise<never>) {
-  const written: ReturnType<typeof composeOperatorNotice>[] = [];
-  const createSystemNotice = vi.fn(
-    async (input: ReturnType<typeof composeOperatorNotice>) => {
-      if (impl) await impl();
-      written.push(input);
-      return { inserted: true, id: `n-${written.length}` };
-    },
-  );
-  return { notices: { createSystemNotice }, written, createSystemNotice };
-}
-
 const customer = { title: "客户标题", body: "客户正文" };
 const silent = { warn: () => {} };
 
@@ -991,8 +979,7 @@ describe("OperatorMirror（解析与降级）", () => {
       tenant: { tenant_no: "8800000012", tenant_name: "Acme" },
       order: { order_no: "ORD-DB" },
     });
-    const w = writer();
-    await new OperatorMirror(f.pool, w.notices, silent).mirror(
+    const notice = await new OperatorMirror(f.pool, silent).prepare(
       {
         tenantId: TENANT_ID,
         templateCode: "order.restored",
@@ -1002,15 +989,14 @@ describe("OperatorMirror（解析与降级）", () => {
       customer,
     );
     expect(f.query).toHaveBeenCalledWith(MIRROR_ORDER_SQL, [ORDER_ID]);
-    expect(w.written[0]!.title).toBe("订单已恢复付款 ¥1.00 · ORD-DB");
-    expect(w.written[0]!.link).toBe("/orders/ORD-DB");
-    expect(w.written[0]!.body).toContain("租户 Acme");
+    expect(notice?.title).toBe("订单已恢复付款 ¥1.00 · ORD-DB");
+    expect(notice?.link).toBe("/orders/ORD-DB");
+    expect(notice?.body).toContain("租户 Acme");
   });
 
   it("订单引用、参数已带 orderNo → 不查订单表", async () => {
     const f = fakePool({ tenant: { tenant_no: "1", tenant_name: "Acme" } });
-    const w = writer();
-    await new OperatorMirror(f.pool, w.notices, silent).mirror(
+    const notice = await new OperatorMirror(f.pool, silent).prepare(
       {
         tenantId: TENANT_ID,
         templateCode: "order.cancelled",
@@ -1020,7 +1006,7 @@ describe("OperatorMirror（解析与降级）", () => {
       customer,
     );
     expect(f.seen.order).toBe(0);
-    expect(w.written[0]!.link).toBe("/orders/ORD-202609-1");
+    expect(notice?.link).toBe("/orders/ORD-202609-1");
   });
 
   it("退款引用 `{uuid}:{阶段}` → 拆出 uuid 查退款单；refund_no 进「退款执行失败」标题", async () => {
@@ -1028,8 +1014,7 @@ describe("OperatorMirror（解析与降级）", () => {
       tenant: { tenant_no: "1", tenant_name: "Acme" },
       refund: { refund_no: "RFD-DB", order_no: "ORD-DB" },
     });
-    const w = writer();
-    await new OperatorMirror(f.pool, w.notices, silent).mirror(
+    const notice = await new OperatorMirror(f.pool, silent).prepare(
       {
         tenantId: TENANT_ID,
         templateCode: "refund.failed",
@@ -1039,17 +1024,16 @@ describe("OperatorMirror（解析与降级）", () => {
       customer,
     );
     expect(f.query).toHaveBeenCalledWith(MIRROR_REFUND_SQL, [REFUND_ID]);
-    expect(w.written[0]!.title).toBe("退款执行失败 · RFD-DB");
+    expect(notice?.title).toBe("退款执行失败 · RFD-DB");
     // 参数里的 orderNo 优先于库里查到的。
-    expect(w.written[0]!.link).toBe("/orders/ORD-202609-1");
-    expect(w.written[0]!.severity).toBe("warning");
-    expect(w.written[0]!.expiresAt).toBeNull();
+    expect(notice?.link).toBe("/orders/ORD-202609-1");
+    expect(notice?.severity).toBe("warning");
+    expect(notice?.expiresAt).toBeNull();
   });
 
   it("形状不像 uuid 的引用不查库（免得 22P02），链接为 null", async () => {
     const f = fakePool({ tenant: { tenant_no: "1", tenant_name: "Acme" } });
-    const w = writer();
-    await new OperatorMirror(f.pool, w.notices, silent).mirror(
+    const notice = await new OperatorMirror(f.pool, silent).prepare(
       {
         tenantId: TENANT_ID,
         templateCode: "subscription.expired",
@@ -1059,15 +1043,14 @@ describe("OperatorMirror（解析与降级）", () => {
       customer,
     );
     expect(f.seen.order + f.seen.refund).toBe(0);
-    expect(w.written[0]!.link).toBeNull();
+    expect(notice?.link).toBeNull();
   });
 
   it("租户引用 → /tenants/{tenant_no}", async () => {
     const f = fakePool({
       tenant: { tenant_no: "8800000012", tenant_name: "Acme" },
     });
-    const w = writer();
-    await new OperatorMirror(f.pool, w.notices, silent).mirror(
+    const notice = await new OperatorMirror(f.pool, silent).prepare(
       {
         tenantId: TENANT_ID,
         templateCode: "tenant.converted",
@@ -1076,13 +1059,12 @@ describe("OperatorMirror（解析与降级）", () => {
       },
       customer,
     );
-    expect(w.written[0]!.link).toBe("/tenants/8800000012");
+    expect(notice?.link).toBe("/tenants/8800000012");
   });
 
   it("公告不查租户", async () => {
     const f = fakePool({ tenant: { tenant_no: "1", tenant_name: "Acme" } });
-    const w = writer();
-    await new OperatorMirror(f.pool, w.notices, silent).mirror(
+    const notice = await new OperatorMirror(f.pool, silent).prepare(
       {
         tenantId: TENANT_ID,
         templateCode: "announcement.published",
@@ -1092,14 +1074,13 @@ describe("OperatorMirror（解析与降级）", () => {
       customer,
     );
     expect(f.seen.tenant).toBe(0);
-    expect(w.written).toHaveLength(1);
+    expect(notice).not.toBeNull();
   });
 
   it("租户查询抛 → 记日志、照样写通告（只是不带租户名）", async () => {
     const f = fakePool({ failTenant: true });
-    const w = writer();
     const warn = vi.fn();
-    await new OperatorMirror(f.pool, w.notices, { warn }).mirror(
+    const notice = await new OperatorMirror(f.pool, { warn }).prepare(
       {
         tenantId: TENANT_ID,
         templateCode: "order.cancelled",
@@ -1108,33 +1089,28 @@ describe("OperatorMirror（解析与降级）", () => {
       },
       customer,
     );
-    expect(w.written).toHaveLength(1);
-    expect(w.written[0]!.body).not.toContain("租户");
+    expect(notice).not.toBeNull();
+    expect(notice?.body).not.toContain("租户");
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]![0])).toContain("tenant lookup failed");
   });
 
-  it("写库抛 → 记日志、不抛出", async () => {
-    const f = fakePool({ tenant: { tenant_no: "1", tenant_name: "Acme" } });
-    const w = writer(async () => {
-      throw new Error("operator_notices down");
-    });
+  it("preserves customer delivery for references too long for Notice", async () => {
+    const f = fakePool({});
     const warn = vi.fn();
     await expect(
-      new OperatorMirror(f.pool, w.notices, { warn }).mirror(
+      new OperatorMirror(f.pool, { warn }).prepare(
         {
           tenantId: TENANT_ID,
           templateCode: "refund.requested",
-          reference: refundRef("requested"),
-          params: { orderNo: "ORD-1", amount: "¥99.00" },
+          reference: { type: "refund", id: "x".repeat(128) },
+          params: orderParams,
         },
         customer,
       ),
-    ).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0]![0])).toContain(
-      "operator mirror skipped for refund.requested:refund:",
-    );
+    ).resolves.toBeNull();
+    expect(f.query).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledOnce();
   });
 });
 

@@ -16,7 +16,6 @@ import { MailService } from "@vxture/core-mail";
 import { PgWalletLedger } from "@vxture/service-billing";
 import { NotificationPreferencesService } from "@vxture/service-account";
 // ⚠️ 跨层引用: Compose the notification port with the Notice writer.
-import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   NotificationDispatcher,
   OperatorMirror,
@@ -58,11 +57,7 @@ export class CustomerNotificationsWiring implements OnModuleInit {
       prefs: new NotificationPreferencesService(this.pool),
       consoleBaseUrl: process.env.CONSOLE_BASE_URL?.replace(/\/$/, ""),
       logger: this.logger,
-      operatorMirror: new OperatorMirror(
-        this.pool,
-        new PgNoticeRepository(this.pool),
-        this.logger,
-      ),
+      operatorMirror: new OperatorMirror(this.pool, this.logger),
     });
   }
 

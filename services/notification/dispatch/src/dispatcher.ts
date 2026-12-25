@@ -11,11 +11,12 @@
  * 公告类通知自带标题 / 正文（announcement.lang 已定），不走模板表。
  * 全程 best-effort：单个收件人失败只记日志，方法不抛（除非收件人查询本身失败）。
  * 收件人 = 调用方给的 ∪ 租户 owner。
- * An application-provided mirror runs after the first successful inbox insert.
- * Mirror failures are logged separately from customer delivery.
+ * Eligible inbox inserts commit the operator mirror snapshot in the same statement.
+ * A separate job delivers committed snapshots to Notice.
  */
 import type { Pool, PoolClient } from "pg";
 import type { OperatorMirrorPort } from "./operator-mirror";
+import { inboxWithOperatorMirrorSql } from "./operator-mirror-outbox.repository";
 import {
   SECURITY_TEMPLATE_CODES,
   localeOf,
@@ -153,6 +154,13 @@ type InboxWrite = <T>(
   write: (client: Pick<PoolClient, "query">) => Promise<T>,
 ) => Promise<T>;
 
+const INSERT_INBOX = `insert into support.inbox_messages
+  (tenant_id, account_id, template_code, title, body, link, reference_type, reference_id)
+  values ($1, $2, $3, $4, $5, $6, $7, $8)
+  on conflict on constraint uq_inbox_messages_dedupe do nothing
+  returning id`;
+const INSERT_INBOX_WITH_MIRROR = inboxWithOperatorMirrorSql(INSERT_INBOX);
+
 export class NotificationDispatcher {
   private readonly mail: MailSender | null;
   private readonly sms: SmsSender | null;
@@ -234,7 +242,7 @@ export class NotificationDispatcher {
     }
     const topic = topicOf(input.templateCode);
     const absoluteLink = this.absoluteLink(input.link, security);
-    let mirrored = false;
+    let firstInboxWritten = false;
     let inboxDelivered = false;
     let inboxFailed = false;
 
@@ -260,24 +268,40 @@ export class NotificationDispatcher {
           absoluteLink,
           recipient.locale,
         );
+        const mirror =
+          !firstInboxWritten && !security && input.tenantId !== null
+            ? await this.operatorMirror?.prepare(
+                {
+                  tenantId: input.tenantId,
+                  templateCode: input.templateCode,
+                  reference: input.reference,
+                  params: input.params,
+                },
+                rendered,
+              )
+            : null;
+        const params = [
+          input.tenantId,
+          accountId,
+          input.templateCode,
+          rendered.title.slice(0, 256),
+          rendered.body,
+          security ? absoluteLink : (input.link ?? null),
+          input.reference.type,
+          input.reference.id,
+        ];
         const insert = (db: Pick<PoolClient, "query">) =>
-          db.query<{ id: string }>(
-            `insert into support.inbox_messages
-             (tenant_id, account_id, template_code, title, body, link, reference_type, reference_id)
-           values ($1, $2, $3, $4, $5, $6, $7, $8)
-           on conflict on constraint uq_inbox_messages_dedupe do nothing
-           returning id`,
-            [
-              input.tenantId,
-              accountId,
-              input.templateCode,
-              rendered.title.slice(0, 256),
-              rendered.body,
-              security ? absoluteLink : (input.link ?? null),
-              input.reference.type,
-              input.reference.id,
-            ],
-          );
+          mirror
+            ? db.query<{ id: string }>(INSERT_INBOX_WITH_MIRROR, [
+                ...params,
+                mirror.referenceId,
+                mirror.severity,
+                mirror.title,
+                mirror.body,
+                mirror.link,
+                mirror.expiresAt,
+              ])
+            : db.query<{ id: string }>(INSERT_INBOX, params);
         const inserted = await (withInboxWrite
           ? withInboxWrite(insert)
           : insert(this.pool));
@@ -287,6 +311,7 @@ export class NotificationDispatcher {
           result.skipped += 1; // 已通知过（唯一键）
           continue;
         }
+        firstInboxWritten = true;
         result.inboxCreated += 1;
         await this.log({
           tenantId: input.tenantId,
@@ -300,15 +325,6 @@ export class NotificationDispatcher {
           provider: "inbox",
           delivered: true,
         });
-
-        /* 运营镜像：一个客户事件只镜像一次，挂在**第一个**站内落库成功的收件人之后
-           （落库成功 = 这件事确实第一次通知到了客户；冲突的那些是重放）。
-           先置位再 await：镜像抛也不在下一个收件人上重试——它自己有去重锚，
-           但没必要多跑一轮查询。 */
-        if (!mirrored) {
-          mirrored = true;
-          await this.mirrorToOperators(input, rendered);
-        }
 
         if (!input.inboxOnly) {
           await this.sendEmail(
@@ -361,37 +377,6 @@ export class NotificationDispatcher {
       ],
     );
     return existing.rowCount === 1;
-  }
-
-  /**
-   * 运营镜像。**永不抛**：抛出去会被收件人循环的 catch 计成 skipped、连邮件都不发
-   * ——镜像失败是运营侧的缺口，不能反过来让客户那条少一个通道。
-   */
-  private async mirrorToOperators(
-    input: NotifyInput,
-    rendered: { title: string; body: string },
-  ): Promise<void> {
-    if (
-      !this.operatorMirror ||
-      input.tenantId === null ||
-      SECURITY_TEMPLATE_CODES.some((code) => code === input.templateCode)
-    )
-      return;
-    try {
-      await this.operatorMirror.mirror(
-        {
-          tenantId: input.tenantId,
-          templateCode: input.templateCode,
-          reference: input.reference,
-          params: input.params,
-        },
-        { title: rendered.title, body: rendered.body },
-      );
-    } catch (err) {
-      this.logger.warn(
-        `operator mirror threw for ${input.templateCode} ${input.reference.type}:${input.reference.id} — ${String(err)}`,
-      );
-    }
   }
 
   /**

@@ -20,7 +20,6 @@ import {
   NotificationPreferencesService,
 } from "@vxture/service-account";
 // ⚠️ 跨层引用: Compose the notification port with the Notice writer.
-import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   NotificationDispatcher,
   OperatorMirror,
@@ -74,11 +73,7 @@ export const customerNotificationsProvider: Provider = {
     };
     const dispatcher = new NotificationDispatcher(pool, {
       ...options,
-      operatorMirror: new OperatorMirror(
-        pool,
-        new PgNoticeRepository(pool),
-        options.logger,
-      ),
+      operatorMirror: new OperatorMirror(pool, options.logger),
     });
     orders.setWalletSettlement(new PgWalletLedger(pool));
     orders.setCustomerNotifier(dispatcher);

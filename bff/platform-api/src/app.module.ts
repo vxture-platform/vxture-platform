@@ -50,6 +50,7 @@ import { OrderPaymentExpiryJob } from "./jobs/order-payment-expiry.job";
 import { ProvisioningDispatchJob } from "./jobs/provisioning-dispatch.job";
 import { SharingExpiryJob } from "./jobs/sharing-expiry.job";
 import { SubscriptionOperatorNoticeJob } from "./jobs/subscription-operator-notice.job";
+import { OperatorMirrorOutboxJob } from "./jobs/operator-mirror-outbox.job";
 import { SubscriptionRenewalJob } from "./jobs/subscription-renewal.job";
 import { TrialExpiryJob } from "./jobs/trial-expiry.job";
 import {
@@ -169,6 +170,7 @@ import { OperationsReservationExpiryJob } from "./jobs/operations-reservation-ex
     OrderPaymentExpiryJob,
     SubscriptionRenewalJob,
     SubscriptionOperatorNoticeJob,
+    OperatorMirrorOutboxJob,
     // P2-h：公告推送（站内 + 按偏好邮件），publish_at 到点即播
     AnnouncementBroadcastJob,
     WsBasePoolJob,

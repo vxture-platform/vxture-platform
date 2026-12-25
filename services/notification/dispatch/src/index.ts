@@ -27,8 +27,9 @@ export {
   type OperatorMirrorInput,
   type OperatorMirrorPort,
   type OperatorMirrorSeverity,
-  type SystemNoticeWriter,
+  type OperatorMirrorNotice,
 } from "./operator-mirror";
+export { OperatorMirrorOutboxRepository } from "./operator-mirror-outbox.repository";
 /*
  * 账号安全线（2026-09-29）导出三样，**只有三样**：模板码全集、引用类型，与那个同时产出
  * 展示时刻与去重锚的 `securityEventStamp`。
