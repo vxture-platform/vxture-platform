@@ -1,23 +1,20 @@
 /**
- * sharing-expiry.job.ts — interval driver for the sharing grant expiry sweep
- * (product_310 P4.3; semantics = data_sharing_200 §4: expires_at is a passive
- * axis with no write event, so a minute-level sweep emits grant.invalidated
- * for grants that lapsed).
+ * sharing-expiry.job.ts — schedules sharing expiry and revocation recovery.
+ * @package @vxture/bff-platform-api
+ * @layer Application
+ * @category job
  *
- * admin-bff hosts it next to the provisioning dispatcher (same queue, same
- * host). Deterministic idempotency keys make overlapping instances safe; the
- * in-flight guard only prevents same-instance pile-up.
- *
- * SHARING_EXPIRY_SWEEP_INTERVAL_MS tunes the cadence (default 60s; read once
- * at class definition, matching the dispatcher's env-read pattern).
+ * Both passes use the existing cadence and heartbeat. Stable delivery keys
+ * make overlap between Platform API instances safe.
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Interval } from "@nestjs/schedule";
+// ⚠️ 跨层引用: Sharing owns the grant facts and invalidation recovery.
 import { SharingService } from "@vxture/service-sharing";
 import { JobHeartbeatService } from "./job-heartbeat.service";
-import { sweepIntervalMs } from "./sweep-interval.util";
+import { runHeartbeatTick, sweepIntervalMs } from "./sweep-interval.util";
 
-/** provisioning.background_jobs 主键，opera「任务调度」用它认作业。 */
+/** The stable job name used by the Opera scheduler view. */
 export const JOB_NAME = "sharing-expiry";
 
 @Injectable()
@@ -39,25 +36,33 @@ export class SharingExpiryJob {
   async tick(): Promise<void> {
     if (this.inFlight) return;
     this.inFlight = true;
-    const startedAt = Date.now();
-    await this.heartbeat.recordStart(JOB_NAME, this.intervalMs);
     try {
-      const emitted = await this.sharing.sweepExpired();
-      if (emitted > 0) {
-        this.logger.log(`expiry sweep: ${emitted} grant.invalidated emitted`);
-      }
-      await this.heartbeat.recordSuccess(
-        JOB_NAME,
-        Date.now() - startedAt,
-        emitted,
-      );
-    } catch (err) {
-      // Never let a pass kill the interval; the next tick retries.
-      this.logger.error(`expiry sweep failed: ${String(err)}`);
-      await this.heartbeat.recordFailure(
-        JOB_NAME,
-        Date.now() - startedAt,
-        String(err),
+      await runHeartbeatTick(
+        {
+          heartbeat: this.heartbeat,
+          jobName: JOB_NAME,
+          intervalMs: this.intervalMs,
+          logger: this.logger,
+          label: "sharing invalidation sweep",
+        },
+        async () => {
+          // Wait for both passes before releasing this instance's in-flight guard.
+          const [expired, revoked] = await Promise.allSettled([
+            this.sharing.sweepExpired(),
+            this.sharing.sweepRevoked(),
+          ]);
+          if (expired.status === "rejected" || revoked.status === "rejected") {
+            const failures = [expired, revoked]
+              .filter((pass) => pass.status === "rejected")
+              .map((pass) => String(pass.reason));
+            throw new Error(failures.join(" | "));
+          }
+          const total = expired.value + revoked.value;
+          if (total > 0) {
+            this.logger.log(`sharing sweep: ${total} grant.invalidated queued`);
+          }
+          return total;
+        },
       );
     } finally {
       this.inFlight = false;
