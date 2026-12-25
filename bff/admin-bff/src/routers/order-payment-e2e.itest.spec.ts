@@ -31,8 +31,11 @@ import {
   PgProvisioningRepository,
   ProvisioningService,
 } from "@vxture/service-provisioning";
+// ⚠️ 跨层引用: Exercise the Notice writer used by Admin's commercial dispatcher.
+import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   NotificationDispatcher,
+  OperatorMirror,
   broadcastAnnouncements,
 } from "@vxture/service-notification";
 import { OrdersRouter } from "./orders.router";
@@ -339,12 +342,18 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       promotion,
     );
     // P2-g：客户通知（站内；邮件 sender 不注入 → 只落 inbox + inapp 账本）
+    const logger = { warn: () => {} };
     const notifier = new NotificationDispatcher(pool, {
       mail: null,
+      operatorMirror: new OperatorMirror(
+        pool,
+        new PgNoticeRepository(pool),
+        logger,
+      ),
       // P2-i：短信走假 sender + 一个模板码，验证账本落 sms 行（真阿里云在生产由 env 决定）
       sms: { sendTemplate: async () => "BIZ-e2e" },
       smsTemplates: { "order.fulfilled": "SMS_E2E" },
-      logger: { warn: () => {} },
+      logger,
     });
     orderService.setCustomerNotifier(notifier);
     subscriptions.setCustomerNotifier(notifier);
@@ -2030,6 +2039,27 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       expect(message.link).toBe(`/subscribe/pay/${orderId}`);
       expect(message.read_at).toBeNull();
     }
+    const operatorNotices = await pool.query(
+      `select reference_id, target_planes from admin.operator_notices
+        where reference_type = 'customer_event' and reference_id = any($1::text[])
+        order by reference_id`,
+      [
+        [
+          `order.fulfilled:order:${orderId}`,
+          `order.payment_declared:order:${orderId}`,
+        ],
+      ],
+    );
+    expect(operatorNotices.rows).toEqual([
+      {
+        reference_id: `order.fulfilled:order:${orderId}`,
+        target_planes: ["admin"],
+      },
+      {
+        reference_id: `order.payment_declared:order:${orderId}`,
+        target_planes: ["admin"],
+      },
+    ]);
     const logs = await pool.query<{
       template_code: string;
       channel: string;

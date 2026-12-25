@@ -11,12 +11,11 @@
  * 公告类通知自带标题 / 正文（announcement.lang 已定），不走模板表。
  * 全程 best-effort：单个收件人失败只记日志，方法不抛（除非收件人查询本身失败）。
  * 收件人 = 调用方给的 ∪ 租户 owner。
- * 客户消息第一次落库成功后，按 OPERATOR_MIRROR 再写一条运营通告（operator-mirror.ts）：
- * 一个客户事件一条、失败只记日志——owner 2026-09-28「运营端收到的信息和客户侧要完整一致」。
+ * An application-provided mirror runs after the first successful inbox insert.
+ * Mirror failures are logged separately from customer delivery.
  */
 import type { Pool, PoolClient } from "pg";
-import { PgNoticeRepository } from "@vxture/service-notice";
-import { OperatorMirror, type OperatorMirrorPort } from "./operator-mirror";
+import type { OperatorMirrorPort } from "./operator-mirror";
 import {
   SECURITY_TEMPLATE_CODES,
   localeOf,
@@ -131,10 +130,7 @@ export interface NotificationDispatcherOptions {
   /** Independent account-center origin for security links. */
   accountsBaseUrl?: string | null | undefined;
   logger?: NotifyLogger | undefined;
-  /**
-   * 运营镜像（2026-09-28）：客户消息落库后再写一条 admin.operator_notices。
-   * 缺省 = 用同一个 pool 写；显式 null = 不镜像（只给测试 / 明确不要镜像的装配处）。
-   */
+  /** Application-provided operator mirror for eligible customer notifications. */
   operatorMirror?: OperatorMirrorPort | null | undefined;
 }
 
@@ -184,10 +180,7 @@ export class NotificationDispatcher {
     this.logger = options.logger ?? {
       warn: (m) => console.warn(`[notification] ${m}`),
     };
-    this.operatorMirror =
-      options.operatorMirror === undefined
-        ? new OperatorMirror(pool, new PgNoticeRepository(pool), this.logger)
-        : options.operatorMirror;
+    this.operatorMirror = options.operatorMirror ?? null;
   }
 
   async notify(input: NotifyInput): Promise<NotifyResult> {

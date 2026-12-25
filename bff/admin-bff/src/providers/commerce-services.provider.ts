@@ -22,8 +22,11 @@ import { Logger, Provider } from "@nestjs/common";
 import { Pool } from "pg";
 import { MailService } from "@vxture/core-mail";
 import { NotificationPreferencesService } from "@vxture/service-account";
+// ⚠️ 跨层引用: Compose the notification port with the Notice writer.
+import { PgNoticeRepository } from "@vxture/service-notice";
 import {
   NotificationDispatcher,
+  OperatorMirror,
   smsTemplatesFromEnv,
 } from "@vxture/service-notification";
 import { SmsService } from "@vxture/service-sms";
@@ -79,14 +82,20 @@ function customerNotifier(
   pool: Pool,
   mail: MailService,
 ): NotificationDispatcher {
+  const logger = new Logger("CustomerNotifications");
   return new NotificationDispatcher(pool, {
     mail,
+    operatorMirror: new OperatorMirror(
+      pool,
+      new PgNoticeRepository(pool),
+      logger,
+    ),
     // P2-i：通知短信（阿里云短信服务）；模板码 ALIYUN_SMS_TPL_*，没配的模板不发
     sms: new SmsService(),
     smsTemplates: smsTemplatesFromEnv(),
     prefs: new NotificationPreferencesService(pool),
     consoleBaseUrl: process.env.CONSOLE_BASE_URL?.replace(/\/$/, ""),
-    logger: new Logger("CustomerNotifications"),
+    logger,
   });
 }
 

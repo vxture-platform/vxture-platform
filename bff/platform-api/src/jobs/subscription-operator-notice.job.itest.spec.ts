@@ -11,7 +11,12 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // ⚠️ 跨层引用: Exercise the actual subscription queue and notification dispatcher.
 import { NotificationPreferencesService } from "@vxture/service-account";
-import { NotificationDispatcher } from "@vxture/service-notification";
+import { PgNoticeRepository } from "@vxture/service-notice";
+import {
+  NotificationDispatcher,
+  OperatorMirror,
+  mirrorDedupeKey,
+} from "@vxture/service-notification";
 import {
   OperatorSubscriptionNoticeRepository,
   PgSubscriptionRepository,
@@ -218,13 +223,23 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       const mail = {
         send: vi.fn().mockRejectedValue(new Error("synthetic SMTP error")),
       };
+      const logger = { warn: vi.fn() };
       const dispatcher = new NotificationDispatcher(worker, {
         mail,
+        logger,
+        operatorMirror: new OperatorMirror(
+          worker,
+          new PgNoticeRepository(worker),
+          logger,
+        ),
         prefs: new NotificationPreferencesService(worker),
       });
       await Promise.all([job(dispatcher).tick(), job(dispatcher).tick()]);
       expect(await outcomes()).toEqual(["delivered", "delivered", "delivered"]);
-      const messages = await owner.query(
+      const messages = await owner.query<{
+        reference_id: string;
+        template_code: string;
+      }>(
         "select reference_id, template_code from support.inbox_messages where tenant_id = $1 order by created_at",
         [tenantId],
       );
@@ -233,6 +248,24 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
           reference_id: `${subscriptionId}:${id}`,
           template_code:
             index === 1 ? "subscription.resumed" : "subscription.suspended",
+        })),
+      );
+      const mirrorKeys = messages.rows
+        .map(
+          ({ template_code, reference_id }) =>
+            `${template_code}:subscription:${reference_id}`,
+        )
+        .sort();
+      const mirrors = await owner.query(
+        `select reference_id, target_planes from admin.operator_notices
+          where reference_type = 'customer_event' and reference_id = any($1::text[])
+          order by reference_id`,
+        [mirrorKeys],
+      );
+      expect(mirrors.rows).toEqual(
+        mirrorKeys.map((reference_id) => ({
+          reference_id,
+          target_planes: ["admin"],
         })),
       );
       expect(mail.send).toHaveBeenCalledTimes(3);
@@ -300,6 +333,77 @@ describe.skipIf(process.env["VOUCHER_RECOVERY_ITEST"] !== "1")(
       await job(new NotificationDispatcher(worker, { mail, prefs })).tick();
       expect((await outcomes()).at(-1)).toBe("preference_skipped");
       expect(mail.send).not.toHaveBeenCalled();
+    });
+
+    it("keeps customer delivery committed when the mirror write fails and replay skips it", async () => {
+      const input = {
+        tenantId,
+        templateCode: "subscription.suspended",
+        reference: {
+          type: "subscription",
+          id: "spec-mirror-replay:" + randomUUID(),
+        },
+        params: {
+          productName: "Notice test product",
+          planName: "Notice test plan",
+        },
+      } as const;
+      const key = mirrorDedupeKey(input.templateCode, input.reference);
+      const mail = { send: vi.fn().mockResolvedValue(undefined) };
+      const logger = { warn: vi.fn() };
+      const options = {
+        mail,
+        logger,
+        operatorMirror: new OperatorMirror(
+          worker,
+          new PgNoticeRepository(worker),
+          logger,
+        ),
+      };
+      await owner.query(`
+        create function admin.spec_reject_mirror() returns trigger language plpgsql as $$
+        begin
+          if new.reference_type = 'customer_event'
+            and new.reference_id like 'subscription.suspended:subscription:spec-mirror-replay:%' then
+            raise exception 'synthetic mirror write failure';
+          end if;
+          return new;
+        end $$;
+        create trigger spec_reject_mirror before insert on admin.operator_notices
+        for each row execute function admin.spec_reject_mirror();
+      `);
+      try {
+        await expect(
+          new NotificationDispatcher(worker, options).notify(input),
+        ).resolves.toMatchObject({
+          inboxCreated: 1,
+          emailsSent: 1,
+        });
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining("synthetic mirror write failure"),
+        );
+      } finally {
+        await owner.query(`
+          drop trigger spec_reject_mirror on admin.operator_notices;
+          drop function admin.spec_reject_mirror();
+        `);
+      }
+
+      await expect(
+        new NotificationDispatcher(worker, options).notify(input),
+      ).resolves.toMatchObject({
+        inboxCreated: 0,
+        emailsSent: 0,
+      });
+      const recorded = await owner.query(
+        `select
+           (select count(*)::int from support.inbox_messages where tenant_id=$1 and reference_id=$2) as inbox,
+           (select count(*)::int from admin.operator_notices where reference_type='customer_event' and reference_id=$3) as mirror`,
+        [tenantId, input.reference.id, key],
+      );
+      expect(recorded.rows).toEqual([{ inbox: 1, mirror: 0 }]);
+      expect(mail.send).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
     });
   },
 );

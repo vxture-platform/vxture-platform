@@ -17,6 +17,8 @@ import {
   AccountService,
   NotificationPreferencesService,
 } from "@vxture/service-account";
+// ⚠️ 跨层引用: Verify the commercial dispatcher's domain mirror.
+import { OperatorMirror } from "@vxture/service-notification";
 import { OrganizationService } from "@vxture/service-organization";
 import { SmsService } from "@vxture/service-sms";
 import {
@@ -108,7 +110,7 @@ describe("customerNotificationsProvider", () => {
   it("安全那一个显式关掉了运营镜像（共享那一个照旧镜像）", () => {
     const wired = build();
     expect(mirrorOf(wired.securityDispatcher)).toBeNull();
-    expect(mirrorOf(wired.dispatcher)).not.toBeNull();
+    expect(mirrorOf(wired.dispatcher)).toBeInstanceOf(OperatorMirror);
   });
 });
 
