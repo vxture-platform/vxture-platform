@@ -2,12 +2,15 @@
  * sharing.service.ts — SharingGrant writes + lazy-TTL visible-set resolution +
  * grant.invalidated event production (product_310 P4.3).
  * @package @vxture/service-sharing
+ * @layer Domain
+ * @category service
  *
  * Evaluation stays at the L2 product entry (product_110 §8.4#2): this service
  * only stores policy, serves the grant-hit set, and invalidates. Events ride
  * the provisioning delivery queue (data_sharing_100 §1 — no second channel).
  */
 import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
+// ⚠️ 跨层引用: Provisioning owns the existing product delivery queue.
 import { ProvisioningService } from "@vxture/service-provisioning";
 import { PgSharingRepository } from "../repository/pg-sharing.repository";
 import { SHARING_CONFIG } from "../tokens";
@@ -94,12 +97,8 @@ export class SharingService {
   }
 
   /**
-   * Revoke a grant (row kept, re-grant = new row). The SoT write + anchor
-   * invalidation commit first; the grant.invalidated push is best-effort on
-   * top (same doctrine as the subscription provisioning hooks — the queue
-   * insert is idempotent on `${id}:grant.invalidated:revoked`, and the expiry
-   * sweep does not cover revocations, so a failure here is logged loudly for
-   * manual replay).
+   * Commit the revocation and anchor invalidation before attempting delivery.
+   * The committed grant remains the recovery source if queue insertion fails.
    */
   async revokeGrant(input: RevokeGrantInput): Promise<GrantRecord> {
     const record = await this.repo.revokeGrant(input);
@@ -111,43 +110,81 @@ export class SharingService {
     } catch (err) {
       this.logger.error(
         `grant.invalidated enqueue failed (grant=${record.id}) — ` +
-          `revocation committed without push, needs manual replay: ${String(err)}`,
+          `revocation is committed and will be checked by the sweep: ${String(err)}`,
       );
     }
     return record;
   }
 
   /**
-   * One expiry sweep pass (admin-bff interval job): emit grant.invalidated for
-   * active grants whose expires_at has passed. Deterministic key = one event
-   * per grant lifetime (expires_at is set at create and rows are re-granted,
-   * never re-armed), so the pass converges.
+   * The expiry pass covers lapsed active grants. Each grant lifetime has
+   * its own key because a re-grant always creates a new row.
    */
   async sweepExpired(): Promise<number> {
     const candidates = await this.repo.sweepExpiredCandidates(
       this.cfg.sweepBatch,
     );
-    for (const c of candidates) {
-      await this.enqueueInvalidated(c.record, "expired", c.resourceProductCode);
+    let enqueued = 0;
+    for (const candidate of candidates) {
+      const deliveryId = await this.enqueueInvalidated(
+        candidate.record,
+        "expired",
+        candidate.resourceProductCode,
+      );
+      if (deliveryId !== null) enqueued += 1;
     }
-    return candidates.length;
+    return enqueued;
+  }
+
+  /**
+   * Retry missing revocation delivery rows. Finish the bounded batch even
+   * when one candidate fails so other grants can converge on the same pass.
+   */
+  async sweepRevoked(): Promise<number> {
+    const candidates = await this.repo.sweepRevokedCandidates(
+      this.cfg.sweepBatch,
+    );
+    let enqueued = 0;
+    let failed = 0;
+    for (const candidate of candidates) {
+      try {
+        const deliveryId = await this.enqueueInvalidated(
+          candidate.record,
+          "revoked",
+          candidate.resourceProductCode,
+        );
+        if (deliveryId !== null) enqueued += 1;
+      } catch (error) {
+        failed += 1;
+        this.logger.error(
+          `grant.invalidated recovery failed (grant=${candidate.record.id}): ${String(error)}`,
+        );
+      }
+    }
+    if (failed > 0) {
+      throw new Error(`${failed} sharing revocations still need queueing`);
+    }
+    return enqueued;
   }
 
   private async enqueueInvalidated(
     g: GrantRecord,
     reason: "revoked" | "expired",
     knownProductCode?: string,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const appCode =
       knownProductCode ?? (await this.repo.productCode(g.resourceProductId));
-    if (!appCode) return;
-    await this.provisioning.enqueueEvent({
+    if (!appCode) return null;
+    return this.provisioning.enqueueEvent({
       workspaceId: g.resourceWorkspaceId,
       tenantId: g.tenantId,
       applicationId: g.resourceProductId,
       appCode,
       event: "grant.invalidated",
       idempotencyKey: `${g.id}:grant.invalidated:${reason}`,
+      ...(reason === "revoked" && g.revokedAt
+        ? { occurredAt: Math.floor(g.revokedAt.getTime() / 1000) }
+        : {}),
       data: {
         grant_id: g.id,
         tenant_id: g.tenantId,

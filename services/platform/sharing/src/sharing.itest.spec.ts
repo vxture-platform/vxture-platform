@@ -4,10 +4,16 @@
  * Gated by SHARING_ITEST so CI (no DB) skips it. Run locally:
  *   SHARING_ITEST=1 DATABASE_URL=postgresql://... pnpm test
  *
+ * @package @vxture/service-sharing
+ * @layer Domain
+ * @category integration-test
+ *
  * Creates its own tenant/workspace/product/webhook fixture rows (idempotent).
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Logger } from "@nestjs/common";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
+// ⚠️ 跨层引用: The integration exercises Sharing and the real delivery queue.
 import {
   PgProvisioningRepository,
   ProvisioningService,
@@ -22,6 +28,41 @@ const WS_OWNER = "00000000-0000-4000-cccc-000000000431";
 const WS_GRANTEE = "00000000-0000-4000-cccc-000000000432";
 const PRODUCT = "00000000-0000-4000-dddd-000000000431"; // fixture asset-plane product
 
+function sharingService(grants: Pool, deliveries = grants): SharingService {
+  const provisioning = new ProvisioningService(
+    new PgProvisioningRepository(deliveries),
+    {
+      maxAttempts: 1,
+      backoffBaseSec: 1,
+      backoffCapSec: 1,
+      leaseSeconds: 1,
+      batchSize: 1,
+      timeoutMs: 1000,
+    },
+    { resolve: () => null },
+    { deliveryFailed: () => {} },
+  );
+  return new SharingService(new PgSharingRepository(grants), provisioning, {
+    ttlSeconds: 30,
+    sweepBatch: 100,
+  });
+}
+
+function createDatasetGrant(service: SharingService, resourceRef: string) {
+  return service.createGrant({
+    tenantId: TENANT,
+    resourceType: "dataset",
+    resourceProductId: PRODUCT,
+    resourceWorkspaceId: WS_OWNER,
+    resourceRef,
+    granteeType: "workspace",
+    granteeWorkspaceId: WS_GRANTEE,
+    scope: "read",
+    createdByType: "customer",
+    createdById: USER,
+  });
+}
+
 describe.skipIf(!RUN)(
   "sharing grants → visible set → invalidate (live DB)",
   () => {
@@ -32,24 +73,7 @@ describe.skipIf(!RUN)(
     beforeAll(async () => {
       pool = new Pool({ connectionString: process.env.DATABASE_URL });
       repo = new PgSharingRepository(pool);
-      const provisioning = new ProvisioningService(
-        new PgProvisioningRepository(pool),
-        // enqueue-only usage: dispatch config/secrets/alerts never exercised
-        {
-          maxAttempts: 1,
-          backoffBaseSec: 1,
-          backoffCapSec: 1,
-          leaseSeconds: 1,
-          batchSize: 1,
-          timeoutMs: 1000,
-        },
-        { resolve: () => null },
-        { deliveryFailed: () => {} },
-      );
-      service = new SharingService(repo, provisioning, {
-        ttlSeconds: 30,
-        sweepBatch: 100,
-      });
+      service = sharingService(pool);
 
       await pool.query(
         `insert into account.users (id, account, phone, phone_verified_at, source)
@@ -220,6 +244,143 @@ describe.skipIf(!RUN)(
         [`${expired.id}:grant.invalidated:expired`],
       );
       expect(delivery.rows).toHaveLength(1);
+    });
+
+    it("recovers a committed revocation after a database write failure and process restart", async () => {
+      const runtime = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        options: "-c role=platform_svc",
+      });
+      const readonlyQueue = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        options: "-c role=reporting_ro",
+      });
+      const log = vi
+        .spyOn(Logger.prototype, "error")
+        .mockImplementation(() => {});
+      try {
+        const failing = sharingService(runtime, readonlyQueue);
+        const grant = await createDatasetGrant(failing, "ds-queue-failure");
+        const before = await failing.resolveVisibleSet(WS_GRANTEE, "p43data");
+        expect(before.resources.map((item) => item.resource_ref)).toContain(
+          "ds-queue-failure",
+        );
+
+        const revoked = await failing.revokeGrant({
+          grantId: grant.id,
+          revokedByType: "customer",
+          revokedById: USER,
+        });
+        expect(revoked.status).toBe("revoked");
+        expect(revoked.revokedAt).not.toBeNull();
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "permission denied for table webhook_deliveries",
+          ),
+        );
+        expect(await repo.readAnchor(WS_GRANTEE, PRODUCT)).toBeNull();
+
+        const key = `${grant.id}:grant.invalidated:revoked`;
+        async function deliveries() {
+          return pool.query<{
+            payload: {
+              occurred_at: number;
+              data: { grant_id: string; reason: string };
+            };
+          }>(
+            "select payload from provisioning.webhook_deliveries where idempotency_key = $1",
+            [key],
+          );
+        }
+        expect((await deliveries()).rows).toEqual([]);
+
+        // Another pending grant should be recovered in the same bounded pass.
+        const second = await createDatasetGrant(failing, "ds-other-revocation");
+        await failing.revokeGrant({
+          grantId: second.id,
+          revokedByType: "customer",
+        });
+        await expect(failing.sweepRevoked()).rejects.toThrow(
+          "2 sharing revocations still need queueing",
+        );
+        const restarted = sharingService(runtime);
+        const visible = await restarted.resolveVisibleSet(
+          WS_GRANTEE,
+          "p43data",
+        );
+        expect(
+          visible.resources.map((item) => item.resource_ref),
+        ).not.toContain("ds-queue-failure");
+        const counts = await Promise.all([
+          restarted.sweepRevoked(),
+          sharingService(runtime).sweepRevoked(),
+        ]);
+        expect(counts[0]! + counts[1]!).toBe(2);
+        expect((await deliveries()).rows).toEqual([
+          {
+            payload: expect.objectContaining({
+              occurred_at: Math.floor(revoked.revokedAt!.getTime() / 1000),
+              data: expect.objectContaining({
+                reason: "revoked",
+                grant_id: grant.id,
+              }),
+            }),
+          },
+        ]);
+
+        // Failed deliveries already belong to the delivery lifecycle.
+        await pool.query(
+          "update provisioning.webhook_deliveries set status = 'failed' where idempotency_key = $1",
+          [key],
+        );
+        expect(await restarted.sweepRevoked()).toBe(0);
+        expect((await deliveries()).rows).toHaveLength(1);
+      } finally {
+        log.mockRestore();
+        await Promise.all([runtime.end(), readonlyQueue.end()]);
+      }
+    });
+
+    it("skips missing and edge-only endpoints and recovers once an endpoint is configured", async () => {
+      const { rows: settings } = await pool.query<{
+        home_url: string;
+        webhook_url: string;
+        webhook_secret_ref: string;
+      }>(
+        `delete from product.product_webhooks where product_id = $1
+         returning home_url, webhook_url, webhook_secret_ref`,
+        [PRODUCT],
+      );
+      const endpoint = settings[0]!;
+      try {
+        const grant = await createDatasetGrant(service, "ds-missing-endpoint");
+        await service.revokeGrant({
+          grantId: grant.id,
+          revokedByType: "customer",
+        });
+        expect(await service.sweepRevoked()).toBe(0);
+        await pool.query(
+          "insert into product.product_webhooks (product_id, home_url) values ($1, $2)",
+          [PRODUCT, endpoint.home_url],
+        );
+        expect(await service.sweepRevoked()).toBe(0);
+      } finally {
+        await pool.query(
+          `insert into product.product_webhooks (product_id, home_url, webhook_url, webhook_secret_ref)
+           values ($1, $2, $3, $4)
+           on conflict (product_id) do update set
+             webhook_url = excluded.webhook_url,
+             webhook_secret_ref = excluded.webhook_secret_ref`,
+          [
+            PRODUCT,
+            endpoint.home_url,
+            endpoint.webhook_url,
+            endpoint.webhook_secret_ref,
+          ],
+        );
+      }
+      expect(await service.sweepRevoked()).toBe(1);
+      expect(await service.sweepRevoked()).toBe(0);
     });
   },
 );

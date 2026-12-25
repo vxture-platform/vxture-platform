@@ -52,8 +52,8 @@ const toRecord = (r: GrantRow): GrantRecord => ({
   revokedAt: r.revoked_at,
 });
 
-/** An expired grant that still needs its grant.invalidated event. */
-export interface ExpiredGrantCandidate {
+/** Persisted grant facts needed to enqueue a missing invalidation. */
+interface GrantInvalidationCandidate {
   record: GrantRecord;
   resourceProductCode: string;
 }
@@ -326,7 +326,7 @@ export class PgSharingRepository {
    */
   async sweepExpiredCandidates(
     batch: number,
-  ): Promise<ExpiredGrantCandidate[]> {
+  ): Promise<GrantInvalidationCandidate[]> {
     const res = await this.pool.query<
       GrantRow & { resource_product_code: string }
     >(
@@ -340,6 +340,35 @@ export class PgSharingRepository {
           and not exists (select 1 from provisioning.webhook_deliveries d
                            where d.idempotency_key = g.id::text || ':grant.invalidated:expired')
         order by g.expires_at asc
+        limit $1`,
+      [batch],
+    );
+    return res.rows.map((r) => ({
+      record: toRecord(r),
+      resourceProductCode: r.resource_product_code,
+    }));
+  }
+
+  /**
+   * Recover revocations from committed grant rows. An existing delivery owns
+   * retry and terminal handling regardless of its status.
+   */
+  async sweepRevokedCandidates(
+    batch: number,
+  ): Promise<GrantInvalidationCandidate[]> {
+    const res = await this.pool.query<
+      GrantRow & { resource_product_code: string }
+    >(
+      `select g.*, p.product_code as resource_product_code
+         from sharing.grants g
+         join product.products p on p.id = g.resource_product_id
+        where g.status = 'revoked'
+          and exists (select 1 from product.product_webhooks pw
+                       where pw.product_id = g.resource_product_id
+                         and nullif(btrim(pw.webhook_url), '') is not null)
+          and not exists (select 1 from provisioning.webhook_deliveries d
+                           where d.idempotency_key = g.id::text || ':grant.invalidated:revoked')
+        order by g.revoked_at asc, g.id asc
         limit $1`,
       [batch],
     );
