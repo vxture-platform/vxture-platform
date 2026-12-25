@@ -185,24 +185,81 @@ describe("buildTokenConsumeResponse", () => {
     replayed: true,
   };
 
-  it("returns the stored usage event on a settled replay without a fresh consume result", () => {
-    const response = buildTokenConsumeResponse(
-      { ...facts, usageEventId: "usage-1" },
+  it.each([0, 1, 2])(
+    "returns original facts on replay with %i credits covered",
+    (covered) => {
+      const perPool = covered ? [{ poolId: "p1", took: String(covered) }] : [];
+      const response = buildTokenConsumeResponse(
+        {
+          ...facts,
+          usageEventId: "usage-1",
+          previousConsume: { consumed: "2", perPool },
+        },
+        [],
+      );
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toMatchObject({
+        replayed: true,
+        token_event_id: "token-1",
+        event_id: "usage-1",
+        credits_deducted: covered,
+        consumed: 2,
+        gated: covered < 2,
+        per_pool_breakdown: perPool.map(({ took }) => ({
+          metric: "ai.credit",
+          took: Number(took),
+        })),
+      });
+    },
+  );
+
+  it("uses actual pool coverage rather than the requested amount for a fresh settlement", () => {
+    const { body } = buildTokenConsumeResponse(
+      {
+        ...facts,
+        replayed: false,
+        usageEventId: "usage-1",
+        consume: {
+          eventId: "usage-1",
+          replayed: false,
+          status: "insufficient",
+          consumed: "2",
+          perPool: [{ poolId: "p1", took: "1" }],
+        },
+      },
       [],
     );
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toMatchObject({
-      replayed: true,
-      token_event_id: "token-1",
-      event_id: "usage-1",
-      credits_deducted: 2,
+    expect(body).toMatchObject({
+      credits_deducted: 1,
+      consumed: 2,
+      gated: true,
     });
   });
 
-  it("omits the commercial event for a replay with only a raw Token fact", () => {
+  it("keeps a positive pending report out of the zero-debit completion path", () => {
     const { body } = buildTokenConsumeResponse(facts, []);
-    expect(body.token_event_id).toBe("token-1");
+    expect(body).toMatchObject({
+      token_event_id: "token-1",
+      consumed: 0,
+      replayed: true,
+    });
     expect(body).not.toHaveProperty("event_id");
+    expect(body).not.toHaveProperty("credits_deducted");
+  });
+
+  it("distinguishes carry-only completion from unavailable settled detail", () => {
+    const carry = buildTokenConsumeResponse(
+      { ...facts, wholeDue: 0n },
+      [],
+    ).body;
+    expect(carry.credits_deducted).toBe(0);
+    expect(carry).not.toHaveProperty("event_id");
+    const known = buildTokenConsumeResponse(
+      { ...facts, usageEventId: "usage-1" },
+      [],
+    ).body;
+    expect(known).toMatchObject({ event_id: "usage-1", consumed: 2 });
+    expect(known).not.toHaveProperty("credits_deducted");
   });
 });
 

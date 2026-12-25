@@ -51,6 +51,26 @@ interface UsageEventReference {
 export class PgConsumeRepository {
   constructor(@Inject(COMMERCE_PG_POOL) private readonly pool: Pool) {}
 
+  /** Read only the completed accounting result belonging to the original key and event. */
+  async findRecordedConsume(
+    key: Pick<ConsumeInput, "workspaceId" | "productId" | "idempotencyKey">,
+    eventId: string,
+  ): Promise<Pick<ConsumeResult, "consumed" | "perPool"> | null> {
+    const result = await this.pool.query<{
+      consumed: string | null;
+      per_pool: ConsumePoolTake[] | null;
+    }>(
+      `select consumed::text, per_pool from metering.usage_idempotencies
+        where workspace_id = $1 and product_id = $2
+          and idempotency_key = $3 and event_id = $4`,
+      [key.workspaceId, key.productId, key.idempotencyKey, eventId],
+    );
+    const row = result.rows[0];
+    return row?.consumed != null && Array.isArray(row.per_pool)
+      ? { consumed: row.consumed, perPool: row.per_pool }
+      : null;
+  }
+
   async consume(input: ConsumeInput): Promise<ConsumeResult> {
     const amount = BigInt(input.amount);
     if (amount <= 0n) {
