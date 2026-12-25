@@ -138,11 +138,57 @@ const ingested = () => ({
   creditsMicro: 7_500n,
   creditSkipReason: null,
   wholeDue: 0n,
+  usageEventId: null,
   consume: null,
   replayed: false,
 });
 
 describe("代上报票（决策 3 PR C）—— consume 只收 token 形态，别的路一律 403", () => {
+  it("acknowledges the raw report without presenting a pending settlement as a completed debit", async () => {
+    const response = res();
+    const ingest = vi.fn(async () => ({ ...ingested(), wholeDue: 2n }));
+    const { router, noteQuotaExhausted } = routerWith({ status: "ok", ingest });
+    const receipt = await router.consume(
+      tokenBody,
+      response,
+      undefined,
+      DELEGATED_ATLAS,
+    );
+    expect(response.status).toHaveBeenCalledWith(200);
+    expect(receipt).toMatchObject({ token_event_id: "tok-1" });
+    expect(receipt).not.toHaveProperty("event_id");
+    expect(receipt).not.toHaveProperty("credits_deducted");
+    expect(noteQuotaExhausted).not.toHaveBeenCalled();
+  });
+
+  it("returns partial coverage on a settled replay without repeating a quota alert", async () => {
+    const ingest = vi.fn(async () => ({
+      ...ingested(),
+      wholeDue: 2n,
+      usageEventId: "usage-old",
+      previousConsume: {
+        consumed: "2",
+        perPool: [{ poolId: "p1", took: "1" }],
+      },
+      replayed: true,
+    }));
+    const { router, noteQuotaExhausted } = routerWith({ status: "ok", ingest });
+    const receipt = await router.consume(
+      tokenBody,
+      res(),
+      undefined,
+      DELEGATED_ATLAS,
+    );
+    expect(receipt).toMatchObject({
+      event_id: "usage-old",
+      credits_deducted: 1,
+      consumed: 2,
+      gated: true,
+      replayed: true,
+    });
+    expect(noteQuotaExhausted).not.toHaveBeenCalled();
+  });
+
   it("token 形态：归属=自报产品、工作区=自报值、ingest 收到的是 tenderforge 不是 atlas，旧凭据不记", async () => {
     const ingest = vi.fn(async (_input: unknown) => ingested());
     const { router, usage, recordLegacy } = routerWith({

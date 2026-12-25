@@ -105,7 +105,13 @@ function fakePool(
   return { pool, calls, query, impl };
 }
 
-function fakeEngine(opts: { throws?: boolean; eventId?: string | null } = {}) {
+function fakeEngine(
+  opts: {
+    throws?: boolean;
+    eventId?: string | null;
+    recorded?: Awaited<ReturnType<ConsumeService["findRecordedConsume"]>>;
+  } = {},
+) {
   const consume = vi.fn(async (input: { amount: string }) => {
     if (opts.throws) throw new Error("engine unreachable");
     return {
@@ -118,7 +124,13 @@ function fakeEngine(opts: { throws?: boolean; eventId?: string | null } = {}) {
         : { eventId: opts.eventId ?? "usage-evt-1" }),
     };
   });
-  return { consume } as unknown as ConsumeService & { consume: typeof consume };
+  const findRecordedConsume = vi.fn<ConsumeService["findRecordedConsume"]>(
+    async () => opts.recorded ?? null,
+  );
+  return { consume, findRecordedConsume } as unknown as ConsumeService & {
+    consume: typeof consume;
+    findRecordedConsume: typeof findRecordedConsume;
+  };
 }
 
 const carryUpdateOf = (calls: { sql: string; params: unknown[] }[]) =>
@@ -361,7 +373,7 @@ describe("两段事务：引擎叫不动时原始事实已提交，待同键重�
     expect(eventInsertOf(calls)).toBeUndefined();
   });
 
-  it("重放：当时已经扣成 ⇒ 不再叫引擎，原样回", async () => {
+  it("returns zero due for a carry-only replay without reading the commercial ledger", async () => {
     const { pool } = fakePool({
       claimed: true,
       prev: {
@@ -376,6 +388,52 @@ describe("两段事务：引擎叫不动时原始事实已提交，待同键重�
     const r = await new TokenUsageService(pool, engine).ingest(baseInput());
     expect(r.replayed).toBe(true);
     expect(r.wholeDue).toBe(0n);
+    expect(engine.consume).not.toHaveBeenCalled();
+    expect(engine.findRecordedConsume).not.toHaveBeenCalled();
+  });
+
+  it("reads a settled replay by workspace, product, original key and event without taking quota again", async () => {
+    const { pool } = fakePool({
+      claimed: true,
+      prev: {
+        token_event_id: EVENT_ID,
+        whole_due: "2",
+        usage_event_id: "usage-old",
+      },
+    });
+    const recorded = { consumed: "2", perPool: [{ poolId: "p1", took: "1" }] };
+    const engine = fakeEngine({ recorded });
+    const result = await new TokenUsageService(pool, engine).ingest(
+      baseInput(),
+    );
+    expect(engine.findRecordedConsume).toHaveBeenCalledExactlyOnceWith(
+      { workspaceId: WS, productId: PRODUCT_ID, idempotencyKey: "tok:req-1:0" },
+      "usage-old",
+    );
+    expect(engine.consume).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      usageEventId: "usage-old",
+      previousConsume: recorded,
+      consume: null,
+      replayed: true,
+    });
+  });
+
+  it("retains the original event when commercial detail is unavailable without taking quota again", async () => {
+    const { pool } = fakePool({
+      claimed: true,
+      prev: {
+        token_event_id: EVENT_ID,
+        whole_due: "2",
+        usage_event_id: "usage-old",
+      },
+    });
+    const engine = fakeEngine();
+    const result = await new TokenUsageService(pool, engine).ingest(
+      baseInput(),
+    );
+    expect(result.usageEventId).toBe("usage-old");
+    expect(result.previousConsume).toBeUndefined();
     expect(engine.consume).not.toHaveBeenCalled();
   });
 

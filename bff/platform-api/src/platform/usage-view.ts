@@ -577,7 +577,7 @@ export function parseConsumeRequest(
 }
 
 /**
- * Build a Token receipt using the stored commercial event ID on settled replays.
+ * Build a Token receipt using committed commercial coverage when available.
  * @param r - Persisted Token facts and any result from the current deduction.
  * @param pools - Credit pools used to build the usage breakdown.
  * @returns The C3 receipt with any persisted event references.
@@ -590,15 +590,29 @@ export function buildTokenConsumeResponse(
     wholeDue: bigint;
     usageEventId: string | null;
     consume: EngineConsumeResult | null;
+    previousConsume?: Pick<EngineConsumeResult, "consumed" | "perPool">;
     replayed: boolean;
   },
   pools: PoolIdentity[],
 ): { statusCode: 200; body: ConsumeResponseBody } {
-  const base = r.consume
-    ? buildConsumeResponse(r.consume, pools, "ai.credit").body
+  const recorded = r.usageEventId ? (r.consume ?? r.previousConsume) : null;
+  const deducted =
+    recorded?.perPool.reduce((total, pool) => total + BigInt(pool.took), 0n) ??
+    0n;
+  const replayStatus = deducted < r.wholeDue ? "insufficient" : "ok";
+  const base = recorded
+    ? buildConsumeResponse(
+        {
+          ...recorded,
+          status: r.consume?.status ?? replayStatus,
+          replayed: r.replayed,
+        },
+        pools,
+        "ai.credit",
+      ).body
     : {
         gated: false,
-        consumed: 0,
+        consumed: r.usageEventId ? Number(r.wholeDue) : 0,
         remaining_total: pools.reduce((s, p) => s + p.view.remaining, 0),
         per_pool_breakdown: [],
         ...(r.replayed ? { replayed: true as const } : {}),
@@ -610,7 +624,9 @@ export function buildTokenConsumeResponse(
     ...(r.creditsMicro !== null
       ? { credits_micro: Number(r.creditsMicro) }
       : {}),
-    credits_deducted: Number(r.wholeDue),
+    ...(recorded || r.wholeDue === 0n
+      ? { credits_deducted: Number(deducted) }
+      : {}),
     ...(r.creditSkipReason ? { credit_skip_reason: r.creditSkipReason } : {}),
   };
   // 事后报账：永远 200（2026-08-10 裁定那一档；token 形态没有 reserve）。

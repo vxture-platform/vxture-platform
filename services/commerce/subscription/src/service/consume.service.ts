@@ -18,6 +18,14 @@ export class ConsumeService {
     @Inject(PgConsumeRepository) private readonly repo: PgConsumeRepository,
   ) {}
 
+  /** Read settled usage without invoking the quota writer. */
+  findRecordedConsume(
+    key: Pick<ConsumeInput, "workspaceId" | "productId" | "idempotencyKey">,
+    eventId: string,
+  ): Promise<Pick<ConsumeResult, "consumed" | "perPool"> | null> {
+    return this.repo.findRecordedConsume(key, eventId);
+  }
+
   consume(input: ConsumeInput): Promise<ConsumeResult> {
     return this.repo.consume(input);
   }

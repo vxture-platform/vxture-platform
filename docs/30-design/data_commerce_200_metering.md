@@ -292,8 +292,8 @@ parse 每页。选行：模型精确 > 供应商 > 默认档，按 `occurred_at`
 
 键 = `(workspace_id, product_id, request_id, attempt_index)`（与 §8 同一个理由：`request_id` 由 Atlas 自选，归属进键）。
 重放回先前结果。`usage_event_id` 记在这里而不记在 §6b 的行上：§6b append-only，而扣减是 §6b 落库**之后**另一个
-事务做的（consume 引擎自开连接）。`whole_due` = 这次该扣的整数 credit；`usage_event_id IS NULL AND whole_due > 0`
-= 扣减没做成（引擎不可达等），同键重放会再试一次 —— 自愈，不必人工 replay（引擎按自己的幂等键挡双扣）。
+事务做的（consume 引擎自开连接）。`whole_due` 是本次应扣的整数 credit。`usage_event_id IS NULL AND whole_due > 0`
+表示 Token 结算尚未关联到用量事件，可能是扣减失败，也可能是扣减已提交但回填失败。同键重放会走原 consume 幂等键，前者补扣，后者返回已有记录并回填引用。已关联的重放按工作区、产品、原幂等键及事件号读取既有分池明细，不再次调用扣减。
 
 ## 9. `usage_summary_hours/_days/_weeks/_months/_years`（多维降采样，纯统计/看板，**永不作计费依据**）
 
@@ -411,7 +411,16 @@ tx2（consume 引擎，§11 原样）：metric=ai.credit、amount=整数部分�
 
 三种不换算（owner 2026-10-03）：`backfill=true` → `pre_cutover`；`outcome=failed` → `failed_attempt`；发生时刻无生效费率
 → `no_rate`。三种都照记原始行。回执在 §11 的体上多四个可选字段：`token_event_id` / `credits_micro` /
-`credits_deducted` / `credit_skip_reason`；`event_id` 仍是扣减那一行 `usage_events.id`。永远 200（事后报账那一档）。
+`credits_deducted` / `credit_skip_reason`。合法 Token 事后上报返回 HTTP 200。接口回执的消费者契约见[飞书《产品接入通则》C3](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab#XUP2dHVYNovOWCxRxSbcgKnYnAg)。
+
+| Token 结算状态                       | 本地实现的回执取值                                                                                                                                                                |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 本次仅结转或明确跳过                 | 返回原始 `token_event_id`，`credits_deducted` 为 0。明确跳过附带 `credit_skip_reason`。                                                                                           |
+| 原始事实已提交，正整数扣减待完成     | 保留原始 `token_event_id`，省略 `event_id` 与 `credits_deducted`。上报方继续用同一键重放。                                                                                        |
+| 已提交商业用量事件                   | `event_id` 为原用量事件号，`consumed` 为已记账用量，`credits_deducted` 为实际分池扣减之和。零覆盖、部分覆盖和全额覆盖均使用原持久记录，分池明细与当前余额分别从扣减记录和池读取。 |
+| 商业事件已关联，原扣减明细暂不可读取 | 保留原 `event_id`，省略 `credits_deducted`，由同键重放重读明细。                                                                                                                  |
+
+现行恢复由上报方同键重放触发。平台保留原始事实、原始归因与原有扣减幂等键，另行验收后台补扫的职责和时限。
 
 ## 12. 跨 schema FK 速查表
 

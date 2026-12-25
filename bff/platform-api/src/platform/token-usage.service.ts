@@ -71,6 +71,12 @@ export interface TokenUsageInput {
   backfill: boolean;
 }
 
+function tokenConsumeKey(
+  input: Pick<TokenUsageInput, "requestId" | "attemptIndex">,
+): string {
+  return `${CREDIT_IDEMPOTENCY_PREFIX}:${input.requestId}:${input.attemptIndex}`;
+}
+
 export interface TokenUsageResult {
   tokenEventId: string | null;
   creditsMicro: bigint | null;
@@ -81,6 +87,8 @@ export interface TokenUsageResult {
   usageEventId: string | null;
   /** 引擎回的结果（有扣减时）；用于算 gated / remaining 等回执字段。 */
   consume: EngineConsumeResult | null;
+  /** Persisted pool coverage for an already recorded commercial event. */
+  previousConsume?: Pick<EngineConsumeResult, "consumed" | "perPool">;
   replayed: boolean;
   /** 本次扣减那一步没做成（引擎不可达等）；原始行与结转已提交，待同键重放自愈。 */
   settleFailed: boolean;
@@ -325,7 +333,10 @@ export class TokenUsageService {
       creditSkipReason: committed.skip,
       wholeDue: committed.whole,
       usageEventId: settled.usageEventId,
-      consume: settled.consume,
+      consume: settled.consume?.replayed ? null : settled.consume,
+      ...(settled.consume?.replayed
+        ? { previousConsume: settled.consume }
+        : {}),
       replayed: false,
       settleFailed: settled.failed,
     };
@@ -342,15 +353,34 @@ export class TokenUsageService {
     const wholeDue = BigInt(prev?.whole_due ?? "0");
     let usageEventId = prev?.usage_event_id ?? null;
     let consume: EngineConsumeResult | null = null;
+    let previousConsume: TokenUsageResult["previousConsume"];
     let failed = false;
-    if (wholeDue > 0n && !usageEventId) {
+    if (usageEventId) {
+      try {
+        const recorded = await this.consumeService.findRecordedConsume(
+          {
+            workspaceId: input.workspaceId,
+            productId: input.productId,
+            idempotencyKey: tokenConsumeKey(input),
+          },
+          usageEventId,
+        );
+        if (!recorded) throw new Error("commercial receipt missing");
+        previousConsume = recorded;
+      } catch (error) {
+        this.logger.warn(
+          `cannot read Token deduction for event ${usageEventId}: ${String(error)}`,
+        );
+      }
+    } else if (wholeDue > 0n) {
       // Attribution belongs to the original claim, including historical unknown users.
       const retryInput = { ...input };
       delete retryInput.endUserId;
       if (prev?.end_user_id) retryInput.endUserId = prev.end_user_id;
       const settled = await this.settle(retryInput, wholeDue);
       usageEventId = settled.usageEventId;
-      consume = settled.consume;
+      if (settled.consume?.replayed) previousConsume = settled.consume;
+      else consume = settled.consume;
       failed = settled.failed;
     }
     return {
@@ -361,6 +391,7 @@ export class TokenUsageService {
       wholeDue,
       usageEventId,
       consume,
+      ...(previousConsume ? { previousConsume } : {}),
       replayed: true,
       settleFailed: failed,
     };
@@ -383,28 +414,28 @@ export class TokenUsageService {
         productId: input.productId,
         metricKey: CREDIT_METRIC_KEY,
         amount: whole.toString(),
-        idempotencyKey: `${CREDIT_IDEMPOTENCY_PREFIX}:${input.requestId}:${input.attemptIndex}`,
+        idempotencyKey: tokenConsumeKey(input),
         requestId: input.requestId,
         ...(input.endUserId ? { endUserId: input.endUserId } : {}),
         // 事后报账：调用方已经把事做了，永远记账、永远 200（2026-08-10 裁定那一档）。
         intent: "report",
       });
-      if (result.eventId) {
-        await this.pool.query(
-          `update metering.token_usage_idempotencies
-              set usage_event_id = $5
-            where workspace_id = $1 and product_id = $2 and request_id = $3 and attempt_index = $4`,
-          [
-            input.workspaceId,
-            input.productId,
-            input.requestId,
-            input.attemptIndex,
-            result.eventId,
-          ],
-        );
-      }
+      if (!result.eventId)
+        throw new Error("consume did not return a usage event");
+      await this.pool.query(
+        `update metering.token_usage_idempotencies
+            set usage_event_id = $5
+          where workspace_id = $1 and product_id = $2 and request_id = $3 and attempt_index = $4`,
+        [
+          input.workspaceId,
+          input.productId,
+          input.requestId,
+          input.attemptIndex,
+          result.eventId,
+        ],
+      );
       return {
-        usageEventId: result.eventId ?? null,
+        usageEventId: result.eventId,
         consume: result,
         failed: false,
       };
