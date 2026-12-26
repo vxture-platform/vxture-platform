@@ -2,10 +2,11 @@
  * can.ts — 能力判定,与 console-bff 守卫同一套规则(@vxture/core-utils):
  * 精确匹配,或 `.manage` 蕴含同资源的 `.read`。前端不得再自己写 includes。
  */
+// ⚠️ 跨层引用: Use the tenant capability definitions for presentation.
 import {
   hasAnyCapability as hasAny,
   hasCapability as has,
-} from "@vxture/core-utils";
+} from "@vxture/core-utils/governance";
 import type { Capability } from "@/entities/console";
 
 export function hasCapability(

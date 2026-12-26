@@ -5,7 +5,8 @@
  * 缺第三半是送 null 在登记时被拒、在改 umbra 时被拒——「未分类」成了一个按下去就失败的死控件。
  */
 import { describe, expect, it } from "vitest";
-import { PRODUCT_TYPES } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
+import { PRODUCT_TYPES } from "@vxture/core-utils/catalog";
 import { PRODUCT_LAYER_CHOICES } from "@vxture-platform/shared";
 import { impliedLayerForType, layerOptions, layerPayload } from "./layer-field";
 

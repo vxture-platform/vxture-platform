@@ -11,17 +11,18 @@
  *         → Infrastructure (packages/core)
  *           → Shared (packages/shared)
  *
- * 门户层必须通过 HTTP 调用 BFF，禁止任何直接包引用。
+ * Portals access BFFs over HTTP. The source-level portal guard separately checks
+ * the public package entrypoints before workspace artifacts exist.
  *
  * @type {import('dependency-cruiser').IConfiguration}
  */
 module.exports = {
   forbidden: [
-    // ── 门户层（Presentation）不可直接引用后端包 ──────────────────────
+    // Resolved paths backstop the source-level check for package aliases.
     {
       name: 'no-portal-to-backend',
       comment:
-        '门户层（portals / business）禁止直接引用 core / service / bff 包，只能通过 HTTP 调用 BFF',
+        'Portals cannot bypass public entrypoints by importing backend source paths',
       severity: 'error',
       from: { path: '^(portals|business)/' },
       to: {

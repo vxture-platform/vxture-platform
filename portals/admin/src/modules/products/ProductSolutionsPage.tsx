@@ -11,7 +11,8 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useTableLabels } from "@/modules/shared/table";
 import { useRouter } from "next/navigation";
-import { INDUSTRY_DEFS, industryLabel } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
+import { INDUSTRY_DEFS, industryLabel } from "@vxture/core-utils/catalog";
 import {
   ActionButton,
   ActionMenu,

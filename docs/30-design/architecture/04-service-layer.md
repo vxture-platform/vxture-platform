@@ -223,13 +223,13 @@ Record the service that owns each business fact, the state that survives a resta
 
 The inventory uses the signed `9f8f769` baseline. Each row identifies who owns the written facts and where a failure can be recovered.
 
-| Dependency                      | Commit and recovery boundary                                                                                                                                                                                                                                         | Condition for changing the boundary                                                                                                                                                                                                                                    |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Subscription to Promotion       | The order transaction coordinates voucher reservations and redemptions with settlement. Promotion owns the voucher facts. Refund compensation consumes durable intents when required.                                                                                | Preserve the transaction for synchronous settlement effects. Verify rollback, same-key retry, and voucher compensation before changing the interface.                                                                                                                  |
-| Subscription to Provisioning    | Subscription owns the entitlement. Fulfillment and other callers that supply a transaction commit the eligible provisioning intent with the entitlement. Legacy hooks enqueue after commit. Provisioning owns the queued delivery, lease, retry and terminal result. | Verify each caller against the point where its intent becomes durable. Exercise failure before enqueue, claim takeover and delivery deduplication before independent deployment.                                                                                       |
-| Subscription to Notice          | Platform API resolves the tenant display identity and adapts the renewal alert to Notice. Subscription owns the alert input. Notice owns persistence and deduplication.                                                                                              | Verify the Admin and Opera audiences, the subscription and due-date key, and the effect of a notice write failure on renewal processing.                                                                                                                               |
-| Notification Dispatch to Notice | Dispatch commits the first customer inbox row and the operator snapshot together. Platform API composes the queue and the Notice writer. Notice owns the published operator record and its deduplication. Account-security notifications stay outside mirroring.     | A bounded scheduler writes and acknowledges each notice in the same transaction. PostgreSQL releases uncommitted claims on disconnect. Retries keep the first snapshot and never invoke customer channels. A completed intent prevents republication after withdrawal. |
-| Sharing to Provisioning         | Sharing commits revocation and visibility-anchor invalidation together, then attempts enqueue. A failed enqueue leaves the revocation effective. The expiry scan processes expired active grants.                                                                    | Identify revoked-record recovery and active product consumers before enabling another grant writer. Verify same-key replay and consumer cache convergence.                                                                                                             |
+| Dependency                      | Commit and recovery boundary                                                                                                                                                                                                                                                                                                         | Condition for changing the boundary                                                                                                                                                                                                                                    |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Subscription to Promotion       | The order transaction coordinates voucher reservations and redemptions with settlement. Promotion owns the voucher facts. Refund compensation consumes durable intents when required.                                                                                                                                                | Preserve the transaction for synchronous settlement effects. Verify rollback, same-key retry, and voucher compensation before changing the interface.                                                                                                                  |
+| Subscription to Provisioning    | Subscription owns the entitlement. Fulfillment and other callers that supply a transaction commit the eligible provisioning intent with the entitlement. A compatibility branch can enqueue after commit. The reviewed active callers supply a transaction. Provisioning owns the queued delivery, lease, retry and terminal result. | Verify each caller against the point where its intent becomes durable. Exercise failure before enqueue, claim takeover and delivery deduplication before independent deployment.                                                                                       |
+| Subscription to Notice          | Platform API resolves the tenant display identity and adapts the renewal alert to Notice. Subscription owns the alert input. Notice owns persistence and deduplication.                                                                                                                                                              | Verify the Admin and Opera audiences, the subscription and due-date key, and the effect of a notice write failure on renewal processing.                                                                                                                               |
+| Notification Dispatch to Notice | Dispatch commits the first customer inbox row and the operator snapshot together. Platform API composes the queue and the Notice writer. Notice owns the published operator record and its deduplication. Account-security notifications stay outside mirroring.                                                                     | A bounded scheduler writes and acknowledges each notice in the same transaction. PostgreSQL releases uncommitted claims on disconnect. Retries keep the first snapshot and never invoke customer channels. A completed intent prevents republication after withdrawal. |
+| Sharing to Provisioning         | Sharing commits revocation and visibility-anchor invalidation together, then attempts enqueue. A failed enqueue leaves the revocation effective. The expiry job processes expired grants and checks persisted revocations for missing delivery entries when an endpoint exists.                                                      | Verify active product consumers and their cache invalidation before enabling another grant writer. Verify same-key replay and consumer cache convergence.                                                                                                              |
 
 [Order settlement](../../../services/commerce/subscription/src/service/order.service.ts) · [Entitlement and enqueue](../../../services/commerce/subscription/src/service/subscription.service.ts) · [Alert wiring](../../../bff/platform-api/src/notifications/operator-alerts.wiring.ts) · [Notification dispatch](../../../services/notification/dispatch/src/dispatcher.ts) · [Sharing revocation](../../../services/platform/sharing/src/service/sharing.service.ts)
 
@@ -295,7 +295,7 @@ AI must:
 
 # 12. Repository 层约束（数据访问隔离）
 
-Repository 是 Service 内部唯一允许访问数据库的层。其存在的唯一目的是：**让 DB schema 变化止步于 Repository，不向上传播**。
+Repository 封装领域对数据库的访问与数据映射，使表结构变化止步于数据访问层。应用层装配连接和事务，业务入口通过领域操作读写业务事实。
 
 ## 12.1 分层职责
 
@@ -304,21 +304,21 @@ Handler（HTTP 入口，NestJS Controller）
     │  接收请求 → 调用 UseCase → 返回响应 DTO
     ▼
 UseCase / Service（业务逻辑）
-    │  编排规则 → 调用 Repository → 不接触 Prisma
+    │  编排规则 → 调用 Repository
     ▼
 Repository（数据访问层）
-    │  封装所有 Prisma 查询 → 映射到领域类型
+    │  封装查询 → 映射到领域类型
     ▼
-Prisma ORM → Database
+PostgreSQL
 ```
 
 ## 12.2 强制规则
 
 **Repository 必须：**
 
-- 封装该聚合根（aggregate）的所有 Prisma 查询，包括关联查询
-- 将 Prisma 返回的原始类型映射为领域类型（Domain Type），再返回给 UseCase
-- 每个聚合根对应一个 Repository 类（`*.repository.ts`）
+- 封装聚合内查询和写入，将数据库行映射成领域类型或应用层所需的读模型。
+- 在需要共享事务的路径接收同一个事务连接，由用例的事务所有者负责提交和回滚。
+- 按聚合、读模型和事务职责设计接口，保留现有幂等、锁和补偿条件。
 
 **Repository 禁止：**
 
@@ -367,7 +367,22 @@ const tenant = await this.db.tenant.findUnique({ ... });   // 禁止
 | Service HTTP API 响应结构变更 | BFF 适配层           | BFF          | 无       |
 | BFF 响应字段删除 / 改名       | 前端代码             | **前端**     | **有**   |
 
-**结论**：只有 BFF 响应结构变化才会影响前端。Repository / UseCase 层的任何重构对前端透明。
+**验收**：Repository 和 UseCase 重构需验证 BFF 契约、授权、排序、幂等和可见性。涉及跨域资金或权益时，还需验证交易失败后各域状态一致。
+
+## 12.5 仓储的包出口与事务所有者
+
+默认由领域包装配自己的仓储。已有公共仓储出口保留给能指明具体调用点和职责的消费者。
+
+| 当前消费者                         | 出口保留条件与验收                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Admin BFF 商业装配                 | 订单、订阅、账单与券由应用层选择各自连接并装配服务。迁移到领域工厂前，应验证同一连接或专用角色等价，覆盖结算、券核销和退款的回滚。                                             |
+| Console 券兑换、订阅延期           | 当前使用开通仓储在商业事务内入队。`ProvisioningService.enqueue` 和 `enqueueEvent` 已支持接收事务连接。后续替换直接构造时需保留同一事务，并验证提交和回滚时权益与投递意图一致。 |
+| Platform API 汇总装配和独立 worker | 汇总仓储由调度进程使用专用连接装配。保留出口期间核对两处调用与五级汇总、回滚、重算及作业交接。                                                                                 |
+| Platform API 运营通告补投          | 作业通过 Dispatch 的领取事务调用 Notice 仓储，通告写入与确认同时提交。收窄出口前需覆盖领取接管、去重、Notice 故障回滚和撤回后的重放。                                          |
+
+本机事务共享可通过领域操作或工厂表达。规划跨进程部署时，事务连接留在所有者进程，远端工作以已提交的意图、回执及同键重试交接。先核对实际调用、回滚、接管和生产可观测性，再调整公开出口。
+
+[Admin 装配](../../../bff/admin-bff/src/providers/commerce-services.provider.ts) · [Console 券兑换](../../../bff/console-bff/src/lib/subscription-voucher-operation.ts) · [Console 延期](../../../bff/console-bff/src/lib/subscription-extension-operation.ts) · [独立汇总](../../../bff/platform-api/src/jobs/usage-rollup.worker.ts) · [通告补投](../../../bff/platform-api/src/jobs/operator-mirror-outbox.job.ts)
 
 ---
 

@@ -11,4 +11,4 @@
 | 3. 层架构规范   | [`docs/30-design/architecture/00-overview.md`](../docs/30-design/architecture/00-overview.md) |
 | 4. 包实现上下文 | `docs/40-implementation/packages/portals/{包名}.md`                                           |
 
-> Portals 禁止直接引用任何 @vxture/service-_ 或 core-_ 包（core-locale 除外）。
+> 门户的公开 Core 入口与 BFF HTTP 边界见[包边界 §1.1](../docs/30-design/architecture/02-package-boundaries.md#11-portal-public-core-entrypoints)。

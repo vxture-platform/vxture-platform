@@ -49,7 +49,8 @@ import {
   type DataTableColumn,
   type IconName,
 } from "@vxture/design-system";
-import { isValidReleaseStage } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
+import { isValidReleaseStage } from "@vxture/core-utils/catalog";
 import { orUnset } from "@/modules/shared/display";
 import { fetchProductCapability } from "@/api/admin-bff";
 import type {

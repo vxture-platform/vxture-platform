@@ -46,7 +46,8 @@ import {
   ViewLayout,
 } from "@vxture/design-system";
 import type { DataTableColumn, MetricGridItem } from "@vxture/design-system";
-import { TENANT_PERMISSION_CODES } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the tenant capability definitions for presentation.
+import { TENANT_PERMISSION_CODES } from "@vxture/core-utils/governance";
 import { fetchTenantRoles } from "@/api/console-bff";
 import type { TenantRoleRecord } from "@/entities/console";
 import { roleIcon, roleRank, useRoleLabel } from "@/components/role-tag";
