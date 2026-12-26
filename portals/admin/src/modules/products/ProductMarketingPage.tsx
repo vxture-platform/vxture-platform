@@ -45,10 +45,11 @@ import {
   Textarea,
   useToast,
 } from "@vxture/design-system";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
 import {
   RELEASE_STAGE_DEFS,
   RELEASE_STAGES as RELEASE_STAGES_DOMAIN,
-} from "@vxture/core-utils";
+} from "@vxture/core-utils/catalog";
 import { SolutionField } from "./SolutionField";
 import { isStepUpCancelled, useStepUp } from "@/providers/StepUpProvider";
 import { fetchProductCapability, updateProductContent } from "@/api/admin-bff";

@@ -54,10 +54,11 @@ import type {
   MetricGridItem,
   StatusBadgeTone,
 } from "@vxture/design-system";
+// ⚠️ 跨层引用: Use the tenant capability definitions for presentation.
 import {
   TENANT_PERMISSION_CODES,
   WORKSPACE_PERMISSION_CODES,
-} from "@vxture/core-utils";
+} from "@vxture/core-utils/governance";
 import { RoleHeaderLabel, roleRank } from "@/components/role-tag";
 import { fetchTenantPermissions, fetchTenantRoles } from "@/api/console-bff";
 import { consoleDomains } from "@/config/navigation";

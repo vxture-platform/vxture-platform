@@ -37,7 +37,8 @@
 import { useTranslations } from "next-intl";
 import { Icon, StatusBadge } from "@vxture/design-system";
 import type { IconName } from "@vxture/design-system";
-import { TENANT_ROLE_CODES } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the tenant capability definitions for presentation.
+import { TENANT_ROLE_CODES } from "@vxture/core-utils/governance";
 
 /** 角色码 → 图标(权威一份,承自身份卡)。 */
 export const ROLE_ICON: Readonly<Record<string, IconName>> = {

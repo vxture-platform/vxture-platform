@@ -1,7 +1,12 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: { index: "src/index.ts", phone: "src/utils/phone.utils.ts" },
+  entry: {
+    index: "src/index.ts",
+    phone: "src/utils/phone.utils.ts",
+    catalog: "src/catalog.ts",
+    governance: "src/governance.ts",
+  },
   format: ["esm", "cjs"],
   outExtension({ format }) {
     return { js: format === "esm" ? ".mjs" : ".cjs" };

@@ -35,7 +35,11 @@ import { ListPagination } from "@/modules/shared/ListPagination";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { useTableLabels } from "@/lib/table";
-import { productTypeLabel, isValidProductType } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
+import {
+  productTypeLabel,
+  isValidProductType,
+} from "@vxture/core-utils/catalog";
 import { productLayerLabel } from "@vxture-platform/shared";
 import {
   ConfigPopover,

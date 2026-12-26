@@ -1,4 +1,5 @@
-import type { GovernancePermissionCode } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the tenant capability definitions for presentation.
+import type { GovernancePermissionCode } from "@vxture/core-utils/governance";
 
 /**
  * 能力 = 成员在当前租户实际持有的治理权限码(access.permissions),由 console-bff

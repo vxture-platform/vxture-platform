@@ -14,6 +14,16 @@
       "types": "./dist/phone.d.ts",
       "import": "./dist/phone.mjs",
       "require": "./dist/phone.cjs"
+    },
+    "./catalog": {
+      "types": "./dist/catalog.d.ts",
+      "import": "./dist/catalog.mjs",
+      "require": "./dist/catalog.cjs"
+    },
+    "./governance": {
+      "types": "./dist/governance.d.ts",
+      "import": "./dist/governance.mjs",
+      "require": "./dist/governance.cjs"
     }
   },
   "files": [

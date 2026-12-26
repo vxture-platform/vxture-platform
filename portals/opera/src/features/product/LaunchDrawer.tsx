@@ -50,7 +50,8 @@ import {
   useToast,
   type StatusBadgeTone,
 } from "@vxture/design-system";
-import { isAutoDeterminedChecklistItem } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
+import { isAutoDeterminedChecklistItem } from "@vxture/core-utils/catalog";
 import { formatDateTime } from "@vxture-platform/shared";
 import { api, OperaApiError } from "@/lib/api";
 import { isStepUpCancelled, useStepUp } from "@/features/stepup/StepUpProvider";

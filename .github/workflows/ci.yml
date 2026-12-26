@@ -489,7 +489,10 @@ jobs:
 
       - name: Package boundary check
         if: steps.changes.outputs.docs_only != 'true'
-        run: pnpm lint:boundaries
+        run: |
+          node --test scripts/guardrails/check-portal-dependencies.test.mjs
+          node scripts/guardrails/check-portal-dependencies.mjs
+          pnpm lint:boundaries
 
       # 持凭据的第三方 action 必须 SHA-pin（platform#188）。浮动 tag 的含义是
       # 「维护者今天推什么、我们明天就跑什么」——对拿到 SSH 私钥的 action 而言

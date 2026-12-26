@@ -42,13 +42,14 @@ import {
   useToast,
   type StatusBadgeTone,
 } from "@vxture/design-system";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
 import {
   PRODUCT_SURFACE_DEFS,
   PRODUCT_TYPE_DEFS,
   productSurfaceLabel,
   productTypeLabel,
   type ProductSurface,
-} from "@vxture/core-utils";
+} from "@vxture/core-utils/catalog";
 import {
   formatDateTime,
   type ProductIntegrationMode,

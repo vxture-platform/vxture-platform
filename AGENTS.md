@@ -65,11 +65,11 @@ Vxture 是基于 **pnpm workspace monorepo** 的企业 SaaS 平台，TypeScript 
 
 > `packages/design/*` 已迁至 [`vxture/vxture-design`](https://github.com/vxture/vxture-design)（2026-08-21）：本仓从 registry 消费 `@vxture/design-*`，不再持有其源码。
 
-### 依赖方向（违反即破坏架构，无例外）
+### 依赖方向
 
 ```
 portals/*
-        │  HTTP only，禁止包引用
+        │  HTTP only
         ▼
       bff/*
         │
@@ -87,7 +87,7 @@ portals/*
          packages/shared
 ```
 
-完整规则见 `docs/30-design/architecture/02-package-boundaries.md`。
+Portal 调用服务端能力统一经 BFF HTTP。Portal 可使用包边界 §1.1 列明的公开 Core 入口。完整规则见 `docs/30-design/architecture/02-package-boundaries.md`。
 
 ---
 
@@ -110,7 +110,7 @@ portals/*
 - 全项目强制 **strict 模式**，三级 tsconfig 继承结构不可破坏
 - 禁止 `any`（必须使用时须注释说明原因）
 - 路径别名统一使用 `@vxture/{group}-{name}` 格式
-- 所有公共符号通过 `index.ts` 导出，不得绕过
+- 公共符号通过 `index.ts` 导出，包边界 §1.1 明确列出的独立入口按各包 `exports` 提供
 
 ### G4 — 注释语言
 

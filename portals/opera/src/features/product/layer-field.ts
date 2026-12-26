@@ -16,7 +16,8 @@
  *      「送了个空值」拒掉，在改时会被当成「要清空」拒掉；缺席才是「我不动它」。
  */
 
-import { productTypeFamily } from "@vxture/core-utils";
+// ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
+import { productTypeFamily } from "@vxture/core-utils/catalog";
 import {
   PRODUCT_LAYER_CHOICES,
   productLayerLabel,
