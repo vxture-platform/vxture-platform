@@ -7,10 +7,20 @@
  * @author AI-Generated
  * @date 2026-11-30
  */
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useTranslations } from "next-intl";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useLocale, useTranslations } from "next-intl";
 import { Button, Input, NativeSelect } from "@vxture/design-system";
+import { formatDateTime } from "@vxture-platform/shared";
 import { OperationsEvidenceDrawer } from "./OperationsEvidenceDrawer";
+import {
+  buildOperationsRecordsQuery,
+  getOperationsRecordGroup,
+  getOperationsRecordGroups,
+  operationsRecordsError,
+  recordFieldLabels,
+  type OperationsRecordsError,
+  type OperationsRecordsKind,
+} from "./operations-records-query";
 import {
   operationsCostApi,
   type CostEnvironment,
@@ -35,9 +45,9 @@ export function OperationsRecords({
   canManage: boolean;
 }) {
   const t = useTranslations("operationsCost.records");
-  const [kind, setKind] = useState<
-    "usage" | "costs" | "details" | "accountCosts"
-  >("usage");
+  const locale = useLocale();
+  const errorId = useId();
+  const [kind, setKind] = useState<OperationsRecordsKind>("usage");
   const [from, setFrom] = useState(() =>
     new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10),
   );
@@ -45,6 +55,8 @@ export function OperationsRecords({
     new Date(Date.now() + 86400000).toISOString().slice(0, 10),
   );
   const [group, setGroup] = useState("day");
+  const groupOptions = getOperationsRecordGroups(kind);
+  const selectedGroup = getOperationsRecordGroup(kind, group);
   const [page, setPage] = useState<{
     items: (
       | OperationsReportRow
@@ -53,8 +65,8 @@ export function OperationsRecords({
     )[];
     nextCursor: string | null;
   } | null>(null);
-  const [error, setError] = useState(false),
-    [busy, setBusy] = useState(false);
+  const [error, setError] = useState<OperationsRecordsError | null>(null);
+  const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const [last, setLast] = useState<Record<string, string> | null>(null);
   const [accountId, setAccountId] = useState("");
@@ -68,7 +80,7 @@ export function OperationsRecords({
     generation.current++;
     setPage(null);
     setLast(null);
-    setError(false);
+    setError(null);
     setBusy(false);
   }, [
     productId,
@@ -84,27 +96,25 @@ export function OperationsRecords({
   ]);
   async function load(cursor?: string) {
     const request = ++generation.current;
+    setError(null);
+    const filters = buildOperationsRecordsQuery(kind, {
+      from,
+      to,
+      group,
+      accountId,
+      taskId,
+      provider,
+      metric,
+    });
+    if ("error" in filters) {
+      setError(filters.error);
+      setPage(null);
+      setLast(null);
+      return;
+    }
+    const query = cursor && last ? { ...last, cursor } : filters.query;
     setBusy(true);
-    setError(false);
     try {
-      const query =
-        cursor && last
-          ? { ...last, cursor }
-          : {
-              from: `${from}T00:00:00Z`,
-              to: `${to}T00:00:00Z`,
-              ...(kind === "details"
-                ? {
-                    ...(taskId ? { task_id: taskId } : {}),
-                    ...(provider ? { provider } : {}),
-                    ...(metric ? { metric } : {}),
-                  }
-                : { group_by: group }),
-              limit: "50",
-              ...(kind === "costs" && accountId
-                ? { account_id: accountId }
-                : {}),
-            };
       const result =
         kind === "details"
           ? await operationsCostApi.usageDetails(productId, environment, query)
@@ -117,12 +127,13 @@ export function OperationsRecords({
                 query,
               );
       if (request !== generation.current) return;
-      setLast(query);
+      setLast(filters.query);
       setPage(result);
-    } catch {
+    } catch (failure) {
       if (request === generation.current) {
-        setError(true);
+        setError(operationsRecordsError(failure, kind));
         setPage(null);
+        setLast(null);
       }
     } finally {
       if (request === generation.current) setBusy(false);
@@ -130,13 +141,29 @@ export function OperationsRecords({
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    void load();
+    if (!busy) void load();
   }
+
+  function invalidField(field: keyof typeof recordFieldLabels) {
+    return error?.field === field
+      ? { "aria-invalid": true, "aria-describedby": errorId }
+      : {};
+  }
+
+  function errorText(issue: OperationsRecordsError) {
+    if (issue.key === "invalidFilter") {
+      return t(issue.key, { field: t(recordFieldLabels[issue.field]) });
+    }
+    if (issue.key === "invalidRange") return t(issue.key, { days: issue.days });
+    return t(issue.key);
+  }
+
   return (
     <section className="flex min-w-0 flex-col gap-md" aria-label={t("title")}>
       <h3>{t("title")}</h3>
       <p className="text-body-small text-muted-foreground">{t("hint")}</p>
       <form
+        noValidate
         onSubmit={submit}
         className="flex min-w-0 flex-wrap items-end gap-md"
       >
@@ -146,7 +173,7 @@ export function OperationsRecords({
             value={kind}
             disabled={busy}
             onChange={(e) => {
-              setKind(e.target.value as typeof kind);
+              setKind(e.target.value as OperationsRecordsKind);
             }}
           >
             <option value="usage">{t("usage")}</option>
@@ -162,6 +189,7 @@ export function OperationsRecords({
             value={from}
             disabled={busy}
             required
+            {...invalidField("from")}
             onChange={(e) => setFrom(e.target.value)}
           />
         </label>
@@ -172,28 +200,20 @@ export function OperationsRecords({
             value={to}
             disabled={busy}
             required
+            {...invalidField("to")}
             onChange={(e) => setTo(e.target.value)}
           />
         </label>
-        {kind !== "details" ? (
+        {selectedGroup !== undefined ? (
           <label className="flex min-w-0 flex-col gap-xs">
             {t("group")}
             <NativeSelect
-              value={group}
+              value={selectedGroup}
               disabled={busy}
+              {...invalidField("group_by")}
               onChange={(e) => setGroup(e.target.value)}
             >
-              {(kind === "accountCosts"
-                ? [
-                    "day",
-                    "month",
-                    "provider",
-                    "metric",
-                    "product",
-                    "environment",
-                  ]
-                : ["day", "month", "provider", "metric"]
-              ).map((v) => (
+              {groupOptions.map((v) => (
                 <option key={v} value={v}>
                   {t(v)}
                 </option>
@@ -208,6 +228,7 @@ export function OperationsRecords({
                 value={taskId}
                 maxLength={128}
                 disabled={busy}
+                {...invalidField("task_id")}
                 onChange={(e) => setTaskId(e.target.value)}
               />
             </label>
@@ -216,6 +237,7 @@ export function OperationsRecords({
               <NativeSelect
                 value={provider}
                 disabled={busy}
+                {...invalidField("provider")}
                 onChange={(e) => setProvider(e.target.value)}
               >
                 <option value="">{t("allProviders")}</option>
@@ -229,6 +251,7 @@ export function OperationsRecords({
                 value={metric}
                 maxLength={128}
                 disabled={busy}
+                {...invalidField("metric")}
                 onChange={(e) => setMetric(e.target.value)}
               />
             </label>
@@ -241,6 +264,7 @@ export function OperationsRecords({
               value={accountId}
               disabled={busy}
               required={kind === "accountCosts"}
+              {...invalidField("account_id")}
               onChange={(e) => setAccountId(e.target.value)}
             >
               <option value="">
@@ -258,7 +282,15 @@ export function OperationsRecords({
           {busy ? t("loading") : t("query")}
         </Button>
       </form>
-      {error ? <p role="alert">{t("failed")}</p> : null}
+      {error ? (
+        <p
+          id={errorId}
+          role="alert"
+          className="text-body-small text-destructive"
+        >
+          {errorText(error)}
+        </p>
+      ) : null}
       {page ? (
         <>
           <p role="status">{!page.items.length ? t("empty") : t("pageHint")}</p>
@@ -271,8 +303,13 @@ export function OperationsRecords({
                 {"execution_id" in row ? (
                   <>
                     <p>
-                      {row.occurred_at} · {row.reporter} · {t("attempt")}:{" "}
-                      {row.attempt_index}
+                      <time dateTime={row.occurred_at}>
+                        {formatDateTime(row.occurred_at, locale, "—", {
+                          timeZone: "UTC",
+                        })}{" "}
+                        UTC
+                      </time>{" "}
+                      · {row.reporter} · {t("attempt")}: {row.attempt_index}
                     </p>
                     <p>
                       {t("task")}: {row.task_id}
@@ -347,7 +384,13 @@ export function OperationsRecords({
                       </div>
                     ))}
                     <p>
-                      {t("snapshot")}: {row.snapshot_at}
+                      {t("snapshot")}:{" "}
+                      <time dateTime={row.snapshot_at}>
+                        {formatDateTime(row.snapshot_at, locale, "—", {
+                          timeZone: "UTC",
+                        })}{" "}
+                        UTC
+                      </time>
                     </p>
                   </>
                 ) : (
