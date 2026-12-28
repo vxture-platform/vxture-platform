@@ -320,6 +320,60 @@ export class PgOperatorRepository {
       : null;
   }
 
+  /** Read presentation facts separately from the sign-in and credential projection. */
+  async getOperatorProfile(operatorId: string) {
+    const result = await this.pool.query<{
+      display_name: string;
+      phone: string | null;
+      phone_verified: boolean;
+      avatar_id: string | null;
+    }>(
+      `select account.display_name, account.phone, account.phone_verified, avatar.public_id as avatar_id
+         from admin.operator_account account
+         left join admin.operator_avatar avatar on avatar.operator_id = account.id
+        where account.id = $1 and account.status = 'active' and account.deleted_at is null`,
+      [operatorId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  async putOperatorAvatar(
+    operatorId: string,
+    contentType: string,
+    bytes: Buffer,
+  ): Promise<string | null> {
+    const result = await this.pool.query<{ public_id: string }>(
+      `insert into admin.operator_avatar (operator_id, content_type, bytes)
+       select id, $2, $3 from admin.operator_account where id = $1 and status = 'active' and deleted_at is null
+       on conflict (operator_id) do update
+             set public_id = gen_random_uuid(), content_type = excluded.content_type,
+                 bytes = excluded.bytes, updated_at = now()
+       returning public_id`,
+      [operatorId, contentType, bytes],
+    );
+    return result.rows[0]?.public_id ?? null;
+  }
+
+  async deleteOperatorAvatar(operatorId: string): Promise<void> {
+    await this.pool.query(
+      "delete from admin.operator_avatar where operator_id = $1",
+      [operatorId],
+    );
+  }
+
+  async getOperatorAvatar(publicId: string) {
+    const result = await this.pool.query<{
+      content_type: string;
+      bytes: Buffer;
+    }>(
+      `select avatar.content_type, avatar.bytes from admin.operator_avatar avatar
+         join admin.operator_account account on account.id = avatar.operator_id
+        where avatar.public_id = $1 and account.status = 'active' and account.deleted_at is null`,
+      [publicId],
+    );
+    return result.rows[0] ?? null;
+  }
+
   /** Count active (non-deleted, status='active') operators — anti-lockout guard. */
   async countActiveOperators(): Promise<number> {
     const result = await this.pool.query<{ n: number }>(

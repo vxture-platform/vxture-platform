@@ -6,7 +6,8 @@
  * Confirmed session loss clears the account shell and returns to the public home.
  */
 "use client";
-import { PhoneNumber } from "@vxture/design-system";
+import { PhoneNumber, UserAvatar } from "@vxture/design-system";
+import { downscaleImage } from "@vxture/platform-browser";
 import { formatPhoneForDisplay } from "@vxture/core-utils/phone";
 import { startSessionSync } from "@vxture/core-identity-sdk";
 import {
@@ -44,6 +45,8 @@ import {
 import { useTranslations } from "next-intl";
 import {
   fetchOperatorSelf,
+  operatorAvatarSrc,
+  saveOperatorAvatar,
   startOperatorEmailChange,
   verifyOperatorEmailChange,
   startOperatorPhoneChange,
@@ -84,7 +87,8 @@ export function OperatorAccountCenter() {
     updateMenu({
       identityKey: `workforce:${load.self.username}`,
       account: load.self.username,
-      displayName: load.self.username,
+      displayName: load.self.displayName,
+      avatarSrc: operatorAvatarSrc(load.self.avatarPath),
       phone: load.self.phone,
       email: load.self.email,
     });
@@ -158,6 +162,7 @@ export function OperatorAccountCenter() {
           key={`${section}:${load.self.username}`}
           section={section}
           self={load.self}
+          onProfileSaved={refresh}
         />
       )}
     </main>
@@ -174,12 +179,102 @@ type ContactFlow = {
   code: string;
 };
 
+function OperatorAvatarRow({
+  self,
+  onSaved,
+}: {
+  self: OperatorSelf;
+  onSaved: () => Promise<void>;
+}) {
+  const form = useTranslations("accountsForms");
+  const t = useTranslations("operatorAccount");
+  const expire = useAccountSessionExpired();
+  const input = useRef<HTMLInputElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  async function save(file: File | null) {
+    setError("");
+    if (file && file.size > 20 * 1024 * 1024) {
+      setError(form("avatar_source_too_large"));
+      return;
+    }
+    if (
+      file &&
+      !["image/png", "image/jpeg", "image/webp"].includes(file.type)
+    ) {
+      setError(form("choose_a_png_jpeg_or_webp_image_no_larger_than_1mb"));
+      return;
+    }
+    setSaving(true);
+    try {
+      const image = file ? await downscaleImage(file) : null;
+      if (image && image.size > 1048576) {
+        setError(form("choose_a_png_jpeg_or_webp_image_no_larger_than_1mb"));
+        return;
+      }
+      await saveOperatorAvatar(image);
+      await onSaved();
+    } catch (reason) {
+      if (reason instanceof OperatorUnauthenticatedError) expire();
+      else setError(t("loadFailed"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Row label={form("avatar")}>
+      <div className="flex flex-wrap items-center gap-sm">
+        <UserAvatar
+          src={operatorAvatarSrc(self.avatarPath) ?? null}
+          alt={self.displayName}
+        />
+        <Input
+          type="file"
+          ref={input}
+          hidden
+          className="hidden"
+          aria-label={form("choose_image")}
+          disabled={saving}
+          accept="image/png,image/jpeg,image/webp"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void save(file);
+          }}
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={saving}
+          onClick={() => input.current?.click()}
+        >
+          {form("choose_image")}
+        </Button>
+        {self.avatarPath && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => void save(null)}
+          >
+            {form("restore_default")}
+          </Button>
+        )}
+        {error && <span role="alert">{error}</span>}
+      </div>
+    </Row>
+  );
+}
+
 function ReadyView({
   section,
   self,
+  onProfileSaved,
 }: {
   section: "profile" | "security";
   self: OperatorSelf;
+  onProfileSaved: () => Promise<void>;
 }) {
   const t = useTranslations("operatorAccount");
   const beginCompletion = useAccountCompletion();
@@ -269,6 +364,8 @@ function ReadyView({
       {section === "profile" ? (
         <AccountSection title={t("section.account")} icon="user">
           <div>
+            <OperatorAvatarRow self={self} onSaved={onProfileSaved} />
+            <Row label={formText("name")}>{self.displayName}</Row>
             <Row label={t("field.username")}>{self.username}</Row>
             <Row label={t("field.email")}>
               <ContactValue

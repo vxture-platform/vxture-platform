@@ -9,13 +9,16 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Header,
   HttpStatus,
   Inject,
   Post,
+  Put,
   Req,
+  SetMetadata,
   UseGuards,
   Res,
 } from "@nestjs/common";
@@ -24,6 +27,7 @@ import {
   OperatorSelfService,
   type OperatorSelfView,
 } from "../oidc/operator-self.service";
+import { ACCOUNT_RAW_IMAGE } from "../accounts/accounts-origin.guard";
 import { OperatorSelfGuard } from "../authn/operator-self.guard";
 import { SID_COOKIE_NAME as SID_COOKIE } from "../authn/cookie";
 
@@ -44,6 +48,21 @@ export class OperatorSelfRouter {
   @Header("Cache-Control", "no-store")
   async getSelf(@Req() req: Request): Promise<OperatorSelfView> {
     return this.self.getSelf(operatorSid(req));
+  }
+
+  @Put("oidc/operator/self/avatar")
+  @SetMetadata(ACCOUNT_RAW_IMAGE, true)
+  @Header("Cache-Control", "no-store")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async updateAvatar(@Req() req: Request): Promise<void> {
+    await this.self.updateAvatar(operatorSid(req), req.body);
+  }
+
+  @Delete("oidc/operator/self/avatar")
+  @Header("Cache-Control", "no-store")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async restoreAvatar(@Req() req: Request): Promise<void> {
+    await this.self.restoreAvatar(operatorSid(req));
   }
 
   /** Email change — step 1: send a code to the new address. */

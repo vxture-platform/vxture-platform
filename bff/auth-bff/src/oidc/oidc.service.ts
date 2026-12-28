@@ -474,10 +474,32 @@ export class OidcService {
       if (!operator) {
         throw new UnauthorizedException("invalid_token");
       }
+      const profile = await this.operators.getOperatorProfile(id);
+      if (!profile) {
+        throw new UnauthorizedException("invalid_token");
+      }
+      const scopes = claims.scope.split(/\s+/);
+      const phone =
+        scopes.includes("phone") &&
+        client.tokenEndpointAuthMethod === "client_secret_basic" &&
+        client.allowedScopes.includes("phone")
+          ? profile.phone
+          : null;
       // Provisioning an operator does not prove control of its email address.
       return {
         sub,
-        name: operator.username,
+        name: profile.display_name.trim() || operator.username,
+        ...(profile.avatar_id && scopes.includes("profile")
+          ? {
+              picture: `${this.config.auth.OIDC_ISSUER}/avatar/oprpic_${profile.avatar_id}`,
+            }
+          : {}),
+        ...(phone
+          ? {
+              phone_number: phone,
+              phone_number_verified: profile.phone_verified === true,
+            }
+          : {}),
         ...(operator.email
           ? {
               email: operator.email,

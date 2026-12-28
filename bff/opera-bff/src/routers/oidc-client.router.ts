@@ -849,9 +849,7 @@ export function validateClientInput(
     input.realm === "workforce" &&
     (input.tokenEndpointAuthMethod === "none" ||
       input.pkceRequired === false ||
-      input.allowedScopes?.some(
-        (scope) => !["openid", "profile", "email"].includes(scope),
-      ))
+      input.allowedScopes?.some((scope) => !DEFAULT_SCOPES.includes(scope)))
   )
     throw invalidRequest(
       "VALIDATION_INVALID_VALUE",

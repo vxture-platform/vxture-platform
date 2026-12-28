@@ -1581,6 +1581,7 @@ model OperatorAccount {
   deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(6)
 
   role                OperatorRole                 @relation(fields: [roleId], references: [id])
+  avatar              OperatorAvatar?
   credential          OperatorCredential?
   mfa                 OperatorMfa?
   webauthnCredentials OperatorWebauthnCredential[]
@@ -1592,6 +1593,19 @@ model OperatorAccount {
   @@index([deletedAt], map: "idx_operator_account_deleted_at")
   @@index([sort], map: "idx_operator_account_sort")
   @@map("operator_account")
+  @@schema("admin")
+}
+
+model OperatorAvatar {
+  operatorId  String   @id @map("operator_id") @db.Uuid
+  publicId    String   @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  contentType String   @map("content_type") @db.VarChar(16)
+  bytes       Bytes
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  operator OperatorAccount @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+
+  @@map("operator_avatar")
   @@schema("admin")
 }
 

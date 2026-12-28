@@ -12,12 +12,15 @@
 import { Controller, Get, Inject, Param, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { AccountService } from "@vxture/service-account";
+import { PgOperatorRepository } from "@vxture/service-iam";
 import { stripSubPrefix } from "../oidc/oidc.service";
 
 @Controller("avatar")
 export class AvatarController {
   constructor(
     @Inject(AccountService) private readonly account: AccountService,
+    @Inject(PgOperatorRepository)
+    private readonly operators: PgOperatorRepository,
   ) {}
 
   /** GET /avatar/usr_<id>[?v=<hash>] → the user's custom avatar bytes, or 404. */
@@ -27,6 +30,22 @@ export class AvatarController {
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
+    if (sub.startsWith("oprpic_")) {
+      const id = sub.slice("oprpic_".length);
+      const avatar = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+        ? await this.operators.getOperatorAvatar(id)
+        : null;
+      res.setHeader("Cache-Control", "private, no-store");
+      if (!avatar) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader("Content-Type", avatar.content_type);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.end(avatar.bytes);
+      return;
+    }
+
     const id = stripSubPrefix(sub);
     let avatar;
     try {

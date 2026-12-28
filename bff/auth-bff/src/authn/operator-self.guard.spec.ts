@@ -7,6 +7,9 @@
  * @date 2026-11-07
  */
 import { describe, expect, it, vi } from "vitest";
+import { Reflector } from "@nestjs/core";
+import { ACCOUNT_RAW_IMAGE } from "../accounts/accounts-origin.guard";
+import { OperatorSelfRouter } from "../routers/operator-self.router";
 import { OperatorSelfGuard } from "./operator-self.guard";
 
 describe("workforce self-service guard", () => {
@@ -15,12 +18,21 @@ describe("workforce self-service guard", () => {
       vx_sid: "customer",
       vx_sid_op: "operator",
     },
+    handler: object = OperatorSelfGuard.prototype.canActivate,
   ) {
     const origin = { assertRequest: vi.fn() };
     const realms = { requireOperator: vi.fn(async () => "operator-id") };
     const req = { cookies };
-    const context = { switchToHttp: () => ({ getRequest: () => req }) };
-    const guard = new OperatorSelfGuard(origin as never, realms as never);
+    const context = {
+      getClass: () => OperatorSelfGuard,
+      getHandler: () => handler,
+      switchToHttp: () => ({ getRequest: () => req }),
+    };
+    const guard = new OperatorSelfGuard(
+      origin as never,
+      realms as never,
+      new Reflector(),
+    );
     return { origin, realms, context, guard };
   }
   it("selects only the workforce cookie", async () => {
@@ -36,6 +48,18 @@ describe("workforce self-service guard", () => {
       expect(f.realms.requireOperator).toHaveBeenCalledWith(undefined);
     },
   );
+  it("accepts raw images only on the workforce avatar upload handler", async () => {
+    const f = build(undefined, OperatorSelfRouter.prototype.updateAvatar);
+    expect(Reflect.getMetadata(ACCOUNT_RAW_IMAGE, f.context.getHandler())).toBe(
+      true,
+    );
+    await f.guard.canActivate(f.context as never);
+    expect(f.origin.assertRequest).toHaveBeenLastCalledWith(
+      expect.anything(),
+      true,
+    );
+  });
+
   it("checks origin before querying the workforce store", async () => {
     const f = build();
     f.origin.assertRequest.mockImplementationOnce(() => {

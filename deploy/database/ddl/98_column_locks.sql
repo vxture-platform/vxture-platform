@@ -573,6 +573,15 @@ GRANT UPDATE (parent_id, perm_code, perm_name, perm_name_key, perm_type, route_p
 REVOKE UPDATE ON admin.operator_account FROM platform_svc;
 GRANT UPDATE (role_id, username, email, email_verified, phone, phone_verified, display_name, status, account_type, sort, last_login_at, last_login_ip, remark, updated_by, is_customer_visible, is_workforce_visible, updated_at, deleted_at) ON admin.operator_account TO platform_svc;
 
+-- admin.operator_avatar  [anchor: operator_id]
+REVOKE ALL ON admin.operator_avatar FROM PUBLIC, reporting_ro, svc_admin_bff,
+    svc_console_bff, svc_opera_bff, svc_platform_api;
+REVOKE UPDATE ON admin.operator_avatar FROM platform_svc;
+REVOKE UPDATE ON admin.operator_avatar FROM svc_auth_bff;
+GRANT SELECT, INSERT, DELETE ON admin.operator_avatar TO svc_auth_bff, platform_svc;
+GRANT UPDATE (public_id, content_type, bytes, updated_at) ON admin.operator_avatar TO platform_svc;
+GRANT UPDATE (public_id, content_type, bytes, updated_at) ON admin.operator_avatar TO svc_auth_bff;
+
 -- admin.operator_credential  [anchor: operator_id, created_at]
 REVOKE UPDATE ON admin.operator_credential FROM platform_svc;
 GRANT UPDATE (password_hash, password_changed_at, force_password_change, failed_attempts, locked_until, updated_at) ON admin.operator_credential TO platform_svc;

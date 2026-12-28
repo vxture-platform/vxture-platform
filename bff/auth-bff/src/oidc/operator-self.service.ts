@@ -20,6 +20,7 @@ import {
 } from "@nestjs/common";
 import { randomInt, randomUUID } from "node:crypto";
 import { PgOperatorRepository } from "@vxture/service-iam";
+import { AVATAR_MAX_BYTES, sniffImageType } from "@vxture/service-account";
 import { MailService } from "@vxture/service-mail";
 import { PhoneCodeService } from "@vxture/service-sms";
 import { RedisService } from "../redis/redis.service";
@@ -49,6 +50,8 @@ function maskPhone(phone: string): string {
 
 export interface OperatorSelfView {
   username: string;
+  displayName: string;
+  avatarPath: string | null;
   email: string | null;
   emailVerified: boolean;
   phone: string | null;
@@ -89,13 +92,18 @@ export class OperatorSelfService {
   /** Read the authenticated operator's own account view (no secret material). */
   async getSelf(sid: string | undefined): Promise<OperatorSelfView> {
     const operatorId = await this.resolveOperatorId(sid);
-    const [view, mfaCtx] = await Promise.all([
+    const [view, profile, mfaCtx] = await Promise.all([
       this.operators.getOperatorAdminView(operatorId),
+      this.operators.getOperatorProfile(operatorId),
       this.operators.getMfaContext(operatorId),
     ]);
     if (!view) throw new UnauthorizedException("operator_session_required");
     return {
       username: view.username,
+      displayName: profile?.display_name.trim() || view.username,
+      avatarPath: profile?.avatar_id
+        ? `/avatar/oprpic_${profile.avatar_id}`
+        : null,
       email: view.email,
       emailVerified: view.emailVerified,
       phone: view.phone,
@@ -103,6 +111,30 @@ export class OperatorSelfService {
       role: view.roleCode,
       mfaTotpEnabled: mfaCtx?.totpEnabled === true,
     };
+  }
+
+  async updateAvatar(sid: string | undefined, body: unknown): Promise<void> {
+    const operatorId = await this.resolveOperatorId(sid);
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      throw new BadRequestException("empty_body");
+    }
+    if (body.length > AVATAR_MAX_BYTES) {
+      throw new BadRequestException("too_large");
+    }
+    const contentType = sniffImageType(body);
+    if (!contentType) {
+      throw new BadRequestException("unsupported_image");
+    }
+    if (
+      !(await this.operators.putOperatorAvatar(operatorId, contentType, body))
+    ) {
+      throw new UnauthorizedException("operator_session_required");
+    }
+  }
+
+  async restoreAvatar(sid: string | undefined): Promise<void> {
+    const operatorId = await this.resolveOperatorId(sid);
+    await this.operators.deleteOperatorAvatar(operatorId);
   }
 
   /**
