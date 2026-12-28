@@ -1708,7 +1708,7 @@ if (process.argv[2] === "--seed-catalog") {
       );
       const workflow = read(".github/workflows/db-init.yml");
       await t.test(
-        "N05 and all N08 actions carry the reviewed scope through production approval",
+        "N05, N08 and N09 actions carry the reviewed scope through production approval",
         () => {
           const planJob = workflow.match(
             /^  cutover-plan:\n([\s\S]*?)(?=^  db-init:)/m,
@@ -1716,13 +1716,14 @@ if (process.argv[2] === "--seed-catalog") {
           const productionJob = workflow.match(/^  db-init:\n([\s\S]+)$/m)?.[1];
           assert.ok(planJob && productionJob);
           const actions =
-            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover' \|\| inputs\.action == 'n08-notice-mirror-cutover'/;
+            /inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover' \|\| inputs\.action == 'n08-notice-mirror-cutover' \|\| inputs\.action == 'n09-workforce-avatar-cutover'/;
           const scope =
-            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n08-notice-mirror-cutover' && 'operator-notice-mirror-outbox' \|\| inputs\.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' \|\| inputs\.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' \|\| inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
+            /N05_CUTOVER_SCOPE: \$\{\{ inputs\.action == 'n09-workforce-avatar-cutover' && 'workforce-avatar' \|\| inputs\.action == 'n08-notice-mirror-cutover' && 'operator-notice-mirror-outbox' \|\| inputs\.action == 'n08-rollup-cutover' && 'usage-rollup-heartbeat' \|\| inputs\.action == 'n08-auth-cutover' && 'auth-operations-role-boundary' \|\| inputs\.action == 'n08-cutover' && 'bounded-payment-and-rollup-roles' \|\| inputs\.n05_cutover_scope \}\}/;
           assert.match(workflow, /^          - n08-cutover$/m);
           assert.match(workflow, /^          - n08-auth-cutover$/m);
           assert.match(workflow, /^          - n08-rollup-cutover$/m);
           assert.match(workflow, /^          - n08-notice-mirror-cutover$/m);
+          assert.match(workflow, /^          - n09-workforce-avatar-cutover$/m);
           for (const legacyScope of [
             "cancellation-settlement",
             "operator-renewal",
@@ -1742,26 +1743,30 @@ if (process.argv[2] === "--seed-catalog") {
             planJob,
             /n08-notice-mirror-cutover:operator-notice-mirror-outbox/,
           );
+          assert.match(
+            planJob,
+            /n09-workforce-avatar-cutover:workforce-avatar/,
+          );
           assert.match(planJob, scope);
           assert.match(planJob, /28e-n05-cutover\.sh --plan/);
           assert.doesNotMatch(planJob, /environment:|via SSH|systemd-run/);
           assert.match(productionJob, /needs: cutover-plan/);
           assert.match(
             productionJob,
-            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover' \|\| inputs\.action == 'n08-notice-mirror-cutover'\) && needs\.cutover-plan\.result == 'success'/,
+            /\(inputs\.action == 'n05-cutover' \|\| inputs\.action == 'n08-cutover' \|\| inputs\.action == 'n08-auth-cutover' \|\| inputs\.action == 'n08-rollup-cutover' \|\| inputs\.action == 'n08-notice-mirror-cutover' \|\| inputs\.action == 'n09-workforce-avatar-cutover'\) && needs\.cutover-plan\.result == 'success'/,
           );
           assert.match(productionJob, /environment: production/);
           assert.match(
             productionJob,
-            /n08-notice-mirror-cutover'\) && github\.sha/,
+            /n09-workforce-avatar-cutover'\) && github\.sha/,
           );
           assert.match(
             productionJob,
-            /n08-notice-mirror-cutover\|migrate-seed/,
+            /n09-workforce-avatar-cutover\|migrate-seed/,
           );
           assert.match(
             productionJob,
-            /\|\| \[ \"\$DB_ACTION\" = n08-notice-mirror-cutover \]; then/,
+            /\|\| \[ \"\$DB_ACTION\" = n09-workforce-avatar-cutover \]; then/,
           );
           assert.match(productionJob, scope);
           assert.match(productionJob, /envs:[^\n]*,N05_CUTOVER_SCOPE,/);
@@ -2174,6 +2179,232 @@ if (process.argv[2] === "--seed-catalog") {
         );
       } finally {
         ok(docker(["rm", "-f", "-v", containerId]));
+      }
+    },
+  );
+
+  test(
+    "N09 workforce avatar cutover rehearses the approved table and grants",
+    { timeout: 120000 },
+    async (t) => {
+      const migrationName = "2027-01-20-workforce-avatar.sql";
+      const plan = ok(
+        command(
+          bash,
+          ["deploy/scripts/28d-apply-migrations.sh", "--plan"],
+          undefined,
+          20000,
+          {
+            MIGRATE_FROM: migrationName,
+            MIGRATE_UNTIL: migrationName,
+            MIGRATE_TIMEOUT_SECONDS: "60",
+            MIGRATE_RUN_TIMEOUT_SECONDS: "180",
+          },
+        ),
+      );
+      assert.match(plan, /^MIGRATION_SELECTED_COUNT=1$/m);
+      const planHash = plan.match(
+        /^MIGRATION_PLAN_SHA256=([a-f0-9]{64})$/m,
+      )?.[1];
+      assert.ok(planHash);
+      const planGate = (hash) =>
+        command(
+          bash,
+          ["deploy/scripts/28e-n05-cutover.sh", "--plan"],
+          undefined,
+          20000,
+          {
+            N05_CUTOVER_SCOPE: "workforce-avatar",
+            MIGRATE_TARGET_SHA256: "a".repeat(64),
+            MIGRATE_PLAN_SHA256: hash,
+          },
+        );
+      assert.match(
+        ok(planGate(planHash)),
+        /^N09_MIGRATION_FILE=2027-01-20-workforce-avatar\.sql$/m,
+      );
+      assert.match(planGate("b".repeat(64)).stderr, /plan hash changed/);
+
+      const script = read("deploy/scripts/28e-n05-cutover.sh").replaceAll(
+        "\r\n",
+        "\n",
+      );
+      const verification = script.match(
+        /^  save verify\.sql <<'AVATAR_VERIFY_SQL'\n([\s\S]*?)^AVATAR_VERIFY_SQL$/m,
+      )?.[1];
+      const counts = script.match(
+        /^save count\.sql <<'SQL'\n([\s\S]*?)^SQL$/m,
+      )?.[1];
+      const target = script.match(
+        /^save target\.sql <<'SQL'\n([\s\S]*?)^SQL$/m,
+      )?.[1];
+      assert.ok(verification && counts && target);
+      const migration = read("deploy/database/migrations/" + migrationName);
+      const live = "vxturestudio_platform_main";
+      const restored = "workforce_avatar_restore";
+      const asOwner = (db, input, extra) =>
+        sql(db, "SET ROLE avatar_fixture_owner;\n" + input, extra);
+      const containerId = ok(
+        docker([
+          "run",
+          "--detach",
+          "--rm",
+          "--pull=never",
+          "--network",
+          "none",
+          "--name",
+          container,
+          "--label",
+          `codex.run=${runId}`,
+          "--env",
+          "POSTGRES_HOST_AUTH_METHOD=trust",
+          "postgres:18-alpine",
+        ]),
+      );
+      try {
+        for (let attempt = 0; ; attempt++) {
+          if (
+            docker([
+              "exec",
+              container,
+              "pg_isready",
+              "-h",
+              "127.0.0.1",
+              "-U",
+              "postgres",
+            ]).status === 0
+          )
+            break;
+          assert.ok(attempt < 40, "isolated PostgreSQL did not start");
+          await setTimeout(250);
+        }
+        ok(
+          sql(
+            "postgres",
+            `
+          CREATE ROLE avatar_fixture_owner IN ROLE pg_read_all_stats;
+          CREATE ROLE platform_svc;
+          CREATE ROLE svc_auth_bff;
+          CREATE ROLE svc_admin_bff;
+          CREATE ROLE svc_console_bff;
+          CREATE ROLE svc_opera_bff;
+          CREATE ROLE svc_platform_api;
+          CREATE ROLE reporting_ro;
+          CREATE DATABASE ${live} OWNER avatar_fixture_owner;
+          CREATE DATABASE ${restored} OWNER avatar_fixture_owner;
+        `,
+          ),
+        );
+        ok(
+          asOwner(
+            live,
+            `
+          CREATE SCHEMA admin;
+          GRANT USAGE ON SCHEMA admin TO platform_svc, svc_auth_bff, reporting_ro;
+          ALTER DEFAULT PRIVILEGES IN SCHEMA admin
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO platform_svc, svc_auth_bff, svc_admin_bff, svc_console_bff;
+          ALTER DEFAULT PRIVILEGES IN SCHEMA admin GRANT SELECT ON TABLES TO reporting_ro;
+          CREATE TABLE admin.operator_account (id uuid PRIMARY KEY, display_name text NOT NULL);
+          INSERT INTO admin.operator_account VALUES ('${id(901)}','Existing workforce profile');
+          CREATE TABLE public.vx_ddl_baseline (id integer PRIMARY KEY, ddl_hash text NOT NULL);
+          INSERT INTO public.vx_ddl_baseline VALUES (1,'f03040fd75fdbe2d583c8dc56d90222c');
+        `,
+          ),
+        );
+        const fingerprint = ok(asOwner(live, identitySql));
+        const targetArgs = [
+          "-v",
+          `target=${fingerprint}`,
+          "-v",
+          "scope=workforce-avatar",
+        ];
+        ok(asOwner(live, target, targetArgs));
+        assert.notEqual(
+          asOwner(
+            live,
+            "BEGIN;\nUPDATE public.vx_ddl_baseline SET ddl_hash='stale';\n" +
+              target,
+            targetArgs,
+          ).status,
+          0,
+        );
+        const before = ok(asOwner(live, counts));
+        const dump = ok(
+          docker(["exec", container, "pg_dump", "-U", "postgres", "-d", live]),
+        );
+        ok(sql(restored, dump));
+        assert.equal(ok(asOwner(restored, counts)), before);
+        ok(asOwner(restored, migration));
+        const rehearsed = ok(asOwner(restored, verification));
+        assert.match(rehearsed, /^N09_AVATAR_CATALOG=\[/m);
+        assert.match(rehearsed, /^N09_SCHEMA_AND_ACL_OK$/m);
+
+        ok(asOwner(live, migration));
+        assert.equal(ok(asOwner(live, verification)), rehearsed);
+        assert.equal(
+          ok(asOwner(live, counts))
+            .split("\n")
+            .filter((line) => line !== "admin.operator_avatar|0")
+            .join("\n"),
+          before,
+        );
+        assert.equal(
+          ok(asOwner(live, "SELECT display_name FROM admin.operator_account;")),
+          "Existing workforce profile",
+        );
+        assert.notEqual(asOwner(live, target, targetArgs).status, 0);
+
+        const drift = [
+          [
+            "ALTER TABLE admin.operator_avatar DROP CONSTRAINT operator_avatar_operator_id_fkey;",
+            "N09_AVATAR_CONSTRAINT_MISMATCH",
+          ],
+          [
+            "GRANT SELECT ON admin.operator_avatar TO PUBLIC;",
+            "N09_AVATAR_UNEXPECTED_GRANT",
+          ],
+          [
+            "GRANT SELECT ON admin.operator_avatar TO svc_opera_bff;",
+            "N09_AVATAR_UNEXPECTED_GRANT",
+          ],
+          [
+            "GRANT UPDATE (operator_id) ON admin.operator_avatar TO svc_auth_bff;",
+            "N09_AVATAR_COLUMN_ACL_MISMATCH",
+          ],
+          [
+            "REVOKE UPDATE (bytes) ON admin.operator_avatar FROM svc_auth_bff;",
+            "N09_AVATAR_COLUMN_ACL_MISMATCH",
+          ],
+          [
+            "GRANT UPDATE ON admin.operator_avatar TO platform_svc;",
+            "N09_AVATAR_TABLE_ACL_MISMATCH",
+          ],
+          [
+            `INSERT INTO admin.operator_avatar(operator_id,content_type,bytes) VALUES ('${id(901)}','image/png',decode('01','hex'));`,
+            "N09_AVATAR_SCHEMA_MISMATCH",
+          ],
+        ];
+        for (const [change, error] of drift) {
+          const result = asOwner(
+            live,
+            verification.replace("BEGIN READ ONLY;", `BEGIN;\n${change}`),
+          );
+          assert.notEqual(result.status, 0);
+          assert.match(result.stderr, new RegExp(error));
+        }
+
+        assert.equal(ok(asOwner(live, verification)), rehearsed);
+        t.diagnostic(
+          "N09_AVATAR_REHEARSAL=1;EXISTING_TABLES_UNCHANGED=1;EMPTY_AVATAR_TABLES=2;DRIFT_CASES=" +
+            drift.length,
+        );
+      } finally {
+        const info = JSON.parse(ok(docker(["inspect", containerId])))[0];
+        assert.equal(info.Id, containerId);
+        assert.equal(info.Name, `/${container}`);
+        assert.equal(info.Config.Labels["codex.run"], runId);
+        assert.equal(info.HostConfig.NetworkMode, "none");
+        ok(docker(["stop", "-t", "3", containerId]));
       }
     },
   );

@@ -45,6 +45,11 @@ case "$scope" in
     migration=2027-01-19-operator-notice-mirror-outbox.sql
     added_relation=support.operator_mirror_outbox
     ;;
+  workforce-avatar)
+    batch=N09
+    migration=2027-01-20-workforce-avatar.sql
+    added_relation=admin.operator_avatar
+    ;;
   *) fail 'unknown cutover scope' ;;
 esac
 cutover="${batch,,}-cutover"
@@ -210,6 +215,11 @@ SELECT 1 / CASE WHEN current_database()='vxturestudio_platform_main'
      AND to_regclass('support.inbox_messages') IS NOT NULL
      AND to_regclass('support.operator_mirror_outbox') IS NULL
      AND has_schema_privilege(current_user,to_regnamespace('support'),'CREATE')
+   WHEN 'workforce-avatar' THEN NOT pg_is_in_recovery()
+     AND to_regclass('admin.operator_account') IS NOT NULL
+     AND to_regclass('admin.operator_avatar') IS NULL
+     AND has_schema_privilege(current_user,to_regnamespace('admin'),'CREATE')
+     AND has_table_privilege(current_user,to_regclass('admin.operator_account'),'REFERENCES')
    ELSE false
  END
  THEN 1 ELSE 0 END AS target_ok \gset
@@ -217,6 +227,11 @@ SELECT :'scope'='auth-operations-role-boundary' AS check_auth_baseline \gset
 \if :check_auth_baseline
   SELECT 1 / CASE WHEN (SELECT ddl_hash FROM public.vx_ddl_baseline WHERE id=1)='ccad5de1a40fb24f64f25224917951da'
     THEN 1 ELSE 0 END AS auth_baseline_ok \gset
+\endif
+SELECT :'scope'='workforce-avatar' AS check_avatar_baseline \gset
+\if :check_avatar_baseline
+  SELECT 1 / CASE WHEN (SELECT ddl_hash FROM public.vx_ddl_baseline WHERE id=1)='f03040fd75fdbe2d583c8dc56d90222c'
+    THEN 1 ELSE 0 END AS avatar_baseline_ok \gset
 \endif
 SQL
 
@@ -289,6 +304,12 @@ SELECT :'scope'='usage-rollup-heartbeat' AS capture_rollup \gset
 SELECT :'scope'='operator-notice-mirror-outbox' AS capture_mirror_owner \gset
 \if :capture_mirror_owner
   \o /evidence/mirror-owner.sql
+  SELECT format('SET ROLE %I;',current_user);
+  \o
+\endif
+SELECT :'scope'='workforce-avatar' AS capture_avatar_owner \gset
+\if :capture_avatar_owner
+  \o /evidence/avatar-owner.sql
   SELECT format('SET ROLE %I;',current_user);
   \o
 \endif
@@ -697,6 +718,107 @@ SELECT 'N08_MIRROR_CATALOG=' || jsonb_agg(entry ORDER BY entry::text COLLATE "C"
 SELECT 'N08_SCHEMA_AND_ACL_OK';
 ROLLBACK;
 MIRROR_VERIFY_SQL
+elif [[ "$scope" == workforce-avatar ]]; then
+  save rehearsal.sql < "$SCRIPT_DIR/../database/migrations/$migration"
+  save verify.sql <<'AVATAR_VERIFY_SQL'
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+DO $verify$
+DECLARE
+  relation regclass := 'admin.operator_avatar'::regclass;
+  checked_role text;
+  can_manage boolean;
+  col text;
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_class WHERE oid=relation AND relkind='r' AND relpersistence='p'
+      AND relowner=current_user::regrole AND NOT relrowsecurity)
+     OR (SELECT array_agg(attname::text ORDER BY attnum) FROM pg_attribute
+           WHERE attrelid=relation AND attnum>0 AND NOT attisdropped AND attnotnull)
+          IS DISTINCT FROM ARRAY['operator_id','public_id','content_type','bytes','updated_at']
+     OR EXISTS (SELECT FROM admin.operator_avatar) THEN
+    RAISE EXCEPTION 'N09_AVATAR_SCHEMA_MISMATCH';
+  END IF;
+
+  IF (SELECT count(*) FROM pg_index WHERE indrelid=relation) <> 2
+     OR EXISTS (SELECT FROM pg_index WHERE indrelid=relation AND (NOT indisvalid OR NOT indisready))
+     OR (SELECT count(*) FROM pg_constraint WHERE conrelid=relation AND contype IN ('p','u','f','c') AND convalidated) <> 5
+     OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=relation AND contype='p'
+          AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (operator_id)')
+     OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=relation AND contype='u'
+          AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (public_id)')
+     OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=relation AND contype='f'
+          AND convalidated AND pg_get_constraintdef(oid)=
+            'FOREIGN KEY (operator_id) REFERENCES admin.operator_account(id) ON DELETE CASCADE') THEN
+    RAISE EXCEPTION 'N09_AVATAR_CONSTRAINT_MISMATCH';
+  END IF;
+
+  IF EXISTS (
+    SELECT FROM (
+      SELECT acl.* FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl WHERE c.oid=relation
+      UNION ALL
+      SELECT acl.* FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) acl
+        WHERE a.attrelid=relation AND a.attnum>0 AND NOT a.attisdropped
+    ) grants LEFT JOIN pg_roles r ON r.oid=grants.grantee
+    WHERE grants.grantee<>current_user::regrole AND (grants.is_grantable
+      OR grants.grantor<>current_user::regrole
+      OR coalesce(r.rolname,'PUBLIC') NOT IN ('svc_auth_bff','platform_svc'))
+  ) THEN
+    RAISE EXCEPTION 'N09_AVATAR_UNEXPECTED_GRANT';
+  END IF;
+
+  FOREACH checked_role IN ARRAY ARRAY['svc_auth_bff','platform_svc','reporting_ro',
+      'svc_admin_bff','svc_console_bff','svc_opera_bff','svc_platform_api'] LOOP
+    can_manage := checked_role IN ('svc_auth_bff','platform_svc');
+    IF (can_manage AND NOT has_schema_privilege(checked_role,'admin','USAGE'))
+       OR has_table_privilege(checked_role,relation,'SELECT') <> can_manage
+       OR has_table_privilege(checked_role,relation,'INSERT') <> can_manage
+       OR has_table_privilege(checked_role,relation,'DELETE') <> can_manage
+       OR has_table_privilege(checked_role,relation,'UPDATE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') THEN
+      RAISE EXCEPTION 'N09_AVATAR_TABLE_ACL_MISMATCH role=%', checked_role;
+    END IF;
+    FOR col IN SELECT attname::text FROM pg_attribute WHERE attrelid=relation AND attnum>0 AND NOT attisdropped LOOP
+      IF has_column_privilege(checked_role,relation,col,'SELECT') <> can_manage
+         OR has_column_privilege(checked_role,relation,col,'INSERT') <> can_manage
+         OR has_column_privilege(checked_role,relation,col,'UPDATE') <> (can_manage AND col<>'operator_id')
+         OR has_column_privilege(checked_role,relation,col,'REFERENCES') THEN
+        RAISE EXCEPTION 'N09_AVATAR_COLUMN_ACL_MISMATCH role=% column=%', checked_role, col;
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$verify$;
+
+-- Use stable names so the restore catalog and live catalog can be compared.
+WITH target AS (SELECT 'admin.operator_avatar'::regclass AS relation), grants AS (
+  SELECT NULL::name AS column_name, acl.* FROM pg_class c JOIN target ON c.oid=target.relation
+    CROSS JOIN LATERAL aclexplode(c.relacl) acl
+  UNION ALL
+  SELECT a.attname, acl.* FROM pg_attribute a JOIN target ON a.attrelid=target.relation
+    CROSS JOIN LATERAL aclexplode(a.attacl) acl WHERE a.attnum>0 AND NOT a.attisdropped
+), entries AS (
+  SELECT jsonb_build_array('table',pg_get_userbyid(c.relowner)) AS entry
+    FROM pg_class c, target WHERE c.oid=target.relation
+  UNION ALL
+  SELECT jsonb_build_array('column',a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),
+      a.attnotnull,pg_get_expr(d.adbin,d.adrelid))
+    FROM pg_attribute a JOIN target ON a.attrelid=target.relation
+    LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+    WHERE a.attnum>0 AND NOT a.attisdropped
+  UNION ALL
+  SELECT jsonb_build_array('constraint',c.conname,pg_get_constraintdef(c.oid))
+    FROM pg_constraint c, target WHERE c.conrelid=target.relation
+  UNION ALL
+  SELECT jsonb_build_array('index',pg_get_indexdef(i.indexrelid))
+    FROM pg_index i, target WHERE i.indrelid=target.relation
+  UNION ALL
+  SELECT jsonb_build_array('grant',column_name,pg_get_userbyid(grantor),
+      coalesce(r.rolname,'PUBLIC'),privilege_type,is_grantable)
+    FROM grants LEFT JOIN pg_roles r ON r.oid=grants.grantee
+)
+SELECT 'N09_AVATAR_CATALOG=' || jsonb_agg(entry ORDER BY entry::text COLLATE "C")::text FROM entries;
+SELECT 'N09_SCHEMA_AND_ACL_OK';
+ROLLBACK;
+AVATAR_VERIFY_SQL
 else
   save verify.sql <<'SQL'
 BEGIN READ ONLY;
@@ -830,6 +952,15 @@ elif [[ "$scope" == operator-notice-mirror-outbox ]]; then
   restore_psql -f /evidence/count.sql | awk -v added="$added_relation" '$0 != (added "|0")' | save rehearsed-counts.txt
   sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/rehearsed-counts.txt" ||
     fail 'notice mirror rehearsal changed existing table counts'
+elif [[ "$scope" == workforce-avatar ]]; then
+  if ! {
+    restore_psql -f /evidence/avatar-owner.sql -f /evidence/rehearsal.sql -f /evidence/verify.sql
+  } 2>&1 | save rehearsal.log; then fail 'workforce avatar migration rehearsal failed'; fi
+  sudo -n grep -Fxq 'N09_SCHEMA_AND_ACL_OK' "$evidence/rehearsal.log"
+  sudo -n grep '^N09_AVATAR_CATALOG=' "$evidence/rehearsal.log" | save rehearsed-avatar-catalog.txt
+  restore_psql -f /evidence/count.sql | awk -v added="$added_relation" '$0 != (added "|0")' | save rehearsed-counts.txt
+  sudo -n cmp -s "$evidence/source-counts.txt" "$evidence/rehearsed-counts.txt" ||
+    fail 'workforce avatar rehearsal changed existing table counts'
 fi
 printf 'BACKUP_SHA256=%s\n' "$MIGRATE_BACKUP_SHA256" | save restore-receipt.txt
 printf '%s_RESTORE_VERIFIED_TABLES=%s\n' "$batch" "$(sudo -n awk 'END {print NR}' "$evidence/restored-counts.txt")"
@@ -864,6 +995,10 @@ elif [[ "$scope" == operator-notice-mirror-outbox ]]; then
   sudo -n grep '^N08_MIRROR_CATALOG=' "$evidence/verification.log" | save installed-mirror-catalog.txt
   sudo -n cmp -s "$evidence/rehearsed-mirror-catalog.txt" "$evidence/installed-mirror-catalog.txt" ||
     fail 'production notice mirror catalog differs from the reviewed replay'
+elif [[ "$scope" == workforce-avatar ]]; then
+  sudo -n grep '^N09_AVATAR_CATALOG=' "$evidence/verification.log" | save installed-avatar-catalog.txt
+  sudo -n cmp -s "$evidence/rehearsed-avatar-catalog.txt" "$evidence/installed-avatar-catalog.txt" ||
+    fail 'production workforce avatar catalog differs from the reviewed replay'
 fi
 sudo -n cat "$evidence/count.sql" | production_sql 2>&1 |
   awk -v added="$added_relation" '!/^NOTICE:/ && (!length(added) || $0 != (added "|0"))' | save after-counts.txt
