@@ -21,17 +21,17 @@ import {
   ShellHeader,
 } from "@vxture/design-system";
 import { formatPhoneForDisplay } from "@vxture/core-utils/phone";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocale as useNextIntlLocale, useTranslations } from "next-intl";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Icon,
   ShellFullscreenToggle,
   ShellIconGroup,
   ShellLocaleSwitcher,
-  ShellPanelSlots,
+  ShellPanelRow,
   ShellPreferencePanel,
   ShellThemeToggle,
   ShellUserMenu,
@@ -228,84 +228,37 @@ function HeaderNavChildRow({ child }: { child: HeaderNavChild }) {
   );
 }
 
-/**
- * A first-level entry that owns a second level. Opens on hover (marketing
- * convention) and on click/keyboard through the Radix trigger, so it stays
- * reachable without a pointer.
- */
+/** A first-level navigation item with a nonmodal panel of links. */
 function HeaderNavMenu({ item }: { item: HeaderNavItem }) {
   const t = useTranslations("layout.header");
   const [open, setOpen] = useState(false);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearCloseTimer = useCallback(() => {
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  }, []);
-
-  const openNow = useCallback(() => {
-    clearCloseTimer();
-    setOpen(true);
-  }, [clearCloseTimer]);
-
-  const closeSoon = useCallback(() => {
-    clearCloseTimer();
-    closeTimerRef.current = setTimeout(
-      () => setOpen(false),
-      NAV_MENU_CLOSE_DELAY_MS,
-    );
-  }, [clearCloseTimer]);
-
-  useEffect(() => clearCloseTimer, [clearCloseTimer]);
 
   return (
-    <div
-      className="relative"
-      onPointerEnter={openNow}
-      onPointerLeave={closeSoon}
-    >
-      {/* modal={false}: this is a marketing menu, it must not lock page scroll. */}
-      <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
-        <DropdownMenuTrigger
-          aria-label={t("productsMenu.openLabel")}
-          className={`${NAV_INTERACTIVE_CLASS} cursor-pointer bg-transparent`}
-        >
-          {t(item.labelKey)}
-          <Icon
-            name="chevron-down"
-            className={`h-4 w-4 transition-transform duration-200 ${
-              open ? "rotate-180" : ""
-            }`}
-          />
-        </DropdownMenuTrigger>
-        {/*
-         * onCloseAutoFocus 必须挡掉。Radix 的 DropdownMenu 是**键盘菜单**语义，
-         * 关闭时会把焦点还给 trigger；hover 菜单里这一下会让 trigger 重新拿到
-         * 焦点，进而把面板二次弹开——症状正是「一次查看弹两次，必须点别处才收」。
-         *
-         * 打开侧不需要对称处理：Radix 判断出是指针触发时本就不会自动聚焦面板
-         * （实测悬停后 activeElement 仍是 body），而 onOpenAutoFocus 根本不在
-         * DropdownMenu 的 props 里——它属于 Popover / Dialog。
-         *
-         * 键盘可达性不受影响：trigger 是真 button，Enter/Space 照常开合；
-         * 面板里的项是原生 <a>，Tab 能逐个走到。
-         */}
-        <DropdownMenuContent
-          align="start"
-          sideOffset={12}
-          className="w-96 p-2"
-          onCloseAutoFocus={(event) => event.preventDefault()}
-          onPointerEnter={openNow}
-          onPointerLeave={closeSoon}
-        >
-          {(item.children ?? []).map((child) => (
-            <HeaderNavChildRow key={child.key} child={child} />
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        openOnHover
+        delay={0}
+        closeDelay={NAV_MENU_CLOSE_DELAY_MS}
+        aria-label={t("productsMenu.openLabel")}
+        className={`${NAV_INTERACTIVE_CLASS} cursor-pointer bg-transparent`}
+      >
+        {t(item.labelKey)}
+        <Icon
+          name="chevron-down"
+          className={`h-4 w-4 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+        />
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={12}
+        className="w-96 p-2"
+        initialFocus={(interaction) => interaction === "keyboard"}
+      >
+        {(item.children ?? []).map((child) => (
+          <HeaderNavChildRow key={child.key} child={child} />
+        ))}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -428,28 +381,20 @@ function UserMenu({
           : {}),
       }}
       extras={
-        <ShellPanelSlots
-          label={t("slots.title")}
-          leadIcon="medal"
-          lead="row"
-          slots={[
-            {
-              key: "personal",
-              icon: "user",
-              label: t("badges.personal"),
-              earned: hasPersonalVerification(user),
-            },
-            {
-              key: "organization",
-              icon: "buildings",
-              label: t("badges.organization"),
-              earned: hasOrganizationVerification(user),
-            },
-            // 等级体系尚未产出真实数据，槽位保留但不点亮——与 console 同判。
-            { key: "level", icon: "star", label: t("slots.locked") },
-            { key: "slot-4", icon: "medal", label: t("slots.locked") },
-          ]}
-        />
+        <>
+          <ShellPanelRow
+            icon="user"
+            label={t("badges.personal")}
+            trailingIcon={hasPersonalVerification(user) ? "check" : undefined}
+          />
+          <ShellPanelRow
+            icon="buildings"
+            label={t("badges.organization")}
+            trailingIcon={
+              hasOrganizationVerification(user) ? "check" : undefined
+            }
+          />
+        </>
       }
       links={[
         {

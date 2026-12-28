@@ -14,10 +14,11 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -361,70 +362,65 @@ export function UsageMeteringPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-usage-page"
-        header={
-          <PageHeader
-            icon="graph"
-            eyebrow="订阅交易"
-            title="用量计费"
-            description="运营侧查看租户、订阅、产品能力维度的计量消耗、配额使用率和超额风险。"
+      <ViewLayout className="w-full vx-usage-page">
+        <PageHeader
+          icon="graph"
+          eyebrow="订阅交易"
+          title="用量计费"
+          description="运营侧查看租户、订阅、产品能力维度的计量消耗、配额使用率和超额风险。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="用量计费统计"
+            items={[
+              {
+                id: "records",
+                help: "当前筛选条件下的用量计量记录条数。",
+                icon: "graph",
+                label: "计量记录",
+                value: formatNumber(records.length),
+                tags: [`筛选 ${formatNumber(filteredRecords.length)}`],
+              },
+              {
+                id: "total-used",
+                help: "这些记录的用量合计，单位随计量项。",
+                icon: "chart-bar",
+                label: "总消耗",
+                value: formatNumber(totalUsed),
+                tags: [`计量项 ${formatNumber(records.length)}`],
+                tone: "success",
+              },
+              {
+                id: "near-limit",
+                help: "用量风险为警告的记录，接近配额上限。",
+                icon: "clock",
+                label: "接近上限",
+                value: formatNumber(warningCount),
+                tags: [">=85%"],
+                tone: warningCount ? "warning" : "success",
+              },
+              {
+                id: "over-limit",
+                help: "用量风险为危险或异常的记录，含已超额。",
+                icon: "warning",
+                label: "超额异常",
+                value: formatNumber(dangerCount),
+                tags: [">100% / 异常"],
+                tone: dangerCount ? "danger" : "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="用量计费统计"
-              items={[
-                {
-                  id: "records",
-                  help: "当前筛选条件下的用量计量记录条数。",
-                  icon: "graph",
-                  label: "计量记录",
-                  value: formatNumber(records.length),
-                  tags: [`筛选 ${formatNumber(filteredRecords.length)}`],
-                },
-                {
-                  id: "total-used",
-                  help: "这些记录的用量合计，单位随计量项。",
-                  icon: "chart-bar",
-                  label: "总消耗",
-                  value: formatNumber(totalUsed),
-                  tags: [`计量项 ${formatNumber(records.length)}`],
-                  tone: "success",
-                },
-                {
-                  id: "near-limit",
-                  help: "用量风险为警告的记录，接近配额上限。",
-                  icon: "clock",
-                  label: "接近上限",
-                  value: formatNumber(warningCount),
-                  tags: [">=85%"],
-                  tone: warningCount ? "warning" : "success",
-                },
-                {
-                  id: "over-limit",
-                  help: "用量风险为危险或异常的记录，含已超额。",
-                  icon: "warning",
-                  label: "超额异常",
-                  value: formatNumber(dangerCount),
-                  tags: [">100% / 异常"],
-                  tone: dangerCount ? "danger" : "success",
-                },
-              ]}
+          {recordsTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前用量列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标记录，请尝试缩小筛选范围（如按风险、产品类型、周期等）重新查询。"
             />
-            {recordsTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前用量列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标记录，请尝试缩小筛选范围（如按风险、产品类型、周期等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -501,9 +497,7 @@ export function UsageMeteringPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        bulkBar={
-          selectedRecords.length ? (
+          {selectedRecords.length ? (
             <BulkActionBar
               count={selectedRecords.length}
               actions={[
@@ -515,9 +509,7 @@ export function UsageMeteringPage() {
               ]}
               onClear={clearRecordSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="用量清单"
@@ -552,8 +544,6 @@ export function UsageMeteringPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -562,8 +552,8 @@ export function UsageMeteringPage() {
             onPageSizeChange={setPageSize}
             onPageChange={setCurrentPage}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
     </>
   );
 }

@@ -81,7 +81,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   Section,
   StatusBadge,
@@ -91,6 +90,8 @@ import {
   useToast,
   type StatusBadgeTone,
   ActionButton,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import {
   CursorPagination,
@@ -1466,34 +1467,30 @@ function CapabilitiesPageContent() {
 
   return (
     <>
-      <ListPageTemplate
-        summary={
-          deepLinkMiss ? (
-            /* 深链没命中。**说出那个 id**——不说的话,用户看到的是一张正常的列表,
+      <ViewLayout>
+        <ViewHeader
+          icon="stack"
+          title="能力注册"
+          description="四原语统一注册台账；数据来自 Runos 的 /capability/capabilities。连接器 / 执行器 / 技能可注册，资产仍未开放。"
+        />
+        {deepLinkMiss ? (
+          /* 深链没命中。**说出那个 id**——不说的话,用户看到的是一张正常的列表,
                而他是带着「看某个能力」的意图点进来的,两者的差别没有任何线索。 */
-            <Banner
-              tone="warning"
-              title={tShared("deepLink.capabilityMissTitle")}
-              description={tShared("deepLink.capabilityMissBody", {
-                id: deepLinkMiss,
-              })}
-            />
-          ) : (
-            <Banner
-              tone="info"
-              title="能改的只有 title 与 ownerRef"
-              description="capabilityId / providerId / primitiveType 是身份列，注册后永久锁定（runos 98_column_locks.sql），写错了只能改数据库。版本可以退役（deprecated / withdrawn）但不能删除——目录保留历史。"
-            />
-          )
-        }
-        header={
-          <ViewHeader
-            icon="stack"
-            title="能力注册"
-            description="四原语统一注册台账；数据来自 Runos 的 /capability/capabilities。连接器 / 执行器 / 技能可注册，资产仍未开放。"
+          <Banner
+            tone="warning"
+            title={tShared("deepLink.capabilityMissTitle")}
+            description={tShared("deepLink.capabilityMissBody", {
+              id: deepLinkMiss,
+            })}
           />
-        }
-        filters={
+        ) : (
+          <Banner
+            tone="info"
+            title="能改的只有 title 与 ownerRef"
+            description="capabilityId / providerId / primitiveType 是身份列，注册后永久锁定（runos 98_column_locks.sql），写错了只能改数据库。版本可以退役（deprecated / withdrawn）但不能删除——目录保留历史。"
+          />
+        )}
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -1578,8 +1575,6 @@ function CapabilitiesPageContent() {
               }}
             />
           </FilterBar>
-        }
-        table={
           <>
             {/* 零高度锚点。包一层 div 会改变模板给表格槽的布局假设，所以只放一个
                 不占高度的定位点。`scroll-mt-*` 留出的是外壳吸顶部分的余量。 */}
@@ -1722,8 +1717,8 @@ function CapabilitiesPageContent() {
               empty={emptyState}
             />
           </>
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {/* ── 注册 Capability ─────────────────────────────────────────────── */}
       <DialogForm

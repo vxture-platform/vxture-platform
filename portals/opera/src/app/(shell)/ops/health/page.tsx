@@ -41,8 +41,7 @@
  * "stable 客户端的第二个 redirect_uri = beta"那条 seed 期的派生路径已在 BFF 退役
  * （2026-08-30）：回调白名单里多一个地址，不等于登记了一个渠道。
  *
- * 骨架与 opera 既有页面同构：ListPageTemplate 三槽 + FilterBar + DataTable +
- * useListPagination；不带任何 admin 遗留的 vx-* 产品 CSS 类。只读页面，无能力门。
+ * The read-only view uses the shared filters, table and pagination in an Opera layout.
  * 刷新节奏放宽到 30s（口径见 20-service-monitor.md §4），另留一个手动刷新按钮。 */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -62,7 +61,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   Section,
@@ -74,6 +72,8 @@ import {
   type StatusBadgeTone,
   ActionButton,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import {
@@ -641,60 +641,54 @@ export default function ServiceMonitorPage() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="server"
-            title="服务状态"
-            description="产品目录里的每个产品按渠道看存活与就绪。主行是 stable（prod），展开看 beta 与 canary——渠道要在「接入凭据」登记 OIDC 客户端，登记之后才有地址可探；没有任何客户端的产品显示「未接入」。清单来自产品目录，探测目标来自客户端登记，两者都不是静态清单。"
-            secondary={
-              lastFetchedAt ? (
-                <Badge>
-                  上次探测 {formatTime(lastFetchedAt.toISOString())}
-                </Badge>
-              ) : null
-            }
-          />
-        }
-        summary={
-          <MetricGrid
-            aria-label="产品健康概览"
-            loading={load.kind === "loading" && items.length === 0}
-            columns={4}
-            items={[
-              {
-                id: "total",
-                label: "目录产品",
-                value: String(stats.total),
-                icon: "server",
-                help: "与「产品管理 · 产品目录」同一份清单（含草稿）。",
-              },
-              {
-                /* 目录里有、但还没签发任何 OIDC 客户端的产品，差值就是「未接入」。 */
-                id: "onboarded",
-                label: "已接入",
-                value: `${stats.onboarded}/${stats.total}`,
-                icon: "circle-dashed",
-                help: "至少签发了一个活跃 OIDC 客户端的产品数；其余显示「未接入」，要在「接入凭据」登记后才有地址可探。",
-              },
-              {
-                id: "attention",
-                label: "需要关注",
-                value: String(stats.attention),
-                icon: "warning",
-                ...(stats.attention > 0 ? { tone: "danger" as const } : {}),
-              },
-              {
-                id: "readiness",
-                label: "就绪已实现",
-                value: `${stats.readinessImplemented}/${stats.onboarded}`,
-                icon: "shield-check",
-                help: "已接入产品里，stable 渠道实现了 readiness（/api/ready 或 /readyz）的占比",
-              },
-            ]}
-          />
-        }
-        filters={
+      <ViewLayout>
+        <ViewHeader
+          icon="server"
+          title="服务状态"
+          description="产品目录里的每个产品按渠道看存活与就绪。主行是 stable（prod），展开看 beta 与 canary——渠道要在「接入凭据」登记 OIDC 客户端，登记之后才有地址可探；没有任何客户端的产品显示「未接入」。清单来自产品目录，探测目标来自客户端登记，两者都不是静态清单。"
+          secondary={
+            lastFetchedAt ? (
+              <Badge>上次探测 {formatTime(lastFetchedAt.toISOString())}</Badge>
+            ) : null
+          }
+        />
+        <MetricGrid
+          aria-label="产品健康概览"
+          loading={load.kind === "loading" && items.length === 0}
+          columns={4}
+          items={[
+            {
+              id: "total",
+              label: "目录产品",
+              value: String(stats.total),
+              icon: "server",
+              help: "与「产品管理 · 产品目录」同一份清单（含草稿）。",
+            },
+            {
+              /* 目录里有、但还没签发任何 OIDC 客户端的产品，差值就是「未接入」。 */
+              id: "onboarded",
+              label: "已接入",
+              value: `${stats.onboarded}/${stats.total}`,
+              icon: "circle-dashed",
+              help: "至少签发了一个活跃 OIDC 客户端的产品数；其余显示「未接入」，要在「接入凭据」登记后才有地址可探。",
+            },
+            {
+              id: "attention",
+              label: "需要关注",
+              value: String(stats.attention),
+              icon: "warning",
+              ...(stats.attention > 0 ? { tone: "danger" as const } : {}),
+            },
+            {
+              id: "readiness",
+              label: "就绪已实现",
+              value: `${stats.readinessImplemented}/${stats.onboarded}`,
+              icon: "shield-check",
+              help: "已接入产品里，stable 渠道实现了 readiness（/api/ready 或 /readyz）的占比",
+            },
+          ]}
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -772,8 +766,6 @@ export default function ServiceMonitorPage() {
               重置
             </Button>
           </FilterBar>
-        }
-        bulkBar={
           <BulkActionBar
             count={selected.length}
             noun="个"
@@ -787,8 +779,6 @@ export default function ServiceMonitorPage() {
               },
             ]}
           />
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={[
@@ -1009,8 +999,8 @@ export default function ServiceMonitorPage() {
             footer={pagination}
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {/* ── 探测点：从哪儿读、读哪条路径、命中了哪个 ──────────────────────── */}
       <Drawer

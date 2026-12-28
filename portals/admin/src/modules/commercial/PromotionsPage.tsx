@@ -17,10 +17,11 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -502,73 +503,68 @@ export function PromotionsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-promotions-page"
-        header={
-          <PageHeader
-            icon="sparkles"
-            eyebrow={tShared("voucherManagement.promotions.eyebrow")}
-            title={tShared("voucherManagement.promotions.title")}
-            description={tShared("voucherManagement.promotions.description")}
+      <ViewLayout className="w-full vx-promotions-page">
+        <PageHeader
+          icon="sparkles"
+          eyebrow={tShared("voucherManagement.promotions.eyebrow")}
+          title={tShared("voucherManagement.promotions.title")}
+          description={tShared("voucherManagement.promotions.description")}
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label={tShared("voucherManagement.promotions.statistics")}
+            items={[
+              {
+                id: "promotions",
+                help: tShared("voucherManagement.promotions.promotionHelp"),
+                icon: "sparkles",
+                label: tShared("voucherManagement.promotions.promotion"),
+                value: formatNumber(summary.total),
+                tags: [
+                  tShared("voucherManagement.promotions.activeCount", {
+                    count: formatNumber(activeCount),
+                  }),
+                ],
+              },
+              {
+                id: "redemptions",
+                help: tShared("voucherManagement.promotions.redemptionHelp"),
+                icon: "check",
+                label: tShared("voucherManagement.promotions.redemptions"),
+                value: formatNumber(redemptionCount),
+                tags: [
+                  tShared("voucherManagement.promotions.filteredCount", {
+                    count: formatNumber(summary.total),
+                  }),
+                ],
+                tone: "success",
+              },
+              {
+                id: "tenant-reach",
+                help: tShared("voucherManagement.promotions.tenantHelp"),
+                icon: "chart-bar",
+                label: tShared("voucherManagement.promotions.tenantReach"),
+                value: formatNumber(tenantReach),
+                tags: [
+                  tShared("voucherManagement.promotions.redeemingTenants"),
+                ],
+                tone: "success",
+              },
+              {
+                id: "pending-config",
+                help: tShared("voucherManagement.promotions.couponHelp"),
+                icon: "clock",
+                label: tShared("voucherManagement.promotions.coupons"),
+                value: formatNumber(summary.coupons),
+                tags: [tShared("voucherManagement.promotions.couponCode")],
+                tone: "warning",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label={tShared("voucherManagement.promotions.statistics")}
-              items={[
-                {
-                  id: "promotions",
-                  help: tShared("voucherManagement.promotions.promotionHelp"),
-                  icon: "sparkles",
-                  label: tShared("voucherManagement.promotions.promotion"),
-                  value: formatNumber(summary.total),
-                  tags: [
-                    tShared("voucherManagement.promotions.activeCount", {
-                      count: formatNumber(activeCount),
-                    }),
-                  ],
-                },
-                {
-                  id: "redemptions",
-                  help: tShared("voucherManagement.promotions.redemptionHelp"),
-                  icon: "check",
-                  label: tShared("voucherManagement.promotions.redemptions"),
-                  value: formatNumber(redemptionCount),
-                  tags: [
-                    tShared("voucherManagement.promotions.filteredCount", {
-                      count: formatNumber(summary.total),
-                    }),
-                  ],
-                  tone: "success",
-                },
-                {
-                  id: "tenant-reach",
-                  help: tShared("voucherManagement.promotions.tenantHelp"),
-                  icon: "chart-bar",
-                  label: tShared("voucherManagement.promotions.tenantReach"),
-                  value: formatNumber(tenantReach),
-                  tags: [
-                    tShared("voucherManagement.promotions.redeemingTenants"),
-                  ],
-                  tone: "success",
-                },
-                {
-                  id: "pending-config",
-                  help: tShared("voucherManagement.promotions.couponHelp"),
-                  icon: "clock",
-                  label: tShared("voucherManagement.promotions.coupons"),
-                  value: formatNumber(summary.coupons),
-                  tags: [tShared("voucherManagement.promotions.couponCode")],
-                  tone: "warning",
-                },
-              ]}
-            />
-          </>
-        }
-        filters={
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -674,9 +670,7 @@ export function PromotionsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        bulkBar={
-          selectedRecords.length > 0 ? (
+          {selectedRecords.length > 0 ? (
             <BulkActionBar
               count={selectedRecords.length}
               actions={[
@@ -689,9 +683,7 @@ export function PromotionsPage() {
               ]}
               onClear={handleClearSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label={tShared("voucherManagement.promotions.list")}
@@ -736,8 +728,6 @@ export function PromotionsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -746,8 +736,8 @@ export function PromotionsPage() {
             onPageSizeChange={setPageSize}
             onPageChange={setCurrentPage}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {detailTarget ? (
         <VoucherBatchDetailDialog

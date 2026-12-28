@@ -19,7 +19,12 @@
 
 import { SectionHeader, type SectionHeaderProps } from "@vxture/design-system";
 
-export type DetailSectionHeadingProps = Omit<SectionHeaderProps, "level">;
+type SectionHeadingWithoutLevel<T> = T extends SectionHeaderProps
+  ? Omit<T, "level">
+  : never;
+
+export type DetailSectionHeadingProps =
+  SectionHeadingWithoutLevel<SectionHeaderProps>;
 
 export function DetailSectionHeading(props: DetailSectionHeadingProps) {
   return <SectionHeader level={2} {...props} />;

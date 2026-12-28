@@ -12,9 +12,7 @@ import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 import {
   Badge,
-  Button,
   DetailList,
-  DetailPageTemplate,
   DetailRow,
   EmptyState,
   Icon,
@@ -24,6 +22,8 @@ import {
   SHELL_PANEL_HAIRLINE,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import { orUnset } from "@/modules/shared/display";
 import { fetchProductServicePlan } from "@/api/admin-bff";
@@ -327,73 +327,67 @@ export function ServicePlanDetailPage({
 
   if (!loading && !plan) {
     return (
-      <DetailPageTemplate
-        className="min-w-0"
-        header={
-          <PageHeader
-            icon="star"
-            title={t("header.fallbackTitle")}
-            description={t("header.notFoundDescription")}
-            action={
-              <Button asChild variant="outline">
-                <Link href="/service-plans">
-                  <Icon name="arrow-left" size="xs" fallback="placeholder" />
-                  {tShared("actions.backToList")}
-                </Link>
-              </Button>
-            }
-          />
-        }
-      >
+      <ViewLayout className="min-w-0">
+        <PageHeader
+          icon="star"
+          title={t("header.fallbackTitle")}
+          description={t("header.notFoundDescription")}
+          action={
+            <Link
+              href="/service-plans"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="arrow-left" size="xs" fallback="placeholder" />
+              {tShared("actions.backToList")}
+            </Link>
+          }
+        />
         <EmptyState
           title={t("empty.notFoundTitle")}
           description={t("empty.notFoundDescription")}
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   return (
-    <DetailPageTemplate
-      className="min-w-0"
-      header={
-        <PageHeader
-          icon="star"
-          title={
-            plan
-              ? `${plan.solutionName} / ${plan.tierName}`
-              : t("header.fallbackTitle")
-          }
-          description={plan?.summary || t("header.loadingDescription")}
-          action={
-            <div className="inline-flex flex-wrap items-center justify-end gap-sm">
-              <Button asChild variant="outline">
-                <Link href="/service-plans">
-                  <Icon name="arrow-left" size="xs" fallback="placeholder" />
-                  {tShared("actions.backToList")}
-                </Link>
-              </Button>
-              {plan ? (
-                <Button asChild variant="outline">
-                  <Link
-                    href={`/product-solutions/${encodeURIComponent(plan.solutionCode)}`}
-                  >
-                    <Icon name="workflow" size="xs" fallback="placeholder" />
-                    {t("actions.viewSolution")}
-                  </Link>
-                </Button>
-              ) : null}
-              <Button asChild variant="outline">
-                <Link href="/plan-versions">
-                  <Icon name="edit" size="xs" fallback="placeholder" />
-                  {t("actions.planVersions")}
-                </Link>
-              </Button>
-            </div>
-          }
-        />
-      }
-    >
+    <ViewLayout className="min-w-0">
+      <PageHeader
+        icon="star"
+        title={
+          plan
+            ? `${plan.solutionName} / ${plan.tierName}`
+            : t("header.fallbackTitle")
+        }
+        description={plan?.summary || t("header.loadingDescription")}
+        action={
+          <div className="inline-flex flex-wrap items-center justify-end gap-sm">
+            <Link
+              href="/service-plans"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="arrow-left" size="xs" fallback="placeholder" />
+              {tShared("actions.backToList")}
+            </Link>
+            {plan ? (
+              <Link
+                href={`/product-solutions/${encodeURIComponent(plan.solutionCode)}`}
+                className={buttonVariants({ variant: "outline" })}
+              >
+                <Icon name="workflow" size="xs" fallback="placeholder" />
+                {t("actions.viewSolution")}
+              </Link>
+            ) : null}
+            <Link
+              href="/plan-versions"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="edit" size="xs" fallback="placeholder" />
+              {t("actions.planVersions")}
+            </Link>
+          </div>
+        }
+      />
       {plan ? (
         <>
           <ServicePlanSummary plan={plan} />
@@ -404,6 +398,6 @@ export function ServicePlanDetailPage({
           <span>{tShared("common.loading")}</span>
         </section>
       )}
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

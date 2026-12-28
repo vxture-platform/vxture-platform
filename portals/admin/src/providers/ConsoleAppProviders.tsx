@@ -2,10 +2,10 @@
 
 import {
   FullscreenProvider,
-  ThemeProvider,
   ToastProvider,
   TooltipProvider,
 } from "@vxture/design-system";
+import { PlatformPreferences } from "@vxture/platform-browser/preferences";
 import type { Density } from "@vxture/design-system";
 import type { Theme } from "@vxture-platform/shared";
 import { StepUpProvider } from "@/providers/StepUpProvider";
@@ -27,7 +27,10 @@ export function ConsoleAppProviders({
   initialDensity,
 }: Props) {
   return (
-    <ThemeProvider defaultMode={initialTheme} defaultDensity={initialDensity}>
+    <PlatformPreferences
+      defaultMode={initialTheme}
+      defaultDensity={initialDensity}
+    >
       <FullscreenProvider defaultMode="native" defaultLockScroll={false}>
         <ToastProvider>
           <TooltipProvider>
@@ -35,6 +38,6 @@ export function ConsoleAppProviders({
           </TooltipProvider>
         </ToastProvider>
       </FullscreenProvider>
-    </ThemeProvider>
+    </PlatformPreferences>
   );
 }

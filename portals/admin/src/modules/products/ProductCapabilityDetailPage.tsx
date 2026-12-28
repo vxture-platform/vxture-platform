@@ -39,7 +39,6 @@ import {
   CardContent,
   DataTable,
   DetailList,
-  DetailPageTemplate,
   DetailRow,
   EmptyState,
   Icon,
@@ -48,6 +47,7 @@ import {
   TableTitleCell,
   type DataTableColumn,
   type IconName,
+  ViewLayout,
 } from "@vxture/design-system";
 // ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
 import { isValidReleaseStage } from "@vxture/core-utils/catalog";
@@ -344,95 +344,92 @@ export function ProductCapabilityDetailPage({
 
   if (!product) {
     return (
-      <DetailPageTemplate className="min-w-0" header={backLink}>
+      <ViewLayout className="min-w-0">
+        {backLink}
         <EmptyState
           title={loading ? "正在加载产品" : "产品不存在"}
           description={
             loading ? "正在读取产品详情。" : "该产品不存在或已被删除。"
           }
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   return (
-    <DetailPageTemplate
-      className="min-w-0"
-      header={
-        <>
-          {backLink}
+    <ViewLayout className="min-w-0">
+      <>
+        {backLink}
 
-          {/* 唯一的标题行：图标 + 名字 + 代码 + 一排状态标 + 右侧跳转。 */}
-          <header className="flex min-w-0 flex-wrap items-center gap-sm">
-            <Icon
-              name={capabilityTypeIcon(product.productType)}
-              size="md"
-              fallback="placeholder"
-              aria-hidden="true"
-              className="shrink-0 text-muted-foreground"
-            />
-            <h1 className="m-0 min-w-0 truncate text-heading-1 font-semibold text-foreground">
-              {product.productName}
-            </h1>
-            <span className="shrink-0 text-body-small font-extrabold text-muted-foreground">
-              {product.productCode}
-            </span>
+        {/* 唯一的标题行：图标 + 名字 + 代码 + 一排状态标 + 右侧跳转。 */}
+        <header className="flex min-w-0 flex-wrap items-center gap-sm">
+          <Icon
+            name={capabilityTypeIcon(product.productType)}
+            size="md"
+            fallback="placeholder"
+            aria-hidden="true"
+            className="shrink-0 text-muted-foreground"
+          />
+          <h1 className="m-0 min-w-0 truncate text-heading-1 font-semibold text-foreground">
+            {product.productName}
+          </h1>
+          <span className="shrink-0 text-body-small font-extrabold text-muted-foreground">
+            {product.productCode}
+          </span>
 
-            <div className="flex min-w-0 flex-wrap items-center gap-xs">
-              <HeadTag>{capabilityTypeLabels[product.productType]}</HeadTag>
-              <HeadTag>{sourceLabel(product.source)}</HeadTag>
-              <HeadTag tone={PUBLISH_STATUS_TONE[product.status]}>
-                {statusLabels[product.status]}
-              </HeadTag>
-              <HeadTag icon="shield-check">
-                {integrationStatusLabel(product.integration.status)}
-              </HeadTag>
-              {/* 正式套餐数：不含只有草稿版本的（owner：正式不含草稿）。
+          <div className="flex min-w-0 flex-wrap items-center gap-xs">
+            <HeadTag>{capabilityTypeLabels[product.productType]}</HeadTag>
+            <HeadTag>{sourceLabel(product.source)}</HeadTag>
+            <HeadTag tone={PUBLISH_STATUS_TONE[product.status]}>
+              {statusLabels[product.status]}
+            </HeadTag>
+            <HeadTag icon="shield-check">
+              {integrationStatusLabel(product.integration.status)}
+            </HeadTag>
+            {/* 正式套餐数：不含只有草稿版本的（owner：正式不含草稿）。
                   与总数不等时把差额说出来——「挂着 5 个套餐但一个都没发布」
                   正是运营该一眼看见的事。 */}
-              <HeadTag icon="package">
-                {product.publishedPlanCount === product.planCount
-                  ? `套餐 ${formatNumber(product.publishedPlanCount)} 个`
-                  : `套餐 ${formatNumber(product.publishedPlanCount)} / ${formatNumber(product.planCount)} 个`}
-              </HeadTag>
-              <HeadTag icon="chart-bar">
-                {`计量 ${formatNumber(product.metrics.length)} 项`}
-              </HeadTag>
-            </div>
+            <HeadTag icon="package">
+              {product.publishedPlanCount === product.planCount
+                ? `套餐 ${formatNumber(product.publishedPlanCount)} 个`
+                : `套餐 ${formatNumber(product.publishedPlanCount)} / ${formatNumber(product.planCount)} 个`}
+            </HeadTag>
+            <HeadTag icon="chart-bar">
+              {`计量 ${formatNumber(product.metrics.length)} 项`}
+            </HeadTag>
+          </div>
 
-            <div className="ml-auto inline-flex shrink-0 flex-wrap items-center gap-sm">
-              {/* 营销配置是**同级**的独立页，不是这一页的子页——两者互为跳转
+          <div className="ml-auto inline-flex shrink-0 flex-wrap items-center gap-sm">
+            {/* 营销配置是**同级**的独立页，不是这一页的子页——两者互为跳转
                   （owner 2026-09-21）。 */}
-              <Button
-                variant="outline"
-                onClick={() =>
-                  router.push(
-                    `/products/${encodeURIComponent(product.productCode)}/marketing`,
-                  )
-                }
-              >
-                <Icon name="edit" size="xs" fallback="placeholder" />
-                营销配置
-              </Button>
-            </div>
-          </header>
+            <Button
+              variant="outline"
+              onClick={() =>
+                router.push(
+                  `/products/${encodeURIComponent(product.productCode)}/marketing`,
+                )
+              }
+            >
+              <Icon name="edit" size="xs" fallback="placeholder" />
+              营销配置
+            </Button>
+          </div>
+        </header>
 
-          {/* 带理由跳过上线闸门的产品，常驻提示。这一页是运营唯一能看见
+        {/* 带理由跳过上线闸门的产品，常驻提示。这一页是运营唯一能看见
               「这个产品的接入门被绕过了」的地方。 */}
-          {product.launchOverrideAt ? (
-            <Banner
-              tone="warning"
-              title="本产品跳过了上线闸门"
-              description={`于 ${formatDate(product.launchOverrideAt, locale)} 带理由跳过；当时尚未满足 ${formatNumber(product.launchOverridePending.length)} 项必填检查${
-                product.launchOverridePending.length
-                  ? `（${product.launchOverridePending.join("、")}）`
-                  : ""
-              }。理由记在审计日志。`}
-            />
-          ) : null}
-        </>
-      }
-    >
+        {product.launchOverrideAt ? (
+          <Banner
+            tone="warning"
+            title="本产品跳过了上线闸门"
+            description={`于 ${formatDate(product.launchOverrideAt, locale)} 带理由跳过；当时尚未满足 ${formatNumber(product.launchOverridePending.length)} 项必填检查${
+              product.launchOverridePending.length
+                ? `（${product.launchOverridePending.join("、")}）`
+                : ""
+            }。理由记在审计日志。`}
+          />
+        ) : null}
+      </>
       <Section
         tone="glass"
         level={2}
@@ -607,6 +604,6 @@ export function ProductCapabilityDetailPage({
           />
         )}
       </Section>
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

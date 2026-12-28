@@ -28,7 +28,7 @@
 
 import { useCallback, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Badge, Button, Icon } from "@vxture/design-system";
+import { Badge, Icon, buttonVariants, cn } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import {
   PRODUCT_TIERS,
@@ -161,17 +161,14 @@ function TierCard({
 
               <div className="mt-8">
                 {/* 卡本身是切换控件，按钮要阻止冒泡，否则点链接会同时触发切换 */}
-                <Button
-                  asChild
-                  size="lg"
-                  className="px-5"
+                <Link
+                  href={tier.href}
                   onClick={(event) => event.stopPropagation()}
+                  className={cn(buttonVariants({ size: "lg" }), "px-5")}
                 >
-                  <Link href={tier.href}>
-                    {t(`${base}.action`)}
-                    <Icon name="arrow-right" className="h-4 w-4" />
-                  </Link>
-                </Button>
+                  {t(`${base}.action`)}
+                  <Icon name="arrow-right" className="h-4 w-4" />
+                </Link>
               </div>
             </div>
           </div>

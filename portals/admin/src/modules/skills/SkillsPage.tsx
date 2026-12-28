@@ -36,12 +36,13 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   Pagination,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, StatusBadgeTone } from "@vxture/design-system";
 import {
@@ -775,28 +776,24 @@ export function SkillsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <PageHeader
-            icon="cube"
-            title={t("header.title")}
-            description={t("header.description")}
+      <ViewLayout>
+        <PageHeader
+          icon="cube"
+          title={t("header.title")}
+          description={t("header.description")}
+        />
+        {error ? (
+          <Banner
+            tone="danger"
+            title={t("empty.loadFailedTitle")}
+            description={t("empty.loadFailedDescription", {
+              message: error,
+            })}
           />
-        }
-        summary={
-          error ? (
-            <Banner
-              tone="danger"
-              title={t("empty.loadFailedTitle")}
-              description={t("empty.loadFailedDescription", {
-                message: error,
-              })}
-            />
-          ) : (
-            <CapabilitySummary capabilities={capabilities} loading={loading} />
-          )
-        }
-        filters={
+        ) : (
+          <CapabilitySummary capabilities={capabilities} loading={loading} />
+        )}
+        <Stack gap="sm">
           <CapabilityToolbar
             search={search}
             primitiveFilter={primitiveFilter}
@@ -809,8 +806,6 @@ export function SkillsPage() {
             onTierFilterChange={handleTierFilter}
             onCategoryFilterChange={handleCategoryFilter}
           />
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={tableColumns}
@@ -863,8 +858,8 @@ export function SkillsPage() {
               ) : null
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
       {detailId ? (
         <CapabilityDetailDrawer
           capabilityId={detailId}

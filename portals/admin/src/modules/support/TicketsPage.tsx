@@ -18,12 +18,13 @@ import {
   FieldLabel,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, IconName } from "@vxture/design-system";
 import { changeTicketStatus, fetchSupportTicketsStrict } from "@/api/admin-bff";
@@ -433,65 +434,57 @@ export function TicketsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-tickets-page"
-        header={
-          <PageHeader
-            icon="chat-circle"
-            eyebrow="客户服务"
-            title="工单中心"
-            description="聚合租户侧待处理工单，按优先级、阻塞状态和更新时间推进支持闭环。"
-            /* 原先这里挂着一枚「只读聚合」。这一页现在能建单、能改状态——那枚标
+      <ViewLayout className="w-full vx-tickets-page">
+        <PageHeader
+          icon="chat-circle"
+          eyebrow="客户服务"
+          title="工单中心"
+          description="聚合租户侧待处理工单，按优先级、阻塞状态和更新时间推进支持闭环。"
+          /* 原先这里挂着一枚「只读聚合」。这一页现在能建单、能改状态——那枚标
                从批量改状态上线那天起就不准了，加上建单入口之后是直接反的。 */
-          />
-        }
-        summary={
-          <MetricGrid
-            loading={isLoading}
-            aria-label="工单统计"
-            items={[
-              {
-                id: "open",
-                help: "状态不为已关闭的工单。",
-                icon: "chat-circle",
-                label: "未关闭工单",
-                value: formatNumber(openTickets.length),
-                tags: [`影响租户 ${formatNumber(affectedTenants)}`],
-                tone: openTickets.length ? "warning" : "success",
-              },
-              {
-                id: "urgent",
-                help: "优先级为 P0 或 P1 的工单。",
-                icon: "warning",
-                label: "P0/P1 工单",
-                value: formatNumber(urgentTickets.length),
-                tags: ["优先处理"],
-                tone: urgentTickets.length ? "danger" : "success",
-              },
-              {
-                id: "blocked",
-                help: "状态为阻塞中、等待外部条件的工单。",
-                icon: "clock",
-                label: "阻塞中",
-                value: formatNumber(blockedTickets.length),
-                tags: ["需要协同"],
-                tone: blockedTickets.length ? "danger" : "success",
-              },
-              {
-                id: "total",
-                help: "当前筛选条件下的工单条数。",
-                icon: "table",
-                label: "工单总数",
-                value: formatNumber(tickets.length),
-                tags: ["来自工单数据库"],
-              },
-            ]}
-          />
-        }
-        filters={
-          /* 走 DS FilterBar（owner 2026-09-21：搜索/筛选字号偏大）。手搓的 flex 行
-             拿不到 FilterBar 给子控件降一档的那份契约（它第 49~51 行），于是
-             落回 DS 表单字段的默认 `text-body md:text-body`。 */
+        />
+        <MetricGrid
+          loading={isLoading}
+          aria-label="工单统计"
+          items={[
+            {
+              id: "open",
+              help: "状态不为已关闭的工单。",
+              icon: "chat-circle",
+              label: "未关闭工单",
+              value: formatNumber(openTickets.length),
+              tags: [`影响租户 ${formatNumber(affectedTenants)}`],
+              tone: openTickets.length ? "warning" : "success",
+            },
+            {
+              id: "urgent",
+              help: "优先级为 P0 或 P1 的工单。",
+              icon: "warning",
+              label: "P0/P1 工单",
+              value: formatNumber(urgentTickets.length),
+              tags: ["优先处理"],
+              tone: urgentTickets.length ? "danger" : "success",
+            },
+            {
+              id: "blocked",
+              help: "状态为阻塞中、等待外部条件的工单。",
+              icon: "clock",
+              label: "阻塞中",
+              value: formatNumber(blockedTickets.length),
+              tags: ["需要协同"],
+              tone: blockedTickets.length ? "danger" : "success",
+            },
+            {
+              id: "total",
+              help: "当前筛选条件下的工单条数。",
+              icon: "table",
+              label: "工单总数",
+              value: formatNumber(tickets.length),
+              tags: ["来自工单数据库"],
+            },
+          ]}
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -552,8 +545,6 @@ export function TicketsPage() {
               <option value="p3">P3</option>
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs vx-ticket-directory"
             aria-label="工单列表"
@@ -653,8 +644,8 @@ export function TicketsPage() {
               />
             )}
           </section>
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {batchStatusOpen ? (
         <DialogForm

@@ -18,18 +18,19 @@ import {
   ActionMenu,
   Badge,
   Banner,
-  Button,
   EmptyState,
   FilterBar,
   Icon,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   PanelItem,
   PanelList,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
+  buttonVariants,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import { fetchProductSolutions } from "@/api/admin-bff";
@@ -431,12 +432,10 @@ export function ServicePlansPage() {
       title={t("empty.noSolutionsTitle")}
       description={t("empty.noSolutionsDescription")}
       action={
-        <Button asChild>
-          <Link href="/product-solutions">
-            <Icon name="workflow" size="xs" fallback="placeholder" />
-            {t("actions.goToSolutions")}
-          </Link>
-        </Button>
+        <Link href="/product-solutions" className={buttonVariants()}>
+          <Icon name="workflow" size="xs" fallback="placeholder" />
+          {t("actions.goToSolutions")}
+        </Link>
       }
     />
   ) : tierItems.length === 0 ? (
@@ -444,12 +443,13 @@ export function ServicePlansPage() {
       title={t("empty.noTiersTitle")}
       description={t("empty.noTiersDescription")}
       action={
-        <Button asChild variant="outline">
-          <Link href="/product-solutions">
-            <Icon name="workflow" size="xs" fallback="placeholder" />
-            {t("actions.goToSolutions")}
-          </Link>
-        </Button>
+        <Link
+          href="/product-solutions"
+          className={buttonVariants({ variant: "outline" })}
+        >
+          <Icon name="workflow" size="xs" fallback="placeholder" />
+          {t("actions.goToSolutions")}
+        </Link>
       }
     />
   ) : (
@@ -467,64 +467,57 @@ export function ServicePlansPage() {
   );
 
   return (
-    <ListPageTemplate
-      className="w-full"
-      header={
-        <PageHeader
-          icon="star"
-          title={t("header.title")}
-          description={t("header.description")}
+    <ViewLayout className="w-full">
+      <PageHeader
+        icon="star"
+        title={t("header.title")}
+        description={t("header.description")}
+      />
+      <>
+        {loadError ? <Banner tone="danger" title={loadError} /> : null}
+        <MetricGrid
+          loading={loading}
+          aria-label={t("summary.ariaLabel")}
+          items={[
+            {
+              id: "solutions",
+              help: t("summary.solutionsHelp"),
+              icon: "workflow",
+              label: t("summary.solutions"),
+              value: formatNumber(solutions.length),
+              tags: [t("summary.tiersTag", { count: tierItems.length })],
+            },
+            {
+              id: "active-tiers",
+              help: t("summary.activeTiersHelp"),
+              icon: "star",
+              label: t("summary.activeTiers"),
+              value: formatNumber(activeTierCount),
+              tags: [t("summary.publicTag", { count: publicTierCount })],
+              tone: "success",
+            },
+            {
+              id: "subscriptions",
+              help: t("summary.subscriptionsHelp"),
+              icon: "user",
+              label: t("summary.subscriptions"),
+              value: formatNumber(subscriptionCount),
+              tags: [t("summary.industriesTag", { count: industries.length })],
+              tone: "warning",
+            },
+            {
+              id: "revenue",
+              help: t("summary.revenueHelp"),
+              icon: "chart-bar",
+              label: t("summary.revenue"),
+              value: formatMoney(monthlyRevenue),
+              tags: [t("summary.revenueTag")],
+              tone: "brand",
+            },
+          ]}
         />
-      }
-      summary={
-        <>
-          {loadError ? <Banner tone="danger" title={loadError} /> : null}
-          <MetricGrid
-            loading={loading}
-            aria-label={t("summary.ariaLabel")}
-            items={[
-              {
-                id: "solutions",
-                help: t("summary.solutionsHelp"),
-                icon: "workflow",
-                label: t("summary.solutions"),
-                value: formatNumber(solutions.length),
-                tags: [t("summary.tiersTag", { count: tierItems.length })],
-              },
-              {
-                id: "active-tiers",
-                help: t("summary.activeTiersHelp"),
-                icon: "star",
-                label: t("summary.activeTiers"),
-                value: formatNumber(activeTierCount),
-                tags: [t("summary.publicTag", { count: publicTierCount })],
-                tone: "success",
-              },
-              {
-                id: "subscriptions",
-                help: t("summary.subscriptionsHelp"),
-                icon: "user",
-                label: t("summary.subscriptions"),
-                value: formatNumber(subscriptionCount),
-                tags: [
-                  t("summary.industriesTag", { count: industries.length }),
-                ],
-                tone: "warning",
-              },
-              {
-                id: "revenue",
-                help: t("summary.revenueHelp"),
-                icon: "chart-bar",
-                label: t("summary.revenue"),
-                value: formatMoney(monthlyRevenue),
-                tags: [t("summary.revenueTag")],
-                tone: "brand",
-              },
-            ]}
-          />
-        </>
-      }
-      filters={
+      </>
+      <Stack gap="sm">
         <FilterBar
           view="list"
           onViewChange={() => {}}
@@ -542,12 +535,13 @@ export function ServicePlansPage() {
           }
           onReset={handleReset}
           actions={
-            <Button asChild variant="outline">
-              <Link href="/plan-versions">
-                <Icon name="edit" size="xs" fallback="placeholder" />
-                {t("actions.planVersions")}
-              </Link>
-            </Button>
+            <Link
+              href="/plan-versions"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="edit" size="xs" fallback="placeholder" />
+              {t("actions.planVersions")}
+            </Link>
           }
         >
           <>
@@ -606,8 +600,6 @@ export function ServicePlansPage() {
             </NativeSelect>
           </>
         </FilterBar>
-      }
-      table={
         <section
           className="grid min-w-0 gap-xs"
           aria-label={t("table.ariaLabel")}
@@ -631,8 +623,6 @@ export function ServicePlansPage() {
             emptyState
           )}
         </section>
-      }
-      footer={
         <ListPagination
           currentPage={activePage}
           pageCount={pageCount}
@@ -646,7 +636,7 @@ export function ServicePlansPage() {
             setCurrentPage(Math.min(Math.max(page, 1), pageCount))
           }
         />
-      }
-    />
+      </Stack>
+    </ViewLayout>
   );
 }

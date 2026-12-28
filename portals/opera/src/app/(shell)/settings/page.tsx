@@ -17,13 +17,13 @@
 
 import {
   Banner,
-  Button,
   DetailList,
   DetailRow,
   Icon,
   Section,
   ViewHeader,
   ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import Link from "next/link";
 
@@ -46,20 +46,26 @@ const SPECS = {
 
 function SpecLink({ file, href }: { file: string; href: string }) {
   return (
-    <Button asChild variant="link" size="sm">
-      <a href={href} target="_blank" rel="noopener noreferrer">
-        <Icon name="external-link" size="sm" aria-hidden="true" />
-        规格 {file}
-      </a>
-    </Button>
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={buttonVariants({ variant: "link", size: "sm" })}
+    >
+      <Icon name="external-link" size="sm" aria-hidden="true" />
+      规格 {file}
+    </a>
   );
 }
 
 function PageLink({ href, label }: { href: string; label: string }) {
   return (
-    <Button asChild variant="ghost" size="sm">
-      <Link href={href}>{label}</Link>
-    </Button>
+    <Link
+      href={href}
+      className={buttonVariants({ variant: "ghost", size: "sm" })}
+    >
+      {label}
+    </Link>
   );
 }
 

@@ -13,12 +13,13 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -400,71 +401,66 @@ export function TenantsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-tenant-operations-page"
-        header={
-          <PageHeader
-            icon="buildings"
-            eyebrow="租户账号"
-            title="租户管理"
-            description="平台运营侧统一检索租户、识别风险、处理订阅和进入单租户管理。"
-          />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="租户运营统计"
-              // 三张卡要显式写列数：MetricGrid 默认 columns = 4。
-              columns={3}
-              items={[
-                {
-                  id: "total",
-                  help: "当前筛选条件下的租户数。",
-                  icon: "buildings",
-                  label: "租户总数",
-                  value: formatNumber(tenants.length),
-                  tags: [
-                    `个人 ${formatNumber(individualTenants)}`,
-                    `组织 ${formatNumber(companyTenants)}`,
-                  ],
-                },
-                /* 「认证待审」删于 2026-09-21。owner：与待办重复。
+      <ViewLayout className="w-full vx-tenant-operations-page">
+        <PageHeader
+          icon="buildings"
+          eyebrow="租户账号"
+          title="租户管理"
+          description="平台运营侧统一检索租户、识别风险、处理订阅和进入单租户管理。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="租户运营统计"
+            // 三张卡要显式写列数：MetricGrid 默认 columns = 4。
+            columns={3}
+            items={[
+              {
+                id: "total",
+                help: "当前筛选条件下的租户数。",
+                icon: "buildings",
+                label: "租户总数",
+                value: formatNumber(tenants.length),
+                tags: [
+                  `个人 ${formatNumber(individualTenants)}`,
+                  `组织 ${formatNumber(companyTenants)}`,
+                ],
+              },
+              /* 「认证待审」删于 2026-09-21。owner：与待办重复。
                    重复不是它唯一的毛病——待办那份是按自己的谓词派生的，这张卡是列表
                    自己 filter 出来的，两个数早晚对不上，而运营会信先看到的那个。 */
-                {
-                  id: "active",
-                  help: "手上至少有一条订阅的租户。",
-                  icon: "star",
-                  label: "活跃租户",
-                  value: formatNumber(activeProductTenants),
-                  tags: [
-                    `付费 ${formatNumber(payingTenants)}`,
-                    `试用 ${formatNumber(trialProductTenants)}`,
-                  ],
-                },
-                {
-                  id: "risk",
-                  help: "风险等级非正常的租户。",
-                  icon: "warning",
-                  label: "风险关注",
-                  value: formatNumber(riskTenants),
-                  tags: ["需跟进"],
-                  tone: riskTenants ? "danger" : "success",
-                },
-              ]}
+              {
+                id: "active",
+                help: "手上至少有一条订阅的租户。",
+                icon: "star",
+                label: "活跃租户",
+                value: formatNumber(activeProductTenants),
+                tags: [
+                  `付费 ${formatNumber(payingTenants)}`,
+                  `试用 ${formatNumber(trialProductTenants)}`,
+                ],
+              },
+              {
+                id: "risk",
+                help: "风险等级非正常的租户。",
+                icon: "warning",
+                label: "风险关注",
+                value: formatNumber(riskTenants),
+                tags: ["需跟进"],
+                tone: riskTenants ? "danger" : "success",
+              },
+            ]}
+          />
+          {tenantsTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前租户列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标租户，请尝试缩小筛选范围（如按状态、认证情况等）重新查询。"
             />
-            {tenantsTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前租户列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标租户，请尝试缩小筛选范围（如按状态、认证情况等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -553,8 +549,6 @@ export function TenantsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="租户清单"
@@ -594,8 +588,6 @@ export function TenantsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={Math.min(currentPage, pageCount)}
             pageCount={pageCount}
@@ -606,8 +598,8 @@ export function TenantsPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
     </>
   );
 }

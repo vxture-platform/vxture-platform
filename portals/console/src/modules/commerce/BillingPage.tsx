@@ -38,6 +38,8 @@ import {
   TableTitleCell,
   ViewHeader,
   ViewLayout,
+  buttonVariants,
+  cn,
 } from "@vxture/design-system";
 import type {
   ActionMenuItem,
@@ -628,9 +630,15 @@ export function BillingPage() {
         />
       </PageSection>
 
-      <Button asChild variant="outline" size="md" className="self-start">
-        <Link href={ADDON_SECTION_HREF}>{t("quotaAddons")}</Link>
-      </Button>
+      <Link
+        href={ADDON_SECTION_HREF}
+        className={cn(
+          buttonVariants({ variant: "outline", size: "md" }),
+          "self-start",
+        )}
+      >
+        {t("quotaAddons")}
+      </Link>
 
       {/* ④ 收款与计费口径 */}
       <PageSection

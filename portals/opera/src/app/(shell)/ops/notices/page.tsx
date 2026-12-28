@@ -68,7 +68,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
@@ -76,6 +75,8 @@ import {
   ViewHeader,
   useListPagination,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { useLocale, useTranslations } from "next-intl";
 import { FIELD_LABEL_A11Y, FIELD_TIER_TITLE } from "@/lib/form-labels";
@@ -548,39 +549,35 @@ export default function OperatorNoticesPage() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="bell"
-            title={t("title")}
-            description={t("description")}
-          />
-        }
-        summary={
-          <NeedsActionPanel
-            state={inboxLoad.kind}
-            {...(inboxLoad.kind === "error"
-              ? { errorMessage: inboxLoad.message }
-              : {})}
-            unread={inbox.unread}
-            counts={inbox.counts}
-            items={inbox.items}
-            urgentTotal={inbox.total}
-            busy={submitting}
-            onMarkRead={(id) => void markRead(id)}
-            onOpen={openOne}
-            onMarkAllRead={() => void markAllRead()}
-            onShowUnread={() => {
-              // 把下面那张表切到「只看未读」——「需要处理」里没列出来的那些在那儿。
-              setUnreadOnly(true);
-              setSeverity("all");
-              setIncludeExpired(false);
-              paged.resetPage();
-            }}
-            onRetry={() => void reloadInbox()}
-          />
-        }
-        filters={
+      <ViewLayout>
+        <ViewHeader
+          icon="bell"
+          title={t("title")}
+          description={t("description")}
+        />
+        <NeedsActionPanel
+          state={inboxLoad.kind}
+          {...(inboxLoad.kind === "error"
+            ? { errorMessage: inboxLoad.message }
+            : {})}
+          unread={inbox.unread}
+          counts={inbox.counts}
+          items={inbox.items}
+          urgentTotal={inbox.total}
+          busy={submitting}
+          onMarkRead={(id) => void markRead(id)}
+          onOpen={openOne}
+          onMarkAllRead={() => void markAllRead()}
+          onShowUnread={() => {
+            // 把下面那张表切到「只看未读」——「需要处理」里没列出来的那些在那儿。
+            setUnreadOnly(true);
+            setSeverity("all");
+            setIncludeExpired(false);
+            paged.resetPage();
+          }}
+          onRetry={() => void reloadInbox()}
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -682,8 +679,6 @@ export default function OperatorNoticesPage() {
               <option value="all">{t("filters.withExpired")}</option>
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={[
@@ -842,8 +837,8 @@ export default function OperatorNoticesPage() {
             footer={pagination}
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {dialogOpen ? (
         <DialogForm

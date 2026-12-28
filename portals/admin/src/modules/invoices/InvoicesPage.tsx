@@ -16,17 +16,18 @@ import {
   ActionMenu,
   Banner,
   BulkActionBar,
-  Button,
   DataTable,
   EmptyState,
   FilterBar,
   Icon,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import {} from "@vxture-platform/shared";
@@ -624,83 +625,79 @@ export function InvoicesPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-invoices-page"
-        header={
-          <PageHeader
-            icon="key"
-            eyebrow="财务结算"
-            title="发票管理"
-            description={tShared("invoiceReview.pageDescription")}
-            action={
-              <Button asChild variant="outline">
-                <Link href="/billing">
-                  <Icon name="table" size="xs" fallback="placeholder" />
-                  账单登记入口
-                </Link>
-              </Button>
-            }
+      <ViewLayout className="w-full vx-invoices-page">
+        <PageHeader
+          icon="key"
+          eyebrow="财务结算"
+          title="发票管理"
+          description={tShared("invoiceReview.pageDescription")}
+          action={
+            <Link
+              href="/billing"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="table" size="xs" fallback="placeholder" />
+              账单登记入口
+            </Link>
+          }
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="发票统计"
+            items={[
+              {
+                id: "total",
+                help: "当前筛选条件下的发票条数。",
+                icon: "key",
+                label: "发票总数",
+                value: formatNumber(invoices.length),
+                tags: [`筛选 ${formatNumber(filteredInvoices.length)}`],
+              },
+              {
+                id: "amount",
+                help: "有效发票（排除红冲与驳回）的开票金额合计。",
+                icon: "chart-bar",
+                label: "有效开票",
+                value: formatCurrency(invoiceAmount, "CNY"),
+                tags: [`完成 ${formatNumber(finishedCount)}`],
+                tone: "success",
+              },
+              {
+                id: "delivery-pending",
+                help: "已开具或发送中、尚未确认交付的发票。",
+                icon: "table",
+                label: "待交付",
+                value: formatNumber(deliveryPendingCount),
+                tags: [`线下 ${formatNumber(invoices.length)}`],
+                tone: deliveryPendingCount ? "warning" : "success",
+              },
+              {
+                id: "exception",
+                help: "红冲与被驳回的发票。",
+                icon: "warning",
+                label: "发票异常",
+                value: formatNumber(exceptionCount),
+                tags: ["红冲/驳回"],
+                tone: exceptionCount ? "danger" : "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="发票统计"
-              items={[
-                {
-                  id: "total",
-                  help: "当前筛选条件下的发票条数。",
-                  icon: "key",
-                  label: "发票总数",
-                  value: formatNumber(invoices.length),
-                  tags: [`筛选 ${formatNumber(filteredInvoices.length)}`],
-                },
-                {
-                  id: "amount",
-                  help: "有效发票（排除红冲与驳回）的开票金额合计。",
-                  icon: "chart-bar",
-                  label: "有效开票",
-                  value: formatCurrency(invoiceAmount, "CNY"),
-                  tags: [`完成 ${formatNumber(finishedCount)}`],
-                  tone: "success",
-                },
-                {
-                  id: "delivery-pending",
-                  help: "已开具或发送中、尚未确认交付的发票。",
-                  icon: "table",
-                  label: "待交付",
-                  value: formatNumber(deliveryPendingCount),
-                  tags: [`线下 ${formatNumber(invoices.length)}`],
-                  tone: deliveryPendingCount ? "warning" : "success",
-                },
-                {
-                  id: "exception",
-                  help: "红冲与被驳回的发票。",
-                  icon: "warning",
-                  label: "发票异常",
-                  value: formatNumber(exceptionCount),
-                  tags: ["红冲/驳回"],
-                  tone: exceptionCount ? "danger" : "success",
-                },
-              ]}
+          {operationFeedback ? (
+            <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
+              {operationFeedback}
+            </div>
+          ) : null}
+          {invoicesTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前发票列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标发票，请尝试缩小筛选范围（如按状态、类型等）重新查询。"
             />
-            {operationFeedback ? (
-              <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
-                {operationFeedback}
-              </div>
-            ) : null}
-            {invoicesTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前发票列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标发票，请尝试缩小筛选范围（如按状态、类型等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -798,9 +795,7 @@ export function InvoicesPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        bulkBar={
-          selectedInvoiceIds.size > 0 ? (
+          {selectedInvoiceIds.size > 0 ? (
             <BulkActionBar
               count={selectedInvoiceIds.size}
               actions={[
@@ -813,9 +808,7 @@ export function InvoicesPage() {
               ]}
               onClear={clearInvoiceSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="发票清单"
@@ -859,8 +852,6 @@ export function InvoicesPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -871,8 +862,8 @@ export function InvoicesPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {reviewTarget ? (
         <InvoiceReviewDialog

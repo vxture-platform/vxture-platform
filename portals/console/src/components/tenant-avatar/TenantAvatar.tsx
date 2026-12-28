@@ -13,7 +13,7 @@
  * 顶栏租户条上的 icon 固定不绑定头像(owner:暂时固定)。
  */
 
-import tenantDefaultLogo from "@vxture/design-system/assets/icons/tenant-default.png";
+import tenantDefaultLogo from "@vxture/design-system/assets/identity/tenant/default.png";
 import {
   Avatar,
   AvatarFallback,
@@ -81,7 +81,7 @@ export function TenantAvatar({
         />
       ) : null}
       <AvatarFallback
-        delayMs={0}
+        delay={0}
         className={TENANT_AVATAR_FALLBACK_CLASS}
         {...(alt ? { "aria-label": alt } : { "aria-hidden": true })}
       >

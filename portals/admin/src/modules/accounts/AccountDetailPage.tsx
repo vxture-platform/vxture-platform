@@ -40,7 +40,6 @@ import {
   Button,
   DataTable,
   DestructiveButton,
-  DetailPageTemplate,
   EmptyState,
   Icon,
   Section,
@@ -48,8 +47,8 @@ import {
   TableTitleCell,
   type DataTableColumn,
   type StatusBadgeTone,
+  ViewLayout,
 } from "@vxture/design-system";
-import avatarDefault from "@vxture/design-system/assets/icons/avatar-default.png";
 import {
   TICKET_STATUS_TONE,
   USER_KYC_STATUS_TONE,
@@ -354,246 +353,245 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
 
   if (!account) {
     return (
-      <DetailPageTemplate className="w-full" header={backLink}>
+      <ViewLayout className="w-full">
+        {backLink}
         <EmptyState
           title={loading ? "正在加载账号" : "未找到账号"}
           description={
             loading ? "正在读取账号详情。" : "该账号不存在或已被删除。"
           }
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   const accountCode = formatPrincipalNoOr(account.accountCode, "user", "—");
   const avatarSrc = account.avatarHash
     ? accountAvatarUrl(account.id, account.avatarHash)
-    : avatarDefault.src;
+    : undefined;
   const visibleLogins = loginExpanded
     ? account.loginHistory
     : account.loginHistory.slice(0, LOGIN_HISTORY_PREVIEW);
 
   return (
-    <DetailPageTemplate
-      className="w-full"
-      header={
-        <>
-          {backLink}
+    <ViewLayout className="w-full">
+      <>
+        {backLink}
 
-          {/* 概要卡：托起的面板 + 顶缘语气色条 + 右上角折叠钮。折叠态只收掉
+        {/* 概要卡：托起的面板 + 顶缘语气色条 + 右上角折叠钮。折叠态只收掉
               留白与读数列，身份行仍在——收起后要还能看出这是谁。
               结构与租户详情逐条对齐（owner：体系化、一致化）。 */}
-          <section
-            className={`relative grid min-w-0 rounded-xl border-t-2 border-primary/30 bg-card/60 px-xl ${
-              summaryExpanded ? "gap-lg py-xl" : "gap-0 py-sm"
-            }`}
-            aria-label={`${account.displayName} 标题概要`}
+        <section
+          className={`relative grid min-w-0 rounded-xl border-t-2 border-primary/30 bg-card/60 px-xl ${
+            summaryExpanded ? "gap-lg py-xl" : "gap-0 py-sm"
+          }`}
+          aria-label={`${account.displayName} 标题概要`}
+        >
+          <Button
+            className="absolute top-sm right-sm z-[1]"
+            variant="ghost"
+            size="icon-md"
+            aria-expanded={summaryExpanded}
+            aria-label={summaryExpanded ? "收起标题概要" : "展开标题概要"}
+            title={summaryExpanded ? "收起标题概要" : "展开标题概要"}
+            onClick={() => setSummaryExpanded((expanded) => !expanded)}
           >
-            <Button
-              className="absolute top-sm right-sm z-[1]"
-              variant="ghost"
-              size="icon-md"
-              aria-expanded={summaryExpanded}
-              aria-label={summaryExpanded ? "收起标题概要" : "展开标题概要"}
-              title={summaryExpanded ? "收起标题概要" : "展开标题概要"}
-              onClick={() => setSummaryExpanded((expanded) => !expanded)}
-            >
-              <Icon
-                name={summaryExpanded ? "chevron-up" : "chevron-down"}
-                size="xs"
-                fallback="chevron-down"
-              />
-            </Button>
+            <Icon
+              name={summaryExpanded ? "chevron-up" : "chevron-down"}
+              size="xs"
+              fallback="chevron-down"
+            />
+          </Button>
 
-            <header
+          <header
+            className={
+              summaryExpanded
+                ? "grid min-w-0 grid-cols-1 gap-xl xl:grid-cols-3 xl:[&>section:not(:last-child)]:border-r xl:[&>section:not(:last-child)]:border-dashed xl:[&>section:not(:last-child)]:border-primary/15 xl:[&>section:not(:last-child)]:pr-lg"
+                : "grid min-w-0 grid-cols-1 pr-3xl"
+            }
+          >
+            <section
               className={
                 summaryExpanded
-                  ? "grid min-w-0 grid-cols-1 gap-xl xl:grid-cols-3 xl:[&>section:not(:last-child)]:border-r xl:[&>section:not(:last-child)]:border-dashed xl:[&>section:not(:last-child)]:border-primary/15 xl:[&>section:not(:last-child)]:pr-lg"
-                  : "grid min-w-0 grid-cols-1 pr-3xl"
+                  ? "flex min-w-0 items-start gap-xl"
+                  : "flex min-w-0 items-center gap-sm"
               }
+              aria-label="账号概要"
             >
-              <section
-                className={
-                  summaryExpanded
-                    ? "flex min-w-0 items-start gap-xl"
-                    : "flex min-w-0 items-center gap-sm"
-                }
-                aria-label="账号概要"
-              >
-                {/* 区域 1：用户自己的头像，不是默认 icon。展开大图 + 底下一条
+              {/* 区域 1：用户自己的头像，不是默认 icon。展开大图 + 底下一条
                     浅淡的「重置为默认」，收起只留小图。icon 降为 Avatar 的
                     fallback——它本来就只是头像的回落。 */}
-                <div
+              <div
+                className={
+                  summaryExpanded
+                    ? "grid shrink-0 justify-items-center gap-2xs"
+                    : "grid shrink-0"
+                }
+              >
+                <Avatar
+                  key={account.avatarHash ?? "__default__"}
                   className={
                     summaryExpanded
-                      ? "grid shrink-0 justify-items-center gap-2xs"
-                      : "grid shrink-0"
+                      ? "size-media-md rounded-md"
+                      : "size-icon-lg rounded-md"
                   }
                 >
-                  <Avatar
-                    key={account.avatarHash ?? "__default__"}
-                    className={
-                      summaryExpanded
-                        ? "size-media-md rounded-md"
-                        : "size-icon-lg rounded-md"
-                    }
-                  >
+                  {avatarSrc ? (
                     <AvatarImage
                       src={avatarSrc}
                       alt={account.displayName}
                       className="rounded-md object-cover"
                     />
-                    <AvatarFallback
-                      delayMs={0}
-                      className="rounded-md bg-accent text-muted-foreground"
-                      aria-label={account.displayName}
-                    >
-                      <Icon
-                        name="user"
-                        size={summaryExpanded ? "md" : "sm"}
-                        fallback="placeholder"
-                      />
-                    </AvatarFallback>
-                  </Avatar>
-                  {summaryExpanded ? (
-                    /* 浅淡靠 className：本件没有 variant——破坏性动作不该有
+                  ) : null}
+                  <AvatarFallback
+                    delay={0}
+                    className="rounded-md bg-accent text-muted-foreground"
+                    aria-label={account.displayName}
+                  >
+                    <Icon
+                      name="user"
+                      size={summaryExpanded ? "md" : "sm"}
+                      fallback="placeholder"
+                    />
+                  </AvatarFallback>
+                </Avatar>
+                {summaryExpanded ? (
+                  /* 浅淡靠 className：本件没有 variant——破坏性动作不该有
                        「换个温和变体」这种选项，那是件的态度。重置是不可撤回的
                        删除，必须每次都问：step-up 凭据在有效期内会被复用，不能
                        拿它兼任确认。 */
-                    <DestructiveButton
-                      className="text-body-small font-normal"
-                      size="sm"
-                      disabled={resetting || !account.avatarHash}
-                      confirm={withLabels({
-                        verb: "重置",
-                        target: `用户「${account.displayName}」的头像`,
-                        consequence:
-                          "删除用户上传的头像、回落平台默认图，原图不留存、不可撤回。若二次验证仍在有效期内，确认后将直接执行、不再要求验证码。",
-                        onConfirm: handleResetAvatar,
-                      })}
-                    >
-                      重置为默认
-                    </DestructiveButton>
-                  ) : null}
-                </div>
+                  <DestructiveButton
+                    className="text-body-small font-normal"
+                    size="sm"
+                    disabled={resetting || !account.avatarHash}
+                    confirm={withLabels({
+                      verb: "重置",
+                      target: `用户「${account.displayName}」的头像`,
+                      consequence:
+                        "删除用户上传的头像、回落平台默认图，原图不留存、不可撤回。若二次验证仍在有效期内，确认后将直接执行、不再要求验证码。",
+                      onConfirm: handleResetAvatar,
+                    })}
+                  >
+                    重置为默认
+                  </DestructiveButton>
+                ) : null}
+              </div>
 
-                {/* 区域 2：名字 / 账号编码 / 状态标组。收起态排成一行。 */}
-                <div
-                  className={
-                    summaryExpanded
-                      ? "grid min-w-0 gap-2xs"
-                      : "flex min-w-0 items-center gap-sm"
-                  }
+              {/* 区域 2：名字 / 账号编码 / 状态标组。收起态排成一行。 */}
+              <div
+                className={
+                  summaryExpanded
+                    ? "grid min-w-0 gap-2xs"
+                    : "flex min-w-0 items-center gap-sm"
+                }
+              >
+                <h2
+                  className={`min-w-0 truncate font-semibold text-foreground ${
+                    summaryExpanded ? "text-heading-1" : "text-heading-2"
+                  }`}
                 >
-                  <h2
-                    className={`min-w-0 truncate font-semibold text-foreground ${
-                      summaryExpanded ? "text-heading-1" : "text-heading-2"
-                    }`}
+                  {account.displayName}
+                </h2>
+                <p className="m-0 min-w-0 shrink-0 truncate text-body-small font-extrabold text-muted-foreground">
+                  {accountCode}
+                </p>
+                <div
+                  className={`flex items-center gap-xs ${
+                    summaryExpanded ? "flex-wrap" : "flex-nowrap"
+                  }`}
+                >
+                  <StatusBadge tone={STATUS_TONE[account.status]}>
+                    {STATUS_LABEL[account.status]}
+                  </StatusBadge>
+                  <StatusBadge
+                    tone={USER_KYC_STATUS_TONE[account.verifiedStatus]}
                   >
-                    {account.displayName}
-                  </h2>
-                  <p className="m-0 min-w-0 shrink-0 truncate text-body-small font-extrabold text-muted-foreground">
-                    {accountCode}
-                  </p>
-                  <div
-                    className={`flex items-center gap-xs ${
-                      summaryExpanded ? "flex-wrap" : "flex-nowrap"
-                    }`}
-                  >
-                    <StatusBadge tone={STATUS_TONE[account.status]}>
-                      {STATUS_LABEL[account.status]}
-                    </StatusBadge>
-                    <StatusBadge
-                      tone={USER_KYC_STATUS_TONE[account.verifiedStatus]}
-                    >
-                      {kycLabels[account.verifiedStatus]}
-                    </StatusBadge>
-                  </div>
+                    {kycLabels[account.verifiedStatus]}
+                  </StatusBadge>
                 </div>
-              </section>
+              </div>
+            </section>
 
-              {summaryExpanded ? (
-                <>
-                  {/* 区域 3：他在哪儿、能用什么。租户只列名字与类型——那个租户
+            {summaryExpanded ? (
+              <>
+                {/* 区域 3：他在哪儿、能用什么。租户只列名字与类型——那个租户
                       有多少成员、收多少钱是租户详情的事，不往这页搬。 */}
-                  <section
-                    className="grid min-w-0 content-center gap-md"
-                    aria-label="租户与产品概要"
-                  >
-                    <div className="flex min-w-0 flex-col gap-2xs">
-                      <span className="truncate text-label-small text-muted-foreground">
-                        所属租户
-                      </span>
-                      {account.tenantBindings.length ? (
-                        <ul className="m-0 grid list-none gap-2xs p-0">
-                          {account.tenantBindings.map((binding) => (
-                            <li
-                              key={binding.tenantId}
-                              className="flex min-w-0 items-center gap-xs"
+                <section
+                  className="grid min-w-0 content-center gap-md"
+                  aria-label="租户与产品概要"
+                >
+                  <div className="flex min-w-0 flex-col gap-2xs">
+                    <span className="truncate text-label-small text-muted-foreground">
+                      所属租户
+                    </span>
+                    {account.tenantBindings.length ? (
+                      <ul className="m-0 grid list-none gap-2xs p-0">
+                        {account.tenantBindings.map((binding) => (
+                          <li
+                            key={binding.tenantId}
+                            className="flex min-w-0 items-center gap-xs"
+                          >
+                            <Icon
+                              name={tenantTypeIcon(binding.tenantType)}
+                              size="xs"
+                              fallback="placeholder"
+                              aria-hidden="true"
+                              className="shrink-0 text-muted-foreground"
+                            />
+                            <span className="min-w-0 truncate text-body-small text-foreground">
+                              {binding.tenantName}
+                            </span>
+                            <StatusBadge
+                              tone="neutral"
+                              icon={false}
+                              className="shrink-0"
                             >
-                              <Icon
-                                name={tenantTypeIcon(binding.tenantType)}
-                                size="xs"
-                                fallback="placeholder"
-                                aria-hidden="true"
-                                className="shrink-0 text-muted-foreground"
-                              />
-                              <span className="min-w-0 truncate text-body-small text-foreground">
-                                {binding.tenantName}
-                              </span>
-                              <StatusBadge
-                                tone="neutral"
-                                icon={false}
-                                className="shrink-0"
-                              >
-                                {tenantTypeLabel(binding.tenantType)}
-                              </StatusBadge>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <span className="text-body-small text-muted-foreground">
-                          —
-                        </span>
-                      )}
-                    </div>
-                    {/* 产品权限：**去重后**的一排标 + 一个总数。同一个产品在他
+                              {tenantTypeLabel(binding.tenantType)}
+                            </StatusBadge>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-body-small text-muted-foreground">
+                        —
+                      </span>
+                    )}
+                  </div>
+                  {/* 产品权限：**去重后**的一排标 + 一个总数。同一个产品在他
                         三个租户里各订一份，对「他能用什么」来说仍是一个。 */}
-                    <AccountKeyMetric
-                      label="产品权限"
-                      value={`${account.productNames.length} 个`}
-                      tags={account.productNames}
-                    />
-                  </section>
+                  <AccountKeyMetric
+                    label="产品权限"
+                    value={`${account.productNames.length} 个`}
+                    tags={account.productNames}
+                  />
+                </section>
 
-                  {/* 区域 4：他惹了多少事、最近什么时候来过。 */}
-                  <section
-                    className="grid min-w-0 content-center gap-md"
-                    aria-label="工单与活跃概要"
-                  >
-                    {/* 「未接 / 总计」而不是只给未接：只看未接不知道分母，
+                {/* 区域 4：他惹了多少事、最近什么时候来过。 */}
+                <section
+                  className="grid min-w-0 content-center gap-md"
+                  aria-label="工单与活跃概要"
+                >
+                  {/* 「未接 / 总计」而不是只给未接：只看未接不知道分母，
                         3 张未接在总共 5 张和总共 500 张里是两回事。 */}
-                    <AccountKeyMetric
-                      label="工单数量"
-                      value={`${account.ticketOpenCount} / ${account.ticketTotalCount}`}
-                      tags={["未接 / 总计"]}
-                    />
-                    <AccountKeyMetric
-                      label="最近活跃"
-                      value={formatDateTime(account.lastActiveAt, locale)}
-                      tags={[
-                        resolveIpLocation(account.lastActiveIp),
-                        `30 天 ${account.loginCount30d} 次`,
-                      ]}
-                    />
-                  </section>
-                </>
-              ) : null}
-            </header>
-          </section>
-        </>
-      }
-    >
+                  <AccountKeyMetric
+                    label="工单数量"
+                    value={`${account.ticketOpenCount} / ${account.ticketTotalCount}`}
+                    tags={["未接 / 总计"]}
+                  />
+                  <AccountKeyMetric
+                    label="最近活跃"
+                    value={formatDateTime(account.lastActiveAt, locale)}
+                    tags={[
+                      resolveIpLocation(account.lastActiveIp),
+                      `30 天 ${account.loginCount30d} 次`,
+                    ]}
+                  />
+                </section>
+              </>
+            ) : null}
+          </header>
+        </section>
+      </>
       {error ? (
         <p className="text-body-small text-destructive-text">{error}</p>
       ) : null}
@@ -696,6 +694,6 @@ export function AccountDetailPage({ accountId }: { accountId: string }) {
           <EmptyState title="暂无工单" description="该账号还没有提交过工单。" />
         )}
       </Section>
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

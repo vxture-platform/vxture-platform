@@ -6,7 +6,6 @@ import Link from "next/link";
 import {
   Button,
   DetailList,
-  DetailPageTemplate,
   DetailRow,
   EditableRow,
   EmptyState,
@@ -19,6 +18,8 @@ import {
   StatusBadge,
   TableTitleCell,
   toneSurfaceClasses,
+  ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import { orUnset, seatLimitLabel } from "@/modules/shared/display";
 import type { IconName, StatusBadgeTone } from "@vxture/design-system";
@@ -339,22 +340,22 @@ function SubscriptionDetails({
         </div>
         <div className="inline-flex flex-wrap items-center justify-end gap-sm justify-start ">
           {subscription.solutionAssociation.solutionCode ? (
-            <Button asChild variant="outline">
-              <Link
-                href={`/product-solutions/${encodeURIComponent(subscription.solutionAssociation.solutionCode)}`}
-              >
-                <Icon name="workflow" size="xs" fallback="placeholder" />
-                业务方案
-              </Link>
-            </Button>
+            <Link
+              href={`/product-solutions/${encodeURIComponent(subscription.solutionAssociation.solutionCode)}`}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="workflow" size="xs" fallback="placeholder" />
+              业务方案
+            </Link>
           ) : null}
           {servicePlanHref ? (
-            <Button asChild variant="outline">
-              <Link href={servicePlanHref}>
-                <Icon name="star" size="xs" fallback="placeholder" />
-                服务套餐
-              </Link>
-            </Button>
+            <Link
+              href={servicePlanHref}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="star" size="xs" fallback="placeholder" />
+              服务套餐
+            </Link>
           ) : null}
         </div>
       </section>
@@ -575,140 +576,130 @@ export function SubscriptionDetailPage({
 
   if (!loading && !subscription) {
     return (
-      <DetailPageTemplate
-        className="min-w-0"
-        header={
-          <PageHeader
-            icon="star"
-            title="订阅详情"
-            description="未找到对应的订阅实例。"
-            action={
-              <Button asChild variant="outline">
-                <Link href="/subscriptions">
-                  <Icon name="arrow-left" size="xs" fallback="placeholder" />
-                  {tShared("actions.backToList")}
-                </Link>
-              </Button>
-            }
-          />
-        }
-      >
+      <ViewLayout className="min-w-0">
+        <PageHeader
+          icon="star"
+          title="订阅详情"
+          description="未找到对应的订阅实例。"
+          action={
+            <Link
+              href="/subscriptions"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="arrow-left" size="xs" fallback="placeholder" />
+              {tShared("actions.backToList")}
+            </Link>
+          }
+        />
         <EmptyState
           title="订阅实例不存在"
           description="该订阅可能已归档，或当前账号无权访问。"
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   return (
-    <DetailPageTemplate
-      className="min-w-0 vx-subscription-detail-page"
-      header={
-        <PageHeader
-          icon="star"
-          title={
-            subscription
-              ? `${subscription.tenantName} / ${subscription.tierName}`
-              : "订阅详情"
-          }
-          description={
-            subscription?.solutionAssociation.note ??
-            "正在读取租户订阅权益实例。"
-          }
-          action={
-            <div className="inline-flex flex-wrap items-center justify-end gap-sm">
-              <Button asChild variant="outline">
-                <Link href="/subscriptions">
-                  <Icon name="arrow-left" size="xs" fallback="placeholder" />
-                  {tShared("actions.backToList")}
-                </Link>
-              </Button>
-              {subscription ? (
-                <Button asChild variant="outline">
-                  <Link
-                    href={`/tenants/${encodeURIComponent(subscription.tenantCode)}`}
-                  >
-                    <Icon name="buildings" size="xs" fallback="placeholder" />
-                    租户详情
-                  </Link>
+    <ViewLayout className="min-w-0 vx-subscription-detail-page">
+      <PageHeader
+        icon="star"
+        title={
+          subscription
+            ? `${subscription.tenantName} / ${subscription.tierName}`
+            : "订阅详情"
+        }
+        description={
+          subscription?.solutionAssociation.note ?? "正在读取租户订阅权益实例。"
+        }
+        action={
+          <div className="inline-flex flex-wrap items-center justify-end gap-sm">
+            <Link
+              href="/subscriptions"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="arrow-left" size="xs" fallback="placeholder" />
+              {tShared("actions.backToList")}
+            </Link>
+            {subscription ? (
+              <Link
+                href={`/tenants/${encodeURIComponent(subscription.tenantCode)}`}
+                className={buttonVariants({ variant: "outline" })}
+              >
+                <Icon name="buildings" size="xs" fallback="placeholder" />
+                租户详情
+              </Link>
+            ) : null}
+            {subscription ? (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => requestSubscriptionAction("renew")}
+                  disabled={!canRunSubscriptionAction("renew", subscription)}
+                  title={
+                    subscriptionActionDisabledReason("renew", subscription) ??
+                    undefined
+                  }
+                >
+                  <Icon
+                    name={subscriptionActionIcon("renew")}
+                    size="xs"
+                    fallback="placeholder"
+                  />
+                  {subscriptionActionLabel("renew")}
                 </Button>
-              ) : null}
-              {subscription ? (
-                <>
-                  <Button
-                    variant="outline"
-                    onClick={() => requestSubscriptionAction("renew")}
-                    disabled={!canRunSubscriptionAction("renew", subscription)}
-                    title={
-                      subscriptionActionDisabledReason("renew", subscription) ??
-                      undefined
-                    }
-                  >
-                    <Icon
-                      name={subscriptionActionIcon("renew")}
-                      size="xs"
-                      fallback="placeholder"
-                    />
-                    {subscriptionActionLabel("renew")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() =>
-                      requestSubscriptionAction(
-                        subscriptionToggleAction(subscription.status),
-                      )
-                    }
-                    disabled={
-                      !canRunSubscriptionAction(
-                        subscriptionToggleAction(subscription.status),
-                        subscription,
-                      )
-                    }
-                    title={
-                      subscriptionActionDisabledReason(
-                        subscriptionToggleAction(subscription.status),
-                        subscription,
-                      ) ?? undefined
-                    }
-                  >
-                    <Icon
-                      name={subscriptionActionIcon(
-                        subscriptionToggleAction(subscription.status),
-                      )}
-                      size="xs"
-                      fallback="placeholder"
-                    />
-                    {subscriptionActionLabel(
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    requestSubscriptionAction(
+                      subscriptionToggleAction(subscription.status),
+                    )
+                  }
+                  disabled={
+                    !canRunSubscriptionAction(
+                      subscriptionToggleAction(subscription.status),
+                      subscription,
+                    )
+                  }
+                  title={
+                    subscriptionActionDisabledReason(
+                      subscriptionToggleAction(subscription.status),
+                      subscription,
+                    ) ?? undefined
+                  }
+                >
+                  <Icon
+                    name={subscriptionActionIcon(
                       subscriptionToggleAction(subscription.status),
                     )}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    className="vx-subscription-action-button--danger"
-                    onClick={() => requestSubscriptionAction("cancel")}
-                    disabled={!canRunSubscriptionAction("cancel", subscription)}
-                    title={
-                      subscriptionActionDisabledReason(
-                        "cancel",
-                        subscription,
-                      ) ?? undefined
-                    }
-                  >
-                    <Icon
-                      name={subscriptionActionIcon("cancel")}
-                      size="xs"
-                      fallback="placeholder"
-                    />
-                    {subscriptionActionLabel("cancel")}
-                  </Button>
-                </>
-              ) : null}
-            </div>
-          }
-        />
-      }
-    >
+                    size="xs"
+                    fallback="placeholder"
+                  />
+                  {subscriptionActionLabel(
+                    subscriptionToggleAction(subscription.status),
+                  )}
+                </Button>
+                <Button
+                  variant="outline"
+                  className="vx-subscription-action-button--danger"
+                  onClick={() => requestSubscriptionAction("cancel")}
+                  disabled={!canRunSubscriptionAction("cancel", subscription)}
+                  title={
+                    subscriptionActionDisabledReason("cancel", subscription) ??
+                    undefined
+                  }
+                >
+                  <Icon
+                    name={subscriptionActionIcon("cancel")}
+                    size="xs"
+                    fallback="placeholder"
+                  />
+                  {subscriptionActionLabel("cancel")}
+                </Button>
+              </>
+            ) : null}
+          </div>
+        }
+      />
       {operationFeedback ? (
         <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
           {operationFeedback}
@@ -749,6 +740,6 @@ export function SubscriptionDetailPage({
           onSubmit={handleSubmitSubscriptionAction}
         />
       ) : null}
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

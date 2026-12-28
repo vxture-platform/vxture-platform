@@ -28,6 +28,7 @@ import {
   EmptyState,
   Section,
   StatusBadge,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { StatusBadgeTone } from "@vxture/design-system";
 import {
@@ -200,9 +201,15 @@ export function OperatorNoticesSection() {
                 </span>
                 <span className="flex shrink-0 items-center gap-xs">
                   {notice.link ? (
-                    <Button variant="ghost" size="sm" asChild>
-                      <a href={notice.link}>去看看</a>
-                    </Button>
+                    <a
+                      href={notice.link}
+                      className={buttonVariants({
+                        variant: "ghost",
+                        size: "sm",
+                      })}
+                    >
+                      去看看
+                    </a>
                   ) : null}
                   {isUnread ? (
                     <Button

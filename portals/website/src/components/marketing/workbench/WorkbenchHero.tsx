@@ -7,7 +7,7 @@
  * @date 2026-11-03
  */
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { WorkbenchScreenshots } from "./WorkbenchScreenshots";
 
@@ -40,12 +40,13 @@ export function WorkbenchHero() {
             {t("hero.description")}
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
-            <Button asChild size="lg">
-              <Link href="/contact#support">
-                {t("hero.primaryAction")}
-                <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
-              </Link>
-            </Button>
+            <Link
+              href="/contact#support"
+              className={buttonVariants({ size: "lg" })}
+            >
+              {t("hero.primaryAction")}
+              <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
+            </Link>
           </div>
         </div>
         <div className="mt-10 lg:mt-14">

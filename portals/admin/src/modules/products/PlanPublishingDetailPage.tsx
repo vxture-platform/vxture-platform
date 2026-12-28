@@ -59,7 +59,6 @@ import {
   Badge,
   Button,
   DataTable,
-  DetailPageTemplate,
   DialogForm,
   EmptyState,
   Field,
@@ -75,6 +74,7 @@ import {
   Switch,
   Textarea,
   useToast,
+  ViewLayout,
 } from "@vxture/design-system";
 import type {
   ActionMenuItem,
@@ -687,17 +687,19 @@ export function PlanPublishingDetailPage({
 
   if (!loading && !product) {
     return (
-      <DetailPageTemplate className="min-w-0" header={header}>
+      <ViewLayout className="min-w-0">
+        {header}
         <EmptyState
           title={t("list.empty")}
           description={t("list.loadFailed")}
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   return (
-    <DetailPageTemplate className="min-w-0" header={header}>
+    <ViewLayout className="min-w-0">
+      {header}
       {/* ── 档位区：一条套餐一张卡，标题是套餐名 ───────────────────────── */}
       <Section
         aria-label={t("list.sellingTiers")}
@@ -1282,6 +1284,6 @@ export function PlanPublishingDetailPage({
           </Field>
         </DialogForm>
       ) : null}
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

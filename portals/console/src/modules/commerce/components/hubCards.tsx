@@ -37,6 +37,7 @@ import {
   Progress,
   StatusBadge,
   cn,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { ActionMenuItem, IconName } from "@vxture/design-system";
 import { Link, useRouter } from "@/lib/i18n/navigation";
@@ -475,22 +476,22 @@ export function SubscriptionProductCard({
           ) : null}
           {/* 「升级」外链官网定价页：先看档位与价格，再进 console 下单（与官网卡片同一裁定） */}
           {showUpgrade && productCode ? (
-            <Button asChild variant="outline" size="sm">
-              <a
-                href={buildWebsitePricingUrl(locale, productCode)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t("card.upgrade")}
-              </a>
-            </Button>
+            <a
+              href={buildWebsitePricingUrl(locale, productCode)}
+              target="_blank"
+              rel="noreferrer"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              {t("card.upgrade")}
+            </a>
           ) : null}
           {showRenew ? (
-            <Button asChild size="sm">
-              <Link href={`/subscribe?product=${productCode}&intent=renew`}>
-                {t("card.renew")}
-              </Link>
-            </Button>
+            <Link
+              href={`/subscribe?product=${productCode}&intent=renew`}
+              className={buttonVariants({ size: "sm" })}
+            >
+              {t("card.renew")}
+            </Link>
           ) : null}
           <ActionMenu
             label={t("card.moreActions")}

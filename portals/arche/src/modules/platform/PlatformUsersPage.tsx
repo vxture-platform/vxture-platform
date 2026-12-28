@@ -21,13 +21,14 @@ import {
   FieldLabel,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, StatusBadgeTone } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -1054,70 +1055,63 @@ export function PlatformUsersPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full "
-        header={
-          <PageHeader
-            icon="user"
-            eyebrow="身份权限"
-            title="平台用户"
-            description="管理平台内部管理员、运营人员和运维人员；平台用户不归属于任何租户。"
+      <ViewLayout className="w-full ">
+        <PageHeader
+          icon="user"
+          eyebrow="身份权限"
+          title="平台用户"
+          description="管理平台内部管理员、运营人员和运维人员；平台用户不归属于任何租户。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="平台用户统计"
+            columns={3}
+            items={[
+              {
+                id: "total",
+                help: "平台管理员账号总数，含停用与锁定的。",
+                icon: "user",
+                label: "用户总数",
+                value: formatNumber(admins.length),
+                tags: [`系统用户 ${formatNumber(systemCount)}人`],
+                // 身份类图标原本走 `--identity-icon` 修饰去色：这张是基数不是状态。
+                tone: "neutral",
+              },
+              {
+                id: "enabled",
+                help: "状态为启用、可登录的管理员。",
+                icon: "check",
+                label: "启用用户",
+                value: formatNumber(enabledCount),
+                tags: ["可登录"],
+                tone: "success",
+              },
+              {
+                id: "other",
+                help: "停用、锁定、待激活、暂停之和。",
+                icon: "x",
+                label: "其他用户",
+                value: formatNumber(otherUserCount),
+                tags: [
+                  ...(disabledCount
+                    ? [`停用 ${formatNumber(disabledCount)}`]
+                    : []),
+                  ...(lockedCount ? [`锁定 ${formatNumber(lockedCount)}`] : []),
+                  ...(pendingCount
+                    ? [`待激活 ${formatNumber(pendingCount)}`]
+                    : []),
+                  ...(suspendedCount
+                    ? [`暂停 ${formatNumber(suspendedCount)}`]
+                    : []),
+                ],
+                tone: "danger",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="平台用户统计"
-              columns={3}
-              items={[
-                {
-                  id: "total",
-                  help: "平台管理员账号总数，含停用与锁定的。",
-                  icon: "user",
-                  label: "用户总数",
-                  value: formatNumber(admins.length),
-                  tags: [`系统用户 ${formatNumber(systemCount)}人`],
-                  // 身份类图标原本走 `--identity-icon` 修饰去色：这张是基数不是状态。
-                  tone: "neutral",
-                },
-                {
-                  id: "enabled",
-                  help: "状态为启用、可登录的管理员。",
-                  icon: "check",
-                  label: "启用用户",
-                  value: formatNumber(enabledCount),
-                  tags: ["可登录"],
-                  tone: "success",
-                },
-                {
-                  id: "other",
-                  help: "停用、锁定、待激活、暂停之和。",
-                  icon: "x",
-                  label: "其他用户",
-                  value: formatNumber(otherUserCount),
-                  tags: [
-                    ...(disabledCount
-                      ? [`停用 ${formatNumber(disabledCount)}`]
-                      : []),
-                    ...(lockedCount
-                      ? [`锁定 ${formatNumber(lockedCount)}`]
-                      : []),
-                    ...(pendingCount
-                      ? [`待激活 ${formatNumber(pendingCount)}`]
-                      : []),
-                    ...(suspendedCount
-                      ? [`暂停 ${formatNumber(suspendedCount)}`]
-                      : []),
-                  ],
-                  tone: "danger",
-                },
-              ]}
-            />
-          </>
-        }
-        filters={
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -1176,8 +1170,6 @@ export function PlatformUsersPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="平台用户清单"
@@ -1229,8 +1221,6 @@ export function PlatformUsersPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={clampedCurrentPage}
             pageCount={pageCount}
@@ -1241,8 +1231,8 @@ export function PlatformUsersPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
       {detailAdmin ? (
         <PlatformUserDetailDialog
           admin={detailAdmin}

@@ -45,7 +45,7 @@ import Image from "next/image";
  */
 
 import { useWebsiteDateFormat } from "@/lib/date-format";
-import { Button, Icon } from "@vxture/design-system";
+import { Button, Icon, buttonVariants } from "@vxture/design-system";
 import { SuspensionDetailDialog } from "./SuspensionDetailDialog";
 import { MaintenanceDetailDialog } from "./MaintenanceDetailDialog";
 import type { IconName } from "@vxture/design-system";
@@ -458,22 +458,23 @@ export function ProductCatalogCard({
                   新进一档，维护期间不接。 */}
               {maintenanceButton ??
                 (subscription?.canUpgrade && !sunset ? (
-                  <Button asChild variant="outline">
-                    <Link href={pricingHref} target="_blank">
-                      {labels.actions.upgrade}
-                    </Link>
-                  </Button>
+                  <Link
+                    href={pricingHref}
+                    target="_blank"
+                    className={buttonVariants({ variant: "outline" })}
+                  >
+                    {labels.actions.upgrade}
+                  </Link>
                 ) : null)}
               {productHomeUrl ? (
-                <Button asChild>
-                  <a
-                    href={productHomeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {labels.actions.enter}
-                  </a>
-                </Button>
+                <a
+                  href={productHomeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={buttonVariants()}
+                >
+                  {labels.actions.enter}
+                </a>
               ) : (
                 <Button disabled title={labels.actions.noEntry}>
                   {labels.actions.noEntry}
@@ -504,18 +505,22 @@ export function ProductCatalogCard({
               ) : (
                 <>
                   {product.hasInviteTier ? (
-                    <Button asChild variant="outline">
-                      <Link href={pricingHref} target="_blank">
-                        {labels.actions.inviteSubscribe}
-                      </Link>
-                    </Button>
+                    <Link
+                      href={pricingHref}
+                      target="_blank"
+                      className={buttonVariants({ variant: "outline" })}
+                    >
+                      {labels.actions.inviteSubscribe}
+                    </Link>
                   ) : null}
                   {product.hasPublicTier ? (
-                    <Button asChild>
-                      <Link href={pricingHref} target="_blank">
-                        {labels.actions.subscribe}
-                      </Link>
-                    </Button>
+                    <Link
+                      href={pricingHref}
+                      target="_blank"
+                      className={buttonVariants()}
+                    >
+                      {labels.actions.subscribe}
+                    </Link>
                   ) : null}
                 </>
               )}

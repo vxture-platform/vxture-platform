@@ -1,5 +1,7 @@
 "use client";
 
+import { PlatformSidebarNav } from "@vxture/platform-browser/preferences";
+
 /**
  * OperaShell — Opera 外壳（DS 共享外壳组件重建）。
  *
@@ -49,7 +51,6 @@ import {
   ShellPageContainer,
   ShellPreferencePanel,
   ShellSearchBox,
-  ShellSidebarNav,
   ShellUserMenu,
   ShellViewport,
   ToastProvider,
@@ -318,7 +319,7 @@ export function OperaShell({
     /* Tooltip 与 Toast 都是**必须有 Provider 才能用**的：Radix 的 Tooltip.Root
      * 在没有 Provider 时直接抛错（收起导航的图标提示会整页崩），useToast 同理。
      * 挂在外壳上，全部页面共用一套延迟与一个 toast 队列。 */
-    <TooltipProvider delayDuration={300}>
+    <TooltipProvider delay={300}>
       <ToastProvider>
         <ShellViewport
           focusMode={focusMode}
@@ -469,7 +470,7 @@ export function OperaShell({
             />
           }
           sidebar={
-            <ShellSidebarNav
+            <PlatformSidebarNav
               sections={operaNavSections}
               collapsed={collapsed}
               onToggleCollapsed={toggleNav}

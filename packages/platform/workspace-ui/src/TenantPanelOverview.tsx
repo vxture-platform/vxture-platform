@@ -118,39 +118,38 @@ function ResourceRow({
         <span className="truncate text-label text-foreground">{label}</span>
         <span className="text-body-small text-muted-foreground">workspace</span>
       </div>
-      <TooltipProvider delayDuration={200}>
+      <TooltipProvider delay={200}>
         <Tooltip>
-          <TooltipTrigger asChild>
-            <div
-              tabIndex={0}
-              aria-label={label}
-              data-tenant-resource-value
-              className="flex w-5/12 min-w-0 flex-col gap-2xs rounded-sm text-right outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <div className="flex items-baseline justify-end gap-2xs tabular-nums">
-                <span className="text-lg font-medium text-foreground">
-                  {amount}
-                </span>
-                {unit && (
-                  <span className="text-body-small text-muted-foreground">
-                    {unit}
-                  </span>
-                )}
-              </div>
-              <Progress
-                value={known ? Math.min(100, Math.max(0, percent)) : undefined}
+          <TooltipTrigger
+            render={
+              <div
+                tabIndex={0}
                 aria-label={label}
-                className="h-2xs"
-              />
-            </div>
-          </TooltipTrigger>
+                data-tenant-resource-value
+                className="flex w-5/12 min-w-0 flex-col gap-2xs rounded-sm text-right outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <div className="flex items-baseline justify-end gap-2xs tabular-nums">
+                  <span className="text-lg font-medium text-foreground">
+                    {amount}
+                  </span>
+                  {unit && (
+                    <span className="text-body-small text-muted-foreground">
+                      {unit}
+                    </span>
+                  )}
+                </div>
+                <Progress
+                  value={known ? Math.min(100, Math.max(0, percent)) : null}
+                  aria-label={label}
+                  className="h-2xs"
+                />
+              </div>
+            }
+          />
           <TooltipContent
             side="right"
             align="center"
             sideOffset={12}
-            collisionPadding={12}
-            avoidCollisions
-            sticky="always"
             data-tenant-resource-tooltip
             className="text-body-small font-normal"
           >

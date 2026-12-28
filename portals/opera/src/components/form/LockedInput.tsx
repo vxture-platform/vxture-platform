@@ -82,7 +82,7 @@ export function LockedInput({
     <InputGroup>
       <InputGroupInput {...props} disabled={locked} />
       {locked ? (
-        <InputGroupAddon align="end">
+        <InputGroupAddon align="inline-end">
           {onUnlock ? (
             /* `type="button"`：这件常常长在 `<form>` 里，不写就是 submit，
                点「修改」会把整张表单提交掉。 */

@@ -287,7 +287,7 @@ export function CopyableInput({
     <InputGroup>
       <InputGroupInput {...props} value={value} />
       {canCopy ? (
-        <InputGroupAddon align="end">
+        <InputGroupAddon align="inline-end">
           <Button
             type="button"
             variant="ghost"

@@ -7,7 +7,7 @@ import {
   FactList,
   Icon,
   LabeledValue,
-  LevelMarker,
+  Badge,
   MetricCard,
   MetricGrid,
   PanelCard,
@@ -27,7 +27,6 @@ import {
 import { toStatusTone } from "@/modules/shared/tone";
 import type {
   IconName,
-  Level,
   MetricGridItem,
   StatusBadgeTone,
 } from "@vxture/design-system";
@@ -344,13 +343,8 @@ const TONE_TEXT: Record<StatusBadgeTone, string> = {
   danger: "text-destructive-text",
 };
 
-/** 名次 → 等级：第 1 名最高（L5），第 5 名及以后落到 L1。 */
-function rankLevel(rank: number): Level {
-  return Math.min(5, Math.max(1, 6 - rank)) as Level;
-}
-
 /**
- * 前三名有徽章图，之后回落到等级记号——图只有三张。
+ * 前三名有徽章图，之后显示排名——图只有三张。
  *
  * 原先还有个 `muted` 态给"待接入 / 暂无数据"的补位行去色。补位行本身
  * 2026-08-30 摘掉了（不足三条就只画有的几条，一条没有走 PanelList 的空态），
@@ -365,9 +359,9 @@ function RankMedal({ rank }: { rank: number }) {
 
   if (rank > 3) {
     return (
-      <LevelMarker level={rankLevel(rank)} aria-label={`第 ${rank} 名`}>
+      <Badge shape="circle" variant="secondary" aria-label={`第 ${rank} 名`}>
         {rank}
-      </LevelMarker>
+      </Badge>
     );
   }
 
@@ -414,11 +408,13 @@ function DetailTip({ detail }: { detail: string }) {
     /* 原来是 `:hover > span` 的绝对定位浮层，自带一套开合动画与窄屏翻边。
      * `Tooltip` 管这些，还管键盘聚焦与 Esc。 */
     <Tooltip>
-      <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-md" aria-label={detail}>
-          <Icon name="help" size="xs" fallback="placeholder" />
-        </Button>
-      </TooltipTrigger>
+      <TooltipTrigger
+        render={
+          <Button variant="ghost" size="icon-md" aria-label={detail}>
+            <Icon name="help" size="xs" fallback="placeholder" />
+          </Button>
+        }
+      />
       <TooltipContent>{detail}</TooltipContent>
     </Tooltip>
   );

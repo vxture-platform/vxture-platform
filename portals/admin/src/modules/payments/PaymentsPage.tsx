@@ -14,7 +14,6 @@ import {
   ActionMenu,
   Banner,
   BulkActionBar,
-  Button,
   DataTable,
   DialogForm,
   EmptyState,
@@ -22,12 +21,14 @@ import {
   Icon,
   Input,
   Label,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
+  ViewLayout,
+  Stack,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -738,97 +739,89 @@ export function PaymentsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-payments-page"
-        header={
-          <PageHeader
-            icon="check"
-            eyebrow="财务结算"
-            title="收款管理"
-            description="运营侧收款台账 MVP：集中查看线下/线上收款记录、账单关联和对账状态；确认收款仍从订单侧进入。"
-            action={
-              <Button asChild variant="outline">
-                <Link href="/orders">
-                  <Icon name="table" size="xs" fallback="placeholder" />
-                  订单收款入口
-                </Link>
-              </Button>
-            }
-          />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="收款统计"
-              items={[
-                {
-                  id: "records",
-                  help: "当前筛选条件下的收款记录条数。",
-                  icon: "check",
-                  label: "收款记录",
-                  value: formatNumber(payments.length),
-                  tags: [`筛选 ${formatNumber(filteredPayments.length)}`],
-                },
-                {
-                  id: "paid-amount",
-                  help: tPage("cashSummaryHelp"),
-                  icon: "chart-bar",
-                  label: tPage("cashReceived"),
-                  value:
-                    cashTotals
-                      .map(([currency, total]) =>
-                        formatCashTotal(total.received, currency, locale),
-                      )
-                      .join(" · ") || tPage("noCashReceived"),
-                  tags: cashTotals
-                    .filter(([, total]) => total.offline !== 0)
+      <ViewLayout className="w-full vx-payments-page">
+        <PageHeader
+          icon="check"
+          eyebrow="财务结算"
+          title="收款管理"
+          description="运营侧收款台账 MVP：集中查看线下/线上收款记录、账单关联和对账状态；确认收款仍从订单侧进入。"
+          action={
+            <Link
+              href="/orders"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="table" size="xs" fallback="placeholder" />
+              订单收款入口
+            </Link>
+          }
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="收款统计"
+            items={[
+              {
+                id: "records",
+                help: "当前筛选条件下的收款记录条数。",
+                icon: "check",
+                label: "收款记录",
+                value: formatNumber(payments.length),
+                tags: [`筛选 ${formatNumber(filteredPayments.length)}`],
+              },
+              {
+                id: "paid-amount",
+                help: tPage("cashSummaryHelp"),
+                icon: "chart-bar",
+                label: tPage("cashReceived"),
+                value:
+                  cashTotals
                     .map(([currency, total]) =>
-                      tPage("offlineAmount", {
-                        amount: formatCashTotal(
-                          total.offline,
-                          currency,
-                          locale,
-                        ),
-                      }),
-                    ),
-                  tone: "success",
-                },
-                {
-                  id: "pending-verify",
-                  help: "状态为待复核的收款记录。",
-                  icon: "clock",
-                  label: "待复核",
-                  value: formatNumber(pendingVerifyCount),
-                  tags: [`部分 ${formatNumber(partialCount)}`],
-                  tone:
-                    pendingVerifyCount || partialCount ? "warning" : "success",
-                },
-                {
-                  id: "attention",
-                  help: "对账状态非正常的收款记录。",
-                  icon: "warning",
-                  label: "需关注",
-                  value: formatNumber(attentionCount),
-                  tags: ["对账异常"],
-                  tone: attentionCount ? "danger" : "success",
-                },
-              ]}
+                      formatCashTotal(total.received, currency, locale),
+                    )
+                    .join(" · ") || tPage("noCashReceived"),
+                tags: cashTotals
+                  .filter(([, total]) => total.offline !== 0)
+                  .map(([currency, total]) =>
+                    tPage("offlineAmount", {
+                      amount: formatCashTotal(total.offline, currency, locale),
+                    }),
+                  ),
+                tone: "success",
+              },
+              {
+                id: "pending-verify",
+                help: "状态为待复核的收款记录。",
+                icon: "clock",
+                label: "待复核",
+                value: formatNumber(pendingVerifyCount),
+                tags: [`部分 ${formatNumber(partialCount)}`],
+                tone:
+                  pendingVerifyCount || partialCount ? "warning" : "success",
+              },
+              {
+                id: "attention",
+                help: "对账状态非正常的收款记录。",
+                icon: "warning",
+                label: "需关注",
+                value: formatNumber(attentionCount),
+                tags: ["对账异常"],
+                tone: attentionCount ? "danger" : "success",
+              },
+            ]}
+          />
+          {refreshFailed ? (
+            <Banner tone="warning" title={tPage("refreshFailed")} />
+          ) : null}
+          {paymentsTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前收款列表可能未展示全部数据"
+              description={tPage("loadedLimit")}
             />
-            {refreshFailed ? (
-              <Banner tone="warning" title={tPage("refreshFailed")} />
-            ) : null}
-            {paymentsTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前收款列表可能未展示全部数据"
-                description={tPage("loadedLimit")}
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -946,9 +939,7 @@ export function PaymentsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        bulkBar={
-          selectedPaymentIds.size > 0 ? (
+          {selectedPaymentIds.size > 0 ? (
             <BulkActionBar
               count={selectedPaymentIds.size}
               actions={[
@@ -965,9 +956,7 @@ export function PaymentsPage() {
               ]}
               onClear={clearPaymentSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="收款清单"
@@ -1009,8 +998,6 @@ export function PaymentsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -1021,8 +1008,8 @@ export function PaymentsPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {(verifyTarget ?? rejectTarget) ? (
         <PaymentRemarkDialog

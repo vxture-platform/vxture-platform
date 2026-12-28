@@ -21,7 +21,7 @@
 
 import Image from "next/image";
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { useWindowScrollSnap } from "@/hooks";
 import ScrollToButton from "./ScrollToButton";
@@ -95,21 +95,24 @@ export default function BestPracticePage() {
               {t("page.hero.description")}
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-4">
-              <Button asChild size="xl" className="px-5 hover:bg-vx-brand-500">
-                <Link href="/contact#support">
-                  {t("page.hero.primaryAction")}
-                </Link>
-              </Button>
-              <Button
-                asChild
-                variant="ghost"
-                size="xl"
-                className="border border-vx-brand-200 bg-vx-white/60 px-5 text-vx-brand-700 hover:border-vx-brand-300 hover:bg-vx-white dark:border-vx-white/35 dark:bg-transparent dark:text-vx-white dark:hover:border-vx-white dark:hover:bg-vx-white/10"
+              <Link
+                href="/contact#support"
+                className={cn(
+                  buttonVariants({ size: "xl" }),
+                  "px-5 hover:bg-vx-brand-500",
+                )}
               >
-                <a href={`#${sectionId(0)}`}>
-                  {t("page.hero.secondaryAction")}
-                </a>
-              </Button>
+                {t("page.hero.primaryAction")}
+              </Link>
+              <a
+                href={`#${sectionId(0)}`}
+                className={cn(
+                  buttonVariants({ variant: "ghost", size: "xl" }),
+                  "border border-vx-brand-200 bg-vx-white/60 px-5 text-vx-brand-700 hover:border-vx-brand-300 hover:bg-vx-white dark:border-vx-white/35 dark:bg-transparent dark:text-vx-white dark:hover:border-vx-white dark:hover:bg-vx-white/10",
+                )}
+              >
+                {t("page.hero.secondaryAction")}
+              </a>
             </div>
           </div>
 
@@ -220,26 +223,25 @@ export default function BestPracticePage() {
               </dl>
 
               <div className="mt-9 flex flex-wrap items-center gap-4">
-                <Button
-                  asChild
-                  size="lg"
-                  className="px-5 hover:bg-vx-brand-500"
+                <Link
+                  href="/contact#support"
+                  className={cn(
+                    buttonVariants({ size: "lg" }),
+                    "px-5 hover:bg-vx-brand-500",
+                  )}
                 >
-                  <Link href="/contact#support">
-                    {t("page.practices.demoAction")}
-                  </Link>
-                </Button>
-                <Button
-                  asChild
-                  variant="outline"
-                  size="lg"
-                  className="vx-solutions-accent-edge px-5"
+                  {t("page.practices.demoAction")}
+                </Link>
+                <Link
+                  href="/solutions"
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "lg" }),
+                    "vx-solutions-accent-edge px-5",
+                  )}
                 >
-                  <Link href="/solutions">
-                    {t("page.practices.solutionsAction")}
-                    <Icon name="arrow-right" className="h-4 w-4" />
-                  </Link>
-                </Button>
+                  {t("page.practices.solutionsAction")}
+                  <Icon name="arrow-right" className="h-4 w-4" />
+                </Link>
               </div>
             </div>
 
@@ -298,13 +300,15 @@ export default function BestPracticePage() {
               {t("page.cta.description")}
             </p>
           </div>
-          <Button
-            asChild
-            size="xl"
-            className="vx-website-cta-action w-max px-5 hover:bg-vx-brand-500"
+          <Link
+            href="/contact#support"
+            className={cn(
+              buttonVariants({ size: "xl" }),
+              "vx-website-cta-action w-max px-5 hover:bg-vx-brand-500",
+            )}
           >
-            <Link href="/contact#support">{t("page.cta.action")}</Link>
-          </Button>
+            {t("page.cta.action")}
+          </Link>
         </div>
       </section>
 

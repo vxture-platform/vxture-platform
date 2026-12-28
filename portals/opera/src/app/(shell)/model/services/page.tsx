@@ -47,7 +47,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   SectionHeader,
   StatusBadge,
@@ -55,6 +54,9 @@ import {
   ViewHeader,
   useListPagination,
   useToast,
+  ViewLayout,
+  Stack,
+  buttonVariants,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import { useOperatorSession } from "@/features/session/SessionProvider";
@@ -452,13 +454,15 @@ function ModelServiceContent() {
                   {m.endpointRefCount === 0 ? (
                     <span className="text-muted-foreground">入口 0</span>
                   ) : (
-                    <Button asChild variant="link" size="sm">
-                      <Link
-                        href={`/model/routes?modelCode=${encodeURIComponent(m.modelCode)}`}
-                      >
-                        入口 {m.endpointRefCount}
-                      </Link>
-                    </Button>
+                    <Link
+                      href={`/model/routes?modelCode=${encodeURIComponent(m.modelCode)}`}
+                      className={buttonVariants({
+                        variant: "link",
+                        size: "sm",
+                      })}
+                    >
+                      入口 {m.endpointRefCount}
+                    </Link>
                   )}
                   <span className="text-muted-foreground">
                     授权 {m.grantCount}
@@ -632,58 +636,38 @@ function ModelServiceContent() {
     );
 
   return (
-    <ListPageTemplate
-      header={
-        <ViewHeader
-          icon="plugs-connected"
-          title="模型服务"
-          description="供应商与它名下的模型，展开行查看归属；两者都启用才可服务。「健康」由真实流量派生，要即时结论去该 Provider / 模型详情页的「验证接入 / 自检」。"
-        />
-      }
-      summary={
-        <>
-          {/* 能力面健康（#562）：configIssues / 余额 / 宕机 / Atlas 组件。与上面行内
+    <ViewLayout>
+      <ViewHeader
+        icon="plugs-connected"
+        title="模型服务"
+        description="供应商与它名下的模型，展开行查看归属；两者都启用才可服务。「健康」由真实流量派生，要即时结论去该 Provider / 模型详情页的「验证接入 / 自检」。"
+      />
+      <>
+        {/* 能力面健康（#562）：configIssues / 余额 / 宕机 / Atlas 组件。与上面行内
               「健康」（真实流量派生）互补——这条是配置态，没流量也看得见。无人值守时
               另有 platform-api watchdog 发 operator 通告。 */}
-          {healthSummary && healthSummary.total > 0 ? (
-            <Banner
-              tone={healthSummary.hasCritical ? "danger" : "warning"}
-              title={tShared("modelServicesPage.health.title", {
-                count: healthSummary.total,
-              })}
-              description={healthLines.join(
-                tShared("modelServicesPage.health.sectionSeparator"),
-              )}
-            />
-          ) : null}
-          {orphanModels.length > 0 ? (
-            /* 孤儿模型不藏。它们无法服务任何调用——挂不到 provider 就解析不出上游，
+        {healthSummary && healthSummary.total > 0 ? (
+          <Banner
+            tone={healthSummary.hasCritical ? "danger" : "warning"}
+            title={tShared("modelServicesPage.health.title", {
+              count: healthSummary.total,
+            })}
+            description={healthLines.join(
+              tShared("modelServicesPage.health.sectionSeparator"),
+            )}
+          />
+        ) : null}
+        {orphanModels.length > 0 ? (
+          /* 孤儿模型不藏。它们无法服务任何调用——挂不到 provider 就解析不出上游，
                而这恰恰是最需要被看见的一类。 */
-            <Banner
-              tone="warning"
-              title={`${orphanModels.length} 个模型没有可解析的 Provider`}
-              description="providerId 为空、或指向一个不存在的供应商。这些模型解析不出上游，无法服务任何调用。它们列在表格下方——打开它改归属或删除。"
-            />
-          ) : null}
-        </>
-      }
-      footer={
-        /* 孤儿模型给出**可操作的**清单，而不是只在横幅里点名。上面那条横幅让人
-           "改归属或删除"，却不给入口，等于把问题指出来又把门关上。 */
-        orphanModels.length > 0 ? (
-          <div className="flex flex-col gap-sm rounded-md border border-warning-border">
-            <div className="px-md pt-sm">
-              <SectionHeader
-                level={3}
-                icon="warning"
-                title={`未归属模型（${orphanModels.length}）`}
-              />
-            </div>
-            {modelSubTable(orphanModels, null)}
-          </div>
-        ) : null
-      }
-      filters={
+          <Banner
+            tone="warning"
+            title={`${orphanModels.length} 个模型没有可解析的 Provider`}
+            description="providerId 为空、或指向一个不存在的供应商。这些模型解析不出上游，无法服务任何调用。它们列在表格下方——打开它改归属或删除。"
+          />
+        ) : null}
+      </>
+      <Stack gap="sm">
         <FilterBar
           view="list"
           onViewChange={() => {}}
@@ -773,8 +757,6 @@ function ModelServiceContent() {
             <option value="inactive">{tShared("actions.disable")}</option>
           </NativeSelect>
         </FilterBar>
-      }
-      table={
         <DataTable
           labels={tableLabels}
           columns={[
@@ -1021,7 +1003,19 @@ function ModelServiceContent() {
           }
           empty={emptyState}
         />
-      }
-    />
+        {orphanModels.length > 0 ? (
+          <div className="flex flex-col gap-sm rounded-md border border-warning-border">
+            <div className="px-md pt-sm">
+              <SectionHeader
+                level={3}
+                icon="warning"
+                title={`未归属模型（${orphanModels.length}）`}
+              />
+            </div>
+            {modelSubTable(orphanModels, null)}
+          </div>
+        ) : null}
+      </Stack>
+    </ViewLayout>
   );
 }

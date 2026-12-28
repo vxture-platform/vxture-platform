@@ -72,11 +72,13 @@ export function ConfigPopover({
 }) {
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm">
-          {trigger}
-        </Button>
-      </PopoverTrigger>
+      <PopoverTrigger
+        render={
+          <Button type="button" variant="ghost" size="sm">
+            {trigger}
+          </Button>
+        }
+      />
       {/* 宽度走 panel-md（32rem）而不是气泡默认的 overlay-lg：装的是地址这类横向内容，
           空间不够就只能靠换行凑，越换越高。 */}
       <PopoverContent

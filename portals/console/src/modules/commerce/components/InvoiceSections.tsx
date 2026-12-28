@@ -39,6 +39,7 @@ import {
   NativeSelect,
   StatusBadge,
   TableTitleCell,
+  buttonVariants,
 } from "@vxture/design-system";
 import type {
   ActionMenuItem,
@@ -244,11 +245,14 @@ export function InvoiceSections({
       cell: (r) => {
         if (r.invoiceFileUrl) {
           return (
-            <Button asChild variant="ghost" size="sm">
-              <a href={r.invoiceFileUrl} target="_blank" rel="noreferrer">
-                {t("records.download")}
-              </a>
-            </Button>
+            <a
+              href={r.invoiceFileUrl}
+              target="_blank"
+              rel="noreferrer"
+              className={buttonVariants({ variant: "ghost", size: "sm" })}
+            >
+              {t("records.download")}
+            </a>
           );
         }
         if (r.expressNo) {

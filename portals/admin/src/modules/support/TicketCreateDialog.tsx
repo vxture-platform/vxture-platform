@@ -9,7 +9,7 @@
  *
  * ── 租户怎么选 ──
  * 运营认客户靠的是**租户号或名字**，不是 UUID。所以这里是一个可搜索下拉
- * （`Combobox` 同时按选项值与标签文字过滤，见 design-ui 实现里的 `keywords`）：
+ * （`SearchSelect` 同时按选项值与标签文字过滤，见 design-ui 实现里的 `keywords`）：
  * 打一段号能搜到，打两个字名字也能搜到。送给 BFF 的值就是屏幕上那个号本身
  * （`tenant_no`），**表单、请求体、地址栏三处都不出现 UUID**。
  *
@@ -41,7 +41,7 @@ import type { FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import {
   Banner,
-  Combobox,
+  SearchSelect,
   DialogForm,
   Field,
   FieldError,
@@ -52,7 +52,7 @@ import {
   StatusBadge,
   Textarea,
 } from "@vxture/design-system";
-import type { ComboboxItem } from "@vxture/design-system";
+import type { SearchSelectItem } from "@vxture/design-system";
 import {
   AdminBffError,
   createTicket,
@@ -124,7 +124,7 @@ export function TicketCreateDialog({
 
   /* 选项在 JSX 之外拼：写在 `items={…}` 属性里的一串 map 既每帧重建，也让
      `lint:principal-no` 的语法位置判定一路走到那个属性上。 */
-  const tenantItems = useMemo<ComboboxItem[]>(
+  const tenantItems = useMemo<SearchSelectItem[]>(
     () =>
       tenants.map((tenant) => ({
         value: tenant.tenantCode,
@@ -194,7 +194,7 @@ export function TicketCreateDialog({
           >
             {t("tenantLabel")}
           </FieldLabel>
-          <Combobox
+          <SearchSelect
             className="w-full"
             items={tenantItems}
             value={tenantCode}

@@ -52,7 +52,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   Section,
   StatusBadge,
@@ -62,6 +61,8 @@ import {
   useToast,
   type StatusBadgeTone,
   ActionButton,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import { useOperatorSession } from "@/features/session/SessionProvider";
@@ -417,32 +418,28 @@ function RunosCredentialsPageContent() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="key"
-            title="凭证托管"
-            description="第三方系统凭证托管与代理注入；列表只含元数据，密钥材料永不回显。"
+      <ViewLayout>
+        <ViewHeader
+          icon="key"
+          title="凭证托管"
+          description="第三方系统凭证托管与代理注入；列表只含元数据，密钥材料永不回显。"
+        />
+        {deepLinkMiss ? (
+          <Banner
+            tone="warning"
+            title={tShared("deepLink.bindingMissTitle")}
+            description={tShared("deepLink.bindingMissBody", {
+              id: deepLinkMiss,
+            })}
           />
-        }
-        summary={
-          deepLinkMiss ? (
-            <Banner
-              tone="warning"
-              title={tShared("deepLink.bindingMissTitle")}
-              description={tShared("deepLink.bindingMissBody", {
-                id: deepLinkMiss,
-              })}
-            />
-          ) : (
-            <Banner
-              tone="info"
-              title="控制台零持有明文"
-              description="密钥只在录入与轮换时经过一次，落库前 AES-256-GCM 加密；此后任何读接口——包括这个页面——都拿不到它。忘了只能轮换，不能查看。注入由网关在出站时完成，调用方全程看不到凭证。"
-            />
-          )
-        }
-        filters={
+        ) : (
+          <Banner
+            tone="info"
+            title="控制台零持有明文"
+            description="密钥只在录入与轮换时经过一次，落库前 AES-256-GCM 加密；此后任何读接口——包括这个页面——都拿不到它。忘了只能轮换，不能查看。注入由网关在出站时完成，调用方全程看不到凭证。"
+          />
+        )}
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -533,8 +530,6 @@ function RunosCredentialsPageContent() {
               }}
             />
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={[
@@ -677,8 +672,8 @@ function RunosCredentialsPageContent() {
             }
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {/* ── 详情（只读）：密文从不回显，所以这里只有绑定本身的事实 ──────────── */}
       <Drawer

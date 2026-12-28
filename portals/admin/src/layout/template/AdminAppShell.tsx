@@ -1,5 +1,7 @@
 "use client";
 
+import { PlatformSidebarNav } from "@vxture/platform-browser/preferences";
+
 /* Admin 壳层容器。
  * Header 置顶 + 主体行(Sidebar / 内容 / Assistant) + Drawer——全 DS 组件与 T2 工具类。
  * 顶层视图 = 管理工作域（运营域 / 自治域），launcher 切换即路由跳转；
@@ -24,7 +26,6 @@ import {
   ShellBootScreen,
   ShellPageContainer,
   ShellSidebarFrame,
-  ShellSidebarNav,
   useTheme,
   useToast,
   type Density,
@@ -570,7 +571,7 @@ function ShellFrame({
          * 它自带 padding 与另一套宽度，跟导航内容自己的内距叠加，这正是三个
          * 门户间距对不齐的来源。 */}
         <ShellSidebarFrame mode={navCollapsed ? "collapsed" : "expanded"}>
-          <ShellSidebarNav
+          <PlatformSidebarNav
             sections={navSections}
             collapsed={navCollapsed}
             onToggleCollapsed={toggleNav}

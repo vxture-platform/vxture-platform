@@ -66,6 +66,7 @@ import {
   type IconName,
   type LocaleSelectOption,
   type ShellLegalFooterLink,
+  buttonVariants,
 } from "@vxture/design-system";
 
 export type AuthLoginScreen = "login" | "phone" | "forgot";
@@ -1384,11 +1385,9 @@ export function AuthResultPanel({
       : "/account";
   const fallback =
     tone === "neutral" ? undefined : (
-      <Button size="action" asChild>
-        <a href={destination}>
-          {formText(restartLogin ? "sign_in_again" : "go_to_account_center")}
-        </a>
-      </Button>
+      <a href={destination} className={buttonVariants({ size: "action" })}>
+        {formText(restartLogin ? "sign_in_again" : "go_to_account_center")}
+      </a>
     );
   const resolvedAction =
     isValidElement<ButtonProps>(action) && action.type === Button

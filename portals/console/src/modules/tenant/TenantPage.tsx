@@ -32,10 +32,10 @@ import {
   Button,
   Field,
   FieldLabel,
-  FormPageTemplate,
   Input,
   NativeSelect,
   ViewHeader,
+  ViewLayout,
 } from "@vxture/design-system";
 import {
   ConsoleBffError,
@@ -407,224 +407,222 @@ export function TenantPage() {
   const logoSrc = profile?.logoHash ? orgLogoUrl(profile.logoHash) : null;
 
   return (
-    <FormPageTemplate
-      sticky
-      header={
-        <div className="flex flex-col gap-md">
-          <ViewHeader
-            icon="buildings"
-            title={t("header.title")}
-            description={t("header.description")}
+    <ViewLayout>
+      <div className="flex flex-col gap-md">
+        <ViewHeader
+          icon="buildings"
+          title={t("header.title")}
+          description={t("header.description")}
+        />
+        {loadFailed ? (
+          <LoadFailedBanner
+            onRetry={() => setReloadKey((k) => k + 1)}
+            retrying={loading}
           />
-          {loadFailed ? (
-            <LoadFailedBanner
-              onRetry={() => setReloadKey((k) => k + 1)}
-              retrying={loading}
-            />
-          ) : null}
-          {feedback ? (
-            <Banner
-              tone={feedback.tone === "success" ? "success" : "danger"}
-              title={
-                feedback.key.startsWith("feedback.")
-                  ? t(feedback.key)
-                  : feedback.key
-              }
-            />
-          ) : null}
-          <Input
-            ref={fileInputRef}
-            type="file"
-            accept={LOGO_ACCEPT}
-            hidden
-            onChange={(event) => void handleLogoSelect(event)}
-          />
-        </div>
-      }
-      footer={
-        <div className="flex w-full items-center justify-end gap-sm">
-          <span className="mr-auto text-body-small text-muted-foreground">
-            {dirtyCount > 0
-              ? t("footer.dirty", { count: dirtyCount })
-              : t("footer.clean")}
-          </span>
-          <Button
-            variant="outline"
-            size="md"
-            onClick={discard}
-            disabled={dirtyCount === 0 || submitting}
-          >
-            {t("footer.discard")}
-          </Button>
-          <Button
-            size="md"
-            onClick={() => void save()}
-            disabled={dirtyCount === 0 || submitting || !canManage}
-          >
-            {t("footer.save")}
-          </Button>
-        </div>
-      }
-    >
-      <TenantIdentityCard
-        logoSrc={logoSrc}
-        name={
-          loading ? t("common.loading") : profile?.displayName || tenantName
-        }
-        tenantType={tenantType}
-        tenantNo={session.tenant?.tenantNo ?? null}
-        status={profile?.status ?? null}
-        verifiedStatus={profile?.verifiedStatus ?? null}
-        verifiedLevel={profile?.verifiedLevel ?? "none"}
-        createdAt={formatBusinessDay(profile?.createdAt, locale, "—")}
-        ownerName={
-          members.find((m) => m.roleCode === "owner")?.name ??
-          (isOrg ? null : (session.user?.name ?? null))
-        }
-        memberCount={isOrg ? members.length : null}
-        canManage={canManage}
-        logoBusy={submitting}
-        onLogoClick={() => fileInputRef.current?.click()}
-        onClearLogo={() => void clearLogo()}
-        onGoVerify={() => router.push("/tenant/verification")}
-        onOpenMembers={() => router.push("/members")}
-        {...(!isOrg ? { onConvert: () => setConvertOpen(true) } : {})}
-        {...(isOrg && isOwner
-          ? {
-              onTransfer: () => {
-                setTransferTarget("");
-                setTransferConfirm("");
-                setTransferError(null);
-                setTransferOpen(true);
-              },
+        ) : null}
+        {feedback ? (
+          <Banner
+            tone={feedback.tone === "success" ? "success" : "danger"}
+            title={
+              feedback.key.startsWith("feedback.")
+                ? t(feedback.key)
+                : feedback.key
             }
-          : {})}
-        workspaces={workspaceRows}
-        workspacesOpen={workspacesOpen}
-        onWorkspacesOpenChange={setWorkspacesOpen}
-        onManageWorkspaces={() => router.push("/workspaces")}
-        loading={loading}
-      />
-
-      <TenantBasicCard
-        key={cardsVersion}
-        draft={draft}
-        saved={saved}
-        onChange={changeDraft}
-        readOnly={!canManage}
-        verified={Boolean(verifiedLocksName)}
-        loading={loading}
-        onGoVerify={() => router.push("/tenant/verification")}
-      />
-      <TenantContactCard
-        key={`contact-${cardsVersion}`}
-        draft={draft}
-        options={contactOptions}
-        onChange={changeDraft}
-        readOnly={!canManage || loading}
-        isPersonal={!isOrg}
-        loading={loading}
-      />
-      <TenantRegionCard
-        draft={draft}
-        onChange={changeDraft}
-        readOnly={!canManage || loading}
-      />
-      <TenantPolicyCard />
-      {isOrg && canManage && session.tenant?.id && (
-        <CustomerPortalPanel
-          key={session.tenant.id}
-          tenantId={session.tenant.id}
+          />
+        ) : null}
+        <Input
+          ref={fileInputRef}
+          type="file"
+          accept={LOGO_ACCEPT}
+          hidden
+          onChange={(event) => void handleLogoSelect(event)}
         />
-      )}
-
-      {/* 危险操作只有注销(走查 2026-09-05);个人租户随账号删除,不显示本卡 */}
-      {isOrg ? (
-        <TenantDangerCard
-          disabled={!isOwner || loading}
-          onCloseTenant={() => setCloseOpen(true)}
+      </div>
+      <div className="flex w-full flex-col gap-xl">
+        <TenantIdentityCard
+          logoSrc={logoSrc}
+          name={
+            loading ? t("common.loading") : profile?.displayName || tenantName
+          }
+          tenantType={tenantType}
+          tenantNo={session.tenant?.tenantNo ?? null}
+          status={profile?.status ?? null}
+          verifiedStatus={profile?.verifiedStatus ?? null}
+          verifiedLevel={profile?.verifiedLevel ?? "none"}
+          createdAt={formatBusinessDay(profile?.createdAt, locale, "—")}
+          ownerName={
+            members.find((m) => m.roleCode === "owner")?.name ??
+            (isOrg ? null : (session.user?.name ?? null))
+          }
+          memberCount={isOrg ? members.length : null}
+          canManage={canManage}
+          logoBusy={submitting}
+          onLogoClick={() => fileInputRef.current?.click()}
+          onClearLogo={() => void clearLogo()}
+          onGoVerify={() => router.push("/tenant/verification")}
+          onOpenMembers={() => router.push("/members")}
+          {...(!isOrg ? { onConvert: () => setConvertOpen(true) } : {})}
+          {...(isOrg && isOwner
+            ? {
+                onTransfer: () => {
+                  setTransferTarget("");
+                  setTransferConfirm("");
+                  setTransferError(null);
+                  setTransferOpen(true);
+                },
+              }
+            : {})}
+          workspaces={workspaceRows}
+          workspacesOpen={workspacesOpen}
+          onWorkspacesOpenChange={setWorkspacesOpen}
+          onManageWorkspaces={() => router.push("/workspaces")}
+          loading={loading}
         />
-      ) : null}
 
-      <CloseTenantDialog
-        open={closeOpen}
-        tenantName={profile?.displayName || tenantName}
-        onClose={() => setCloseOpen(false)}
-        onClosed={() => {
-          // 租户已软删:会话下一次解析回落到个人租户,整页回首页重载
-          window.location.assign("/");
-        }}
-      />
+        <TenantBasicCard
+          key={cardsVersion}
+          draft={draft}
+          saved={saved}
+          onChange={changeDraft}
+          readOnly={!canManage}
+          verified={Boolean(verifiedLocksName)}
+          loading={loading}
+          onGoVerify={() => router.push("/tenant/verification")}
+        />
+        <TenantContactCard
+          key={`contact-${cardsVersion}`}
+          draft={draft}
+          options={contactOptions}
+          onChange={changeDraft}
+          readOnly={!canManage || loading}
+          isPersonal={!isOrg}
+          loading={loading}
+        />
+        <TenantRegionCard
+          draft={draft}
+          onChange={changeDraft}
+          readOnly={!canManage || loading}
+        />
+        <TenantPolicyCard />
+        {isOrg && canManage && session.tenant?.id && (
+          <CustomerPortalPanel
+            key={session.tenant.id}
+            tenantId={session.tenant.id}
+          />
+        )}
 
-      <ConvertTenantDialog
-        open={convertOpen}
-        currentName={tenantName}
-        onClose={() => setConvertOpen(false)}
-        onDone={() => {
-          // 转换后当前会话的 active_org 就是这个租户(id 未变),整页重载拿到
-          // 新类型 / 名称,页面随之变成组织形态;顶栏面板会多出新的个人租户。
-          window.location.reload();
-        }}
-      />
+        {/* 危险操作只有注销(走查 2026-09-05);个人租户随账号删除,不显示本卡 */}
+        {isOrg ? (
+          <TenantDangerCard
+            disabled={!isOwner || loading}
+            onCloseTenant={() => setCloseOpen(true)}
+          />
+        ) : null}
 
-      <AlertDialog open={transferOpen} onOpenChange={setTransferOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("danger.transfer.title")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("danger.transfer.description")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="flex flex-col gap-md">
-            {transferError ? (
-              <Banner tone="danger" title={transferError} />
-            ) : null}
-            {/* 标签在上、控件在下(DS Field):标签与控件不能同塞进一个 Label——DS Label
+        <CloseTenantDialog
+          open={closeOpen}
+          tenantName={profile?.displayName || tenantName}
+          onClose={() => setCloseOpen(false)}
+          onClosed={() => {
+            // 租户已软删:会话下一次解析回落到个人租户,整页回首页重载
+            window.location.assign("/");
+          }}
+        />
+
+        <ConvertTenantDialog
+          open={convertOpen}
+          currentName={tenantName}
+          onClose={() => setConvertOpen(false)}
+          onDone={() => {
+            // 转换后当前会话的 active_org 就是这个租户(id 未变),整页重载拿到
+            // 新类型 / 名称,页面随之变成组织形态;顶栏面板会多出新的个人租户。
+            window.location.reload();
+          }}
+        />
+
+        <AlertDialog open={transferOpen} onOpenChange={setTransferOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("danger.transfer.title")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("danger.transfer.description")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <div className="flex flex-col gap-md">
+              {transferError ? (
+                <Banner tone="danger" title={transferError} />
+              ) : null}
+              {/* 标签在上、控件在下(DS Field):标签与控件不能同塞进一个 Label——DS Label
                 是横排 flex,控件占满一行会把标题挤到只剩一字宽、逐字换行(走查第八轮) */}
-            <Field>
-              <FieldLabel htmlFor="transfer-owner-target">
-                {t("danger.transfer.target")}
-              </FieldLabel>
-              <NativeSelect
-                id="transfer-owner-target"
-                value={transferTarget}
-                onChange={(event) => setTransferTarget(event.target.value)}
+              <Field>
+                <FieldLabel htmlFor="transfer-owner-target">
+                  {t("danger.transfer.target")}
+                </FieldLabel>
+                <NativeSelect
+                  id="transfer-owner-target"
+                  value={transferTarget}
+                  onChange={(event) => setTransferTarget(event.target.value)}
+                >
+                  <option value="">{t("danger.transfer.targetEmpty")}</option>
+                  {transferCandidates.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} · {m.role}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="transfer-owner-confirm">
+                  {t("danger.transfer.confirmLabel", { name: tenantName })}
+                </FieldLabel>
+                <Input
+                  id="transfer-owner-confirm"
+                  value={transferConfirm}
+                  onChange={(event) => setTransferConfirm(event.target.value)}
+                />
+              </Field>
+            </div>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={transferBusy}>
+                {t("common.cancel")}
+              </AlertDialogCancel>
+              <AlertDialogAction
+                disabled={!transferReady || transferBusy}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void doTransfer();
+                }}
               >
-                <option value="">{t("danger.transfer.targetEmpty")}</option>
-                {transferCandidates.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} · {m.role}
-                  </option>
-                ))}
-              </NativeSelect>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="transfer-owner-confirm">
-                {t("danger.transfer.confirmLabel", { name: tenantName })}
-              </FieldLabel>
-              <Input
-                id="transfer-owner-confirm"
-                value={transferConfirm}
-                onChange={(event) => setTransferConfirm(event.target.value)}
-              />
-            </Field>
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={transferBusy}>
-              {t("common.cancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              disabled={!transferReady || transferBusy}
-              onClick={(event) => {
-                event.preventDefault();
-                void doTransfer();
-              }}
+                {t("danger.transfer.action")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        <div className="flex flex-wrap items-center justify-end gap-sm px-lg pt-lg sticky bottom-0 rounded-t-xl bg-card pb-lg shadow-sticky ring-1 ring-foreground/10">
+          <div className="flex w-full items-center justify-end gap-sm">
+            <span className="mr-auto text-body-small text-muted-foreground">
+              {dirtyCount > 0
+                ? t("footer.dirty", { count: dirtyCount })
+                : t("footer.clean")}
+            </span>
+            <Button
+              variant="outline"
+              size="md"
+              onClick={discard}
+              disabled={dirtyCount === 0 || submitting}
             >
-              {t("danger.transfer.action")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </FormPageTemplate>
+              {t("footer.discard")}
+            </Button>
+            <Button
+              size="md"
+              onClick={() => void save()}
+              disabled={dirtyCount === 0 || submitting || !canManage}
+            >
+              {t("footer.save")}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </ViewLayout>
   );
 }

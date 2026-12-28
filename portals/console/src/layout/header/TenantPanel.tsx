@@ -108,29 +108,28 @@ export function TenantPanel({
         if (!next) setScopeOpen(false);
       }}
     >
-      <PopoverTrigger asChild>
-        <ShellScopeButton
-          className="w-auto max-w-[var(--container-overlay-xl)] max-sm:size-icon-xl max-sm:min-w-(--spacing-icon-xl) max-sm:max-w-(--spacing-icon-xl) max-sm:justify-center max-sm:p-0 max-sm:[&>span]:hidden max-sm:[&>svg:last-child]:hidden"
-          icon={tenant?.tenantType === "personal" ? "user" : "buildings"}
-          label={
-            <span className="flex min-w-0 items-baseline gap-xs">
-              <span className="max-w-[var(--container-overlay-sm)] shrink-0 truncate">
-                {tenantName}
+      <PopoverTrigger
+        render={
+          <ShellScopeButton
+            className="w-auto max-w-[var(--container-overlay-xl)] max-sm:size-icon-xl max-sm:min-w-(--spacing-icon-xl) max-sm:max-w-(--spacing-icon-xl) max-sm:justify-center max-sm:p-0 max-sm:[&>span]:hidden max-sm:[&>svg:last-child]:hidden"
+            icon={tenant?.tenantType === "personal" ? "user" : "buildings"}
+            label={
+              <span className="flex min-w-0 items-baseline gap-xs">
+                <span className="max-w-[var(--container-overlay-sm)] shrink-0 truncate">
+                  {tenantName}
+                </span>
+                <span className="truncate text-body-small font-normal text-muted-foreground">
+                  / {workspaceName || t("defaultWorkspace")}
+                </span>
               </span>
-              <span className="truncate text-body-small font-normal text-muted-foreground">
-                / {workspaceName || t("defaultWorkspace")}
-              </span>
-            </span>
-          }
-          ariaLabel={t("tenantOrg")}
-          active={open}
-        />
-      </PopoverTrigger>
+            }
+            ariaLabel={t("tenantOrg")}
+            active={open}
+          />
+        }
+      />
 
-      <ShellPanelContent
-        align="start"
-        className="max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
-      >
+      <ShellPanelContent align="start">
         <TenantPanelOverview
           name={tenantName}
           typeLabel={tenantTypeLabel}
@@ -151,23 +150,17 @@ export function TenantPanel({
           onTenantInfo={() => go("/tenant")}
         >
           <Popover open={scopeOpen} onOpenChange={setScopeOpen}>
-            <PopoverTrigger asChild>
-              <div>
+            <PopoverTrigger
+              render={
                 <ShellPanelRow
                   icon="arrow-left-right"
                   label={copy.switchScope}
                   description={copy.switchScopeHint}
                   active={scopeOpen}
-                  onClick={() => setScopeOpen((current) => !current)}
                 />
-              </div>
-            </PopoverTrigger>
-            <ShellPanelContent
-              side="right"
-              align="end"
-              collisionPadding={12}
-              className="max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
-            >
+              }
+            />
+            <ShellPanelContent side="right" align="end" collisionPadding={12}>
               <TenantScopePicker
                 groups={scopeGroups}
                 labels={{
