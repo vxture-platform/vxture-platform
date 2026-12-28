@@ -6,7 +6,7 @@
  * the new-password form; a missing token means the link was malformed/opened out
  * of band — show a friendly notice instead of a broken form.
  */
-import { Button } from "@vxture/design-system";
+import { buttonVariants } from "@vxture/design-system";
 import { getTranslations } from "next-intl/server";
 import { AccountsNotice } from "@/components/AuthChrome";
 import { ResetPasswordPanel } from "@/components/ResetPasswordPanel";
@@ -26,9 +26,12 @@ export default async function ResetPasswordPage({
     return (
       <AccountsNotice
         action={
-          <Button asChild size="action">
-            <a href="/forgot-password">{t("request_new_reset_link")}</a>
-          </Button>
+          <a
+            href="/forgot-password"
+            className={buttonVariants({ size: "action" })}
+          >
+            {t("request_new_reset_link")}
+          </a>
         }
         title={t("invalid_reset_link")}
         description={t("invalid_reset_link_detail")}

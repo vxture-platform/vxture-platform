@@ -282,11 +282,10 @@ export function GrantPickerDrawer({
                 aria-label={t("selectAllMatchingResources")}
                 disabled={busy || eligible.length === 0}
                 checked={
-                  selectedMatches === 0
-                    ? false
-                    : selectedMatches === eligible.length
-                      ? true
-                      : "indeterminate"
+                  selectedMatches > 0 && selectedMatches === eligible.length
+                }
+                indeterminate={
+                  selectedMatches > 0 && selectedMatches < eligible.length
                 }
                 onCheckedChange={(checked) => {
                   setPicked(selectMatches(picked, matches, checked === true));

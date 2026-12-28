@@ -55,7 +55,6 @@ import {
   Banner,
   Button,
   DestructiveButton,
-  DetailPageTemplate,
   EmptyState,
   Field,
   FieldLabel,
@@ -66,6 +65,7 @@ import {
   Section,
   StatusBadge,
   Textarea,
+  ViewLayout,
 } from "@vxture/design-system";
 import {
   deletePlan,
@@ -497,15 +497,17 @@ export function PlanDraftEditorPage({
 
   if (!loading && !detail) {
     return (
-      <DetailPageTemplate className="min-w-0" header={header}>
+      <ViewLayout className="min-w-0">
+        {header}
         <EmptyState title={t("readonly.empty")} />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   if (!loading && !editable) {
     return (
-      <DetailPageTemplate className="min-w-0" header={header}>
+      <ViewLayout className="min-w-0">
+        {header}
         <EmptyState
           title={t("editorV2.notDraft")}
           action={
@@ -518,12 +520,13 @@ export function PlanDraftEditorPage({
             </ActionButton>
           }
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   return (
-    <DetailPageTemplate className="min-w-0" header={header}>
+    <ViewLayout className="min-w-0">
+      {header}
       {message ? (
         <p className="text-body-small" role="status">
           {message}
@@ -1127,6 +1130,6 @@ export function PlanDraftEditorPage({
           </span>
         </div>
       </Section>
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

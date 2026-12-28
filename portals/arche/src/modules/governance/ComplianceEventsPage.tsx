@@ -15,12 +15,13 @@ import {
   Icon,
   TableTitleCell,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import {
   assignComplianceEvent,
@@ -375,50 +376,45 @@ export function ComplianceEventsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="vx-compliance-page"
-        header={
-          <PageHeader
-            icon="shield-check"
-            title="合规事件"
-            description="跟踪平台与租户合规事件：指派处理人、办结与驳回、证据留存。"
-          />
-        }
-        summary={
-          <MetricGrid
-            loading={loading}
-            aria-label="合规事件统计"
-            columns={3}
-            items={[
-              {
-                id: "open",
-                help: "状态为待处理、尚未有人受理的合规事件。",
-                icon: "warning",
-                label: tShared("status.generic.pending"),
-                value: String(items.filter((i) => i.status === "open").length),
-              },
-              {
-                id: "in_review",
-                help: "已受理、处理中的合规事件。",
-                icon: "clock",
-                label: tShared("status.generic.processing"),
-                value: String(
-                  items.filter((i) => i.status === "in_review").length,
-                ),
-              },
-              {
-                id: "resolved",
-                help: "已办结的合规事件。",
-                icon: "check",
-                label: "已办结",
-                value: String(
-                  items.filter((i) => i.status === "resolved").length,
-                ),
-              },
-            ]}
-          />
-        }
-        filters={
+      <ViewLayout className="vx-compliance-page">
+        <PageHeader
+          icon="shield-check"
+          title="合规事件"
+          description="跟踪平台与租户合规事件：指派处理人、办结与驳回、证据留存。"
+        />
+        <MetricGrid
+          loading={loading}
+          aria-label="合规事件统计"
+          columns={3}
+          items={[
+            {
+              id: "open",
+              help: "状态为待处理、尚未有人受理的合规事件。",
+              icon: "warning",
+              label: tShared("status.generic.pending"),
+              value: String(items.filter((i) => i.status === "open").length),
+            },
+            {
+              id: "in_review",
+              help: "已受理、处理中的合规事件。",
+              icon: "clock",
+              label: tShared("status.generic.processing"),
+              value: String(
+                items.filter((i) => i.status === "in_review").length,
+              ),
+            },
+            {
+              id: "resolved",
+              help: "已办结的合规事件。",
+              icon: "check",
+              label: "已办结",
+              value: String(
+                items.filter((i) => i.status === "resolved").length,
+              ),
+            },
+          ]}
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -475,8 +471,6 @@ export function ComplianceEventsPage() {
               </option>
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={tableColumns}
@@ -585,8 +579,8 @@ export function ComplianceEventsPage() {
               />
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {dialogMode ? (
         <DialogForm

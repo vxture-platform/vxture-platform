@@ -32,7 +32,7 @@
  */
 
 import type { ReactNode } from "react";
-import { Button } from "@vxture/design-system";
+import { buttonVariants, cn } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import AnimatedHeroBg from "./AnimatedHeroBg";
 
@@ -120,21 +120,24 @@ export function CatalogHero({
           <div className="mt-8 flex flex-wrap items-center gap-4">
             {actions ?? (
               <>
-                <Button
-                  asChild
-                  size="xl"
-                  className="px-5 hover:bg-vx-brand-500"
+                <Link
+                  href="/contact#support"
+                  className={cn(
+                    buttonVariants({ size: "xl" }),
+                    "px-5 hover:bg-vx-brand-500",
+                  )}
                 >
-                  <Link href="/contact#support">{primaryAction}</Link>
-                </Button>
-                <Button
-                  asChild
-                  variant="ghost"
-                  size="xl"
-                  className={catalogHeroGhostButtonClass}
+                  {primaryAction}
+                </Link>
+                <Link
+                  href="/contact#ecosystem"
+                  className={cn(
+                    buttonVariants({ variant: "ghost", size: "xl" }),
+                    catalogHeroGhostButtonClass,
+                  )}
                 >
-                  <Link href="/contact#ecosystem">{secondaryAction}</Link>
-                </Button>
+                  {secondaryAction}
+                </Link>
               </>
             )}
           </div>

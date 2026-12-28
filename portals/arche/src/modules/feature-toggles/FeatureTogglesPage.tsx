@@ -14,13 +14,14 @@ import {
   FilterBar,
   Icon,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import {
   archiveFeatureFlag,
@@ -321,49 +322,44 @@ export function FeatureTogglesPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="vx-feature-flag-page"
-        header={
-          <PageHeader
-            icon="settings"
-            title="功能开关"
-            description="管理平台功能开关：全局启停、灰度百分比与逐租户覆盖。灰度按 flag_key 匹配，逐租户覆盖命中优先于灰度百分比。"
-          />
-        }
-        summary={
-          <MetricGrid
-            loading={loading}
-            aria-label="功能开关统计"
-            columns={3}
-            items={[
-              {
-                id: "total",
-                help: "未归档的开关数。",
-                icon: "list",
-                label: "开关总数",
-                value: String(items.filter((i) => !i.isArchived).length),
-              },
-              {
-                id: "enabled",
-                help: "未归档且全局已启用的开关；按租户灰度的不计入。",
-                icon: "check",
-                label: "已启用",
-                value: String(
-                  items.filter((i) => !i.isArchived && i.isGloballyEnabled)
-                    .length,
-                ),
-              },
-              {
-                id: "archived",
-                help: "已归档、不再参与发布的开关。",
-                icon: "clock-counter-clockwise",
-                label: "已归档",
-                value: String(items.filter((i) => i.isArchived).length),
-              },
-            ]}
-          />
-        }
-        filters={
+      <ViewLayout className="vx-feature-flag-page">
+        <PageHeader
+          icon="settings"
+          title="功能开关"
+          description="管理平台功能开关：全局启停、灰度百分比与逐租户覆盖。灰度按 flag_key 匹配，逐租户覆盖命中优先于灰度百分比。"
+        />
+        <MetricGrid
+          loading={loading}
+          aria-label="功能开关统计"
+          columns={3}
+          items={[
+            {
+              id: "total",
+              help: "未归档的开关数。",
+              icon: "list",
+              label: "开关总数",
+              value: String(items.filter((i) => !i.isArchived).length),
+            },
+            {
+              id: "enabled",
+              help: "未归档且全局已启用的开关；按租户灰度的不计入。",
+              icon: "check",
+              label: "已启用",
+              value: String(
+                items.filter((i) => !i.isArchived && i.isGloballyEnabled)
+                  .length,
+              ),
+            },
+            {
+              id: "archived",
+              help: "已归档、不再参与发布的开关。",
+              icon: "clock-counter-clockwise",
+              label: "已归档",
+              value: String(items.filter((i) => i.isArchived).length),
+            },
+          ]}
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -446,8 +442,6 @@ export function FeatureTogglesPage() {
               <option value="all">全部</option>
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={tableColumns}
@@ -530,8 +524,8 @@ export function FeatureTogglesPage() {
               />
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {dialogMode ? (
         <DialogForm

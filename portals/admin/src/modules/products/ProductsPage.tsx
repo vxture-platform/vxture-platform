@@ -12,12 +12,13 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -497,68 +498,63 @@ export function ProductsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-product-management-page"
-        header={
-          <PageHeader
-            icon="database"
-            title="产品目录"
-            description="维护产品的成熟度、可见性与营销内容。技术接入在运维台。"
-          />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="产品管理统计"
-              items={[
-                {
-                  id: "total",
-                  help: "产品总数。",
-                  icon: "database",
-                  label: "产品总数",
-                  value: formatNumber(products.length),
-                  tags: [`上线 ${formatNumber(activeProducts)}`],
-                },
-                {
-                  id: "types",
-                  help: "归属智能体与平台两类的产品数之和。",
-                  icon: "agent",
-                  label: "产品类型",
-                  value: formatNumber(agentProducts + platformProducts),
-                  tags: [
-                    `智能体 ${formatNumber(agentProducts)}`,
-                    `平台 ${formatNumber(platformProducts)}`,
-                  ],
-                  tone: "success",
-                },
-                {
-                  id: "partner",
-                  /* 读数是**产品数**，标是**合作方数**——一个合作方可以供多个
+      <ViewLayout className="w-full vx-product-management-page">
+        <PageHeader
+          icon="database"
+          title="产品目录"
+          description="维护产品的成熟度、可见性与营销内容。技术接入在运维台。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="产品管理统计"
+            items={[
+              {
+                id: "total",
+                help: "产品总数。",
+                icon: "database",
+                label: "产品总数",
+                value: formatNumber(products.length),
+                tags: [`上线 ${formatNumber(activeProducts)}`],
+              },
+              {
+                id: "types",
+                help: "归属智能体与平台两类的产品数之和。",
+                icon: "agent",
+                label: "产品类型",
+                value: formatNumber(agentProducts + platformProducts),
+                tags: [
+                  `智能体 ${formatNumber(agentProducts)}`,
+                  `平台 ${formatNumber(platformProducts)}`,
+                ],
+                tone: "success",
+              },
+              {
+                id: "partner",
+                /* 读数是**产品数**，标是**合作方数**——一个合作方可以供多个
                       产品（owner 2026-09-21）。原来标是个光秃秃的「合作方」，
                       不带数，读者无从知道这 N 个产品来自几家。 */
-                  help: "来源为三方接入的产品数；标内是去重后的合作方家数。",
-                  icon: "cloud",
-                  label: "三方接入",
-                  value: formatNumber(partnerProducts),
-                  tags: [`${formatNumber(partnerCount)} 合作方`],
-                  tone: partnerProducts ? "warning" : "success",
-                },
-                {
-                  id: "solutions",
-                  help: "这些产品被引用到的业务方案数，按方案编码去重。",
-                  icon: "workflow",
-                  label: "方案复用",
-                  value: formatNumber(solutionCount),
-                  tags: [`待配置 ${formatNumber(configRequiredProducts)}`],
-                  tone: configRequiredProducts ? "warning" : "brand",
-                },
-              ]}
-            />
-          </>
-        }
-        filters={
+                help: "来源为三方接入的产品数；标内是去重后的合作方家数。",
+                icon: "cloud",
+                label: "三方接入",
+                value: formatNumber(partnerProducts),
+                tags: [`${formatNumber(partnerCount)} 合作方`],
+                tone: partnerProducts ? "warning" : "success",
+              },
+              {
+                id: "solutions",
+                help: "这些产品被引用到的业务方案数，按方案编码去重。",
+                icon: "workflow",
+                label: "方案复用",
+                value: formatNumber(solutionCount),
+                tags: [`待配置 ${formatNumber(configRequiredProducts)}`],
+                tone: configRequiredProducts ? "warning" : "brand",
+              },
+            ]}
+          />
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -641,8 +637,6 @@ export function ProductsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="产品清单"
@@ -712,8 +706,6 @@ export function ProductsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -724,8 +716,8 @@ export function ProductsPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
     </>
   );
 }

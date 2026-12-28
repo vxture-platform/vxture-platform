@@ -25,6 +25,8 @@ vi.mock("../../lib/locale", () => ({
   useWorkLocale: () => ({ t: (text: string) => text }),
 }));
 vi.mock("@vxture/design-system", () => ({
+  buttonVariants: () => "",
+  cn: (...classes: string[]) => classes.filter(Boolean).join(" "),
   useToast: () => ({ toast: mocks.toast }),
   Button: ({
     children,

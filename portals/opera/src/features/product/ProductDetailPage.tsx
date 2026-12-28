@@ -41,6 +41,7 @@ import {
   ViewLayout,
   useToast,
   type StatusBadgeTone,
+  buttonVariants,
 } from "@vxture/design-system";
 // ⚠️ 跨层引用: Use the shared catalog definitions for presentation.
 import {
@@ -1043,22 +1044,20 @@ export function ProductDetailPage({
       }
       action={
         <div className="flex items-center gap-sm">
-          <Button asChild variant="outline">
-            <Link
-              href={integration ? "/product/integration" : "/product/catalog"}
-            >
-              <Icon name="arrow-left" size="xs" aria-hidden="true" />
-              {t("backToList")}
-            </Link>
-          </Button>
+          <Link
+            href={integration ? "/product/integration" : "/product/catalog"}
+            className={buttonVariants({ variant: "outline" })}
+          >
+            <Icon name="arrow-left" size="xs" aria-hidden="true" />
+            {t("backToList")}
+          </Link>
           {product ? (
-            <Button asChild variant="outline">
-              <Link
-                href={`/product/${integration ? "catalog" : "integration"}/${encodeURIComponent(product.productCode)}`}
-              >
-                {integration ? t("viewManagement") : t("viewIntegration")}
-              </Link>
-            </Button>
+            <Link
+              href={`/product/${integration ? "catalog" : "integration"}/${encodeURIComponent(product.productCode)}`}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              {integration ? t("viewManagement") : t("viewIntegration")}
+            </Link>
           ) : null}
           {hasManagePermission && !editing ? (
             <Button type="button" onClick={() => setEditing(true)}>

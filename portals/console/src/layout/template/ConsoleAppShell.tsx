@@ -1,4 +1,6 @@
 "use client";
+
+import { PlatformSidebarNav } from "@vxture/platform-browser/preferences";
 import { isNavigationActive } from "@/lib/navigation-active";
 
 /* 控制台壳层容器 — 1:1 转写自设计稿 main-template.jsx App。
@@ -41,7 +43,6 @@ import {
   ShellHeaderActions,
   ShellPageContainer,
   ShellSidebarFrame,
-  ShellSidebarNav,
   Skeleton,
   type ShellNavSection,
 } from "@vxture/design-system";
@@ -468,7 +469,7 @@ export function ConsoleAppShell({
          * 它自带 padding 与另一套宽度，跟导航内容自己的 L1 p-xs 叠加，这正是
          * 两个门户间距对不齐的来源（批 D：.sidebar 已随 shell-template 退役）。 */}
         <ShellSidebarFrame mode={navCollapsed ? "collapsed" : "expanded"}>
-          <ShellSidebarNav
+          <PlatformSidebarNav
             /* owner 2026-09-08:侧栏头部不显示分组名(与设计不符) —— 这条仍然有效,
                  变的只是怎么实现。
 

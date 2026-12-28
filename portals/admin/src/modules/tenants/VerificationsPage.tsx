@@ -22,13 +22,14 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, StatusBadgeTone } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -593,72 +594,67 @@ export function VerificationsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-verification-page"
-        header={
-          <PageHeader
-            icon="medal"
-            title="实名认证"
-            description="集中处理组织租户提交的企业资质认证，按待审、通过、驳回和未提交状态推进审核流转。"
+      <ViewLayout className="w-full vx-verification-page">
+        <PageHeader
+          icon="medal"
+          title="实名认证"
+          description="集中处理组织租户提交的企业资质认证，按待审、通过、驳回和未提交状态推进审核流转。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="实名认证统计"
+            items={[
+              {
+                id: "organizations",
+                help: "组织类型的租户数，个人租户不计入。",
+                icon: "buildings",
+                label: "组织总数",
+                value: formatNumber(organizationTenants.length),
+                tags: [`待审 ${formatNumber(pendingCount)}`],
+              },
+              {
+                id: "pending",
+                help: "已提交认证材料、待审核的组织。",
+                icon: "clock",
+                label: "待审核",
+                value: formatNumber(pendingCount),
+                tags: [`超 3 天 ${formatNumber(overdueCount)}`],
+                tone: "warning",
+              },
+              {
+                id: "verified",
+                help: "认证已通过的组织。",
+                icon: "check",
+                label: "已认证",
+                value: formatNumber(verifiedCount),
+                tags: [`通过率 ${formatNumber(passRate)}%`],
+                tone: "success",
+              },
+              {
+                id: "needs-supplement",
+                help: "被驳回与尚未提交认证的组织之和。",
+                icon: "warning",
+                label: "需补充",
+                value: formatNumber(rejectedCount + unverifiedCount),
+                tags: [
+                  `驳回 ${formatNumber(rejectedCount)}`,
+                  `未提交 ${formatNumber(unverifiedCount)}`,
+                ],
+                tone: rejectedCount ? "danger" : "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="实名认证统计"
-              items={[
-                {
-                  id: "organizations",
-                  help: "组织类型的租户数，个人租户不计入。",
-                  icon: "buildings",
-                  label: "组织总数",
-                  value: formatNumber(organizationTenants.length),
-                  tags: [`待审 ${formatNumber(pendingCount)}`],
-                },
-                {
-                  id: "pending",
-                  help: "已提交认证材料、待审核的组织。",
-                  icon: "clock",
-                  label: "待审核",
-                  value: formatNumber(pendingCount),
-                  tags: [`超 3 天 ${formatNumber(overdueCount)}`],
-                  tone: "warning",
-                },
-                {
-                  id: "verified",
-                  help: "认证已通过的组织。",
-                  icon: "check",
-                  label: "已认证",
-                  value: formatNumber(verifiedCount),
-                  tags: [`通过率 ${formatNumber(passRate)}%`],
-                  tone: "success",
-                },
-                {
-                  id: "needs-supplement",
-                  help: "被驳回与尚未提交认证的组织之和。",
-                  icon: "warning",
-                  label: "需补充",
-                  value: formatNumber(rejectedCount + unverifiedCount),
-                  tags: [
-                    `驳回 ${formatNumber(rejectedCount)}`,
-                    `未提交 ${formatNumber(unverifiedCount)}`,
-                  ],
-                  tone: rejectedCount ? "danger" : "success",
-                },
-              ]}
+          {verificationsTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前实名认证列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标记录，请尝试缩小筛选范围（如按认证状态、地区等）重新查询。"
             />
-            {verificationsTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前实名认证列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标记录，请尝试缩小筛选范围（如按认证状态、地区等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -732,8 +728,6 @@ export function VerificationsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="实名认证清单"
@@ -774,8 +768,6 @@ export function VerificationsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={Math.min(currentPage, pageCount)}
             pageCount={pageCount}
@@ -786,8 +778,8 @@ export function VerificationsPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {rejectTarget ? (
         <DialogForm

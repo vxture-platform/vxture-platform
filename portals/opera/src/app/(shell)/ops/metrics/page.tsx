@@ -42,6 +42,7 @@ import {
   useToast,
   type StatusBadgeTone,
   TableTitleCell,
+  buttonVariants,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import { api, OperaApiError } from "@/lib/api";
@@ -851,12 +852,13 @@ export default function MetricsPage() {
         level={2}
         description="Atlas 真实用量汇总，已在 Metering 页展示，此处不重复维护同一份聚合逻辑。"
         action={
-          <Button asChild variant="ghost" size="md">
-            <Link href="/model/metering">
-              前往 Metering
-              <Icon name="chevron-right" size="sm" aria-hidden="true" />
-            </Link>
-          </Button>
+          <Link
+            href="/model/metering"
+            className={buttonVariants({ variant: "ghost", size: "md" })}
+          >
+            前往 Metering
+            <Icon name="chevron-right" size="sm" aria-hidden="true" />
+          </Link>
         }
       >
         <p className="text-body-small text-muted-foreground">

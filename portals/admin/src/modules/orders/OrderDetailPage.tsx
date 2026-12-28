@@ -28,7 +28,6 @@ import {
   Banner,
   Button,
   DetailList,
-  DetailPageTemplate,
   DetailRow,
   DialogForm,
   EmptyState,
@@ -49,6 +48,8 @@ import {
   toneSurfaceClasses,
   useToast,
   ViewHeader,
+  ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { ActionMenuItem, StatusBadgeTone } from "@vxture/design-system";
 import {
@@ -929,12 +930,13 @@ function OrderTaskCard({
     );
   } else if (status === "confirmed" && order.fulfilledSubscription) {
     actions = (
-      <Button asChild variant="outline">
-        <Link href={`/subscriptions/${encodeURIComponent(order.orderNo)}`}>
-          <Icon name="star" size="xs" fallback="placeholder" />
-          {tPage("links.subscription")}
-        </Link>
-      </Button>
+      <Link
+        href={`/subscriptions/${encodeURIComponent(order.orderNo)}`}
+        className={buttonVariants({ variant: "outline" })}
+      >
+        <Icon name="star" size="xs" fallback="placeholder" />
+        {tPage("links.subscription")}
+      </Link>
     );
   }
 
@@ -1277,12 +1279,13 @@ function TenantSection({ order }: { order: Order }) {
       title={tPage("sections.tenant")}
       className="min-w-0"
       action={
-        <Button asChild variant="outline" size="sm">
-          <Link href={`/tenants/${encodeURIComponent(order.tenantCode)}`}>
-            <Icon name="buildings" size="xs" fallback="placeholder" />
-            {tShared("actions.viewTenant")}
-          </Link>
-        </Button>
+        <Link
+          href={`/tenants/${encodeURIComponent(order.tenantCode)}`}
+          className={buttonVariants({ variant: "outline", size: "sm" })}
+        >
+          <Icon name="buildings" size="xs" fallback="placeholder" />
+          {tShared("actions.viewTenant")}
+        </Link>
       }
     >
       <DetailList columns={1}>
@@ -1343,12 +1346,13 @@ function FulfillmentSection({ order }: { order: Order }) {
       className="min-w-0"
       action={
         sub ? (
-          <Button asChild variant="outline" size="sm">
-            <Link href={`/subscriptions/${encodeURIComponent(order.orderNo)}`}>
-              <Icon name="star" size="xs" fallback="placeholder" />
-              {tPage("links.subscription")}
-            </Link>
-          </Button>
+          <Link
+            href={`/subscriptions/${encodeURIComponent(order.orderNo)}`}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <Icon name="star" size="xs" fallback="placeholder" />
+            {tPage("links.subscription")}
+          </Link>
         ) : undefined
       }
     >
@@ -1862,46 +1866,38 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
 
   if (!loading && !order) {
     return (
-      <DetailPageTemplate
-        className="min-w-0"
-        header={
-          <>
-            {backLink}
-            <ViewHeader
-              icon="receipt"
-              title={tPage("title")}
-              description={tPage("notFound.description")}
-            />
-          </>
-        }
-      >
+      <ViewLayout className="min-w-0">
+        <>
+          {backLink}
+          <ViewHeader
+            icon="receipt"
+            title={tPage("title")}
+            description={tPage("notFound.description")}
+          />
+        </>
         <EmptyState
           title={tPage("noAccess.title")}
           description={tPage("noAccess.description")}
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   if (!order) {
     return (
-      <DetailPageTemplate
-        className="min-w-0"
-        header={
-          <>
-            {backLink}
-            <ViewHeader
-              icon="receipt"
-              title={tPage("title")}
-              description={tPage("loading")}
-            />
-          </>
-        }
-      >
+      <ViewLayout className="min-w-0">
+        <>
+          {backLink}
+          <ViewHeader
+            icon="receipt"
+            title={tPage("title")}
+            description={tPage("loading")}
+          />
+        </>
         <p className="m-0 text-body-small text-muted-foreground">
           {tShared("common.loading")}
         </p>
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
@@ -2066,22 +2062,18 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
     });
 
   return (
-    <DetailPageTemplate
-      className="min-w-0"
-      header={
-        <>
-          {backLink}
-          <OrderHeader
-            order={order}
-            productLine={productLine}
-            busy={busy}
-            onConfirm={openConfirm}
-            onReject={openReject}
-            menuItems={menuItems}
-          />
-        </>
-      }
-    >
+    <ViewLayout className="min-w-0">
+      <>
+        {backLink}
+        <OrderHeader
+          order={order}
+          productLine={productLine}
+          busy={busy}
+          onConfirm={openConfirm}
+          onReject={openReject}
+          menuItems={menuItems}
+        />
+      </>
       {/*
        * 页头动作（「重新开通」）不开对话框，报错必须有页面级落脚处：2026-09-07 生产上
        * 运营点「重试开通」、TOTP 过了、后端报错了，界面上什么都没有。
@@ -2386,6 +2378,6 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
           <FieldError>{operationError}</FieldError>
         </DialogForm>
       ) : null}
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

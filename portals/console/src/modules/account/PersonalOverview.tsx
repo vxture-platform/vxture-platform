@@ -10,7 +10,6 @@
  */
 import { useLocale, useTranslations } from "next-intl";
 import {
-  Button,
   Card,
   CardContent,
   Icon,
@@ -18,6 +17,7 @@ import {
   UserAvatar,
   PhoneNumber,
   type IconName,
+  buttonVariants,
 } from "@vxture/design-system";
 import { formatPhoneForDisplay } from "@vxture/core-utils/phone";
 import type { ConsoleUser } from "@/entities/console";
@@ -52,12 +52,15 @@ export function PersonalOverview({ user }: { user: ConsoleUser | null }) {
           <strong className="min-w-0 break-words text-heading-2 text-foreground">
             {name}
           </strong>
-          <Button asChild variant="outline" size="md">
-            <a href={accountCenterUrl(locale)} target="_blank" rel="noreferrer">
-              {t("manageAccount")}
-              <Icon name="arrow-right" size="xs" aria-hidden />
-            </a>
-          </Button>
+          <a
+            href={accountCenterUrl(locale)}
+            target="_blank"
+            rel="noreferrer"
+            className={buttonVariants({ variant: "outline", size: "md" })}
+          >
+            {t("manageAccount")}
+            <Icon name="arrow-right" size="xs" aria-hidden />
+          </a>
         </div>
         <div className="col-start-2 flex min-w-0 flex-col gap-xs text-body-small text-muted-foreground">
           {publicNumber ? (

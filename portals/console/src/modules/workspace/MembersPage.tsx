@@ -44,7 +44,6 @@ import {
   InputGroupInput,
   ListCard,
   ListCardGrid,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   type ActionMenuItem,
@@ -53,6 +52,8 @@ import {
   useListPagination,
   UserAvatar,
   ViewHeader,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import {
   ConsoleBffError,
@@ -1040,47 +1041,45 @@ export function MembersPage() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="users"
-            title={t("header.title")}
-            description={t("header.description")}
-            action={
-              /* 三个二级页的入口。它们是**去处**不是本页的动作,所以放页头右侧,
+      <ViewLayout>
+        <ViewHeader
+          icon="users"
+          title={t("header.title")}
+          description={t("header.description")}
+          action={
+            /* 三个二级页的入口。它们是**去处**不是本页的动作,所以放页头右侧,
                  不与工具条上的新增 / 邀请挤在一起——那两个才是作用在本页目录上的。 */
-              <>
-                {canManageMembers ? (
-                  <Button
-                    variant="outline"
-                    size="md"
-                    onClick={() => router.push("/members/invitations")}
-                  >
-                    <Icon name="mail" size="xs" fallback="placeholder" />
-                    <span>{t("header.viewInvitations")}</span>
-                  </Button>
-                ) : null}
+            <>
+              {canManageMembers ? (
                 <Button
                   variant="outline"
                   size="md"
-                  onClick={() => router.push("/members/roles")}
+                  onClick={() => router.push("/members/invitations")}
                 >
-                  <Icon name="shield-check" size="xs" fallback="placeholder" />
-                  <span>{t("header.viewRoles")}</span>
+                  <Icon name="mail" size="xs" fallback="placeholder" />
+                  <span>{t("header.viewInvitations")}</span>
                 </Button>
-                <Button
-                  variant="outline"
-                  size="md"
-                  onClick={() => router.push("/members/permissions")}
-                >
-                  <Icon name="key" size="xs" fallback="placeholder" />
-                  <span>{t("header.viewPermissions")}</span>
-                </Button>
-              </>
-            }
-          />
-        }
-        filters={
+              ) : null}
+              <Button
+                variant="outline"
+                size="md"
+                onClick={() => router.push("/members/roles")}
+              >
+                <Icon name="shield-check" size="xs" fallback="placeholder" />
+                <span>{t("header.viewRoles")}</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="md"
+                onClick={() => router.push("/members/permissions")}
+              >
+                <Icon name="key" size="xs" fallback="placeholder" />
+                <span>{t("header.viewPermissions")}</span>
+              </Button>
+            </>
+          }
+        />
+        <Stack gap="sm">
           <FilterBar
             view={view}
             onViewChange={setView}
@@ -1140,9 +1139,7 @@ export function MembersPage() {
               ))}
             </NativeSelect>
           </FilterBar>
-        }
-        bulkBar={
-          memberActionVisibility.bulk ? (
+          {memberActionVisibility.bulk ? (
             <BulkActionBar
               count={selectedCount}
               noun={t("bulk.noun")}
@@ -1171,9 +1168,7 @@ export function MembersPage() {
                 },
               ]}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <div className="flex flex-col gap-md">
             {loadFailed ? (
               <LoadFailedBanner
@@ -1293,8 +1288,8 @@ export function MembersPage() {
               </div>
             )}
           </div>
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {createMode ? (
         <DialogForm

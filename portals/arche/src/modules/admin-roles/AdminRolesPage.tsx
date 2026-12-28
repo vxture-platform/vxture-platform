@@ -19,13 +19,14 @@ import {
   FilterBar,
   Icon,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, StatusBadgeTone } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -477,7 +478,8 @@ function PermissionAuthorizationNode({
       >
         <Checkbox
           className="size-icon-sm m-0 cursor-pointer "
-          checked={indeterminate ? "indeterminate" : checked}
+          checked={checked}
+          indeterminate={indeterminate}
           disabled={!node.permission.status}
           onCheckedChange={(nextChecked) =>
             onToggle(node, nextChecked === true)
@@ -1411,61 +1413,56 @@ export function AdminRolesPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full "
-        header={
-          <PageHeader
-            icon="role"
-            title="平台角色"
-            description="管理平台用户角色、权限集合和授权覆盖；不参与租户成员角色流转。"
+      <ViewLayout className="w-full ">
+        <PageHeader
+          icon="role"
+          title="平台角色"
+          description="管理平台用户角色、权限集合和授权覆盖；不参与租户成员角色流转。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="平台角色统计"
+            columns={3}
+            items={[
+              {
+                id: "total",
+                help: "角色总数，含停用与归档的。",
+                icon: "role",
+                label: "角色总数",
+                value: formatNumber(roles.length),
+                tags: [`系统预置 ${formatNumber(systemRoles)}`],
+              },
+              {
+                id: "enabled",
+                help: "状态为启用、可被授予的角色。",
+                icon: "check",
+                label: "启用角色",
+                value: formatNumber(enabledRoles),
+                tags: ["可授权"],
+                tone: "success",
+              },
+              {
+                id: "other",
+                help: "停用与归档角色之和。",
+                icon: "x",
+                label: "其他角色",
+                value: formatNumber(otherRoleCount),
+                tags: [
+                  ...(disabledRoles
+                    ? [`停用 ${formatNumber(disabledRoles)}`]
+                    : []),
+                  ...(archivedRoles
+                    ? [`归档 ${formatNumber(archivedRoles)}`]
+                    : []),
+                ],
+                tone: "danger",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="平台角色统计"
-              columns={3}
-              items={[
-                {
-                  id: "total",
-                  help: "角色总数，含停用与归档的。",
-                  icon: "role",
-                  label: "角色总数",
-                  value: formatNumber(roles.length),
-                  tags: [`系统预置 ${formatNumber(systemRoles)}`],
-                },
-                {
-                  id: "enabled",
-                  help: "状态为启用、可被授予的角色。",
-                  icon: "check",
-                  label: "启用角色",
-                  value: formatNumber(enabledRoles),
-                  tags: ["可授权"],
-                  tone: "success",
-                },
-                {
-                  id: "other",
-                  help: "停用与归档角色之和。",
-                  icon: "x",
-                  label: "其他角色",
-                  value: formatNumber(otherRoleCount),
-                  tags: [
-                    ...(disabledRoles
-                      ? [`停用 ${formatNumber(disabledRoles)}`]
-                      : []),
-                    ...(archivedRoles
-                      ? [`归档 ${formatNumber(archivedRoles)}`]
-                      : []),
-                  ],
-                  tone: "danger",
-                },
-              ]}
-            />
-          </>
-        }
-        filters={
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -1536,8 +1533,6 @@ export function AdminRolesPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="平台角色清单"
@@ -1599,8 +1594,6 @@ export function AdminRolesPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={Math.min(currentPage, pageCount)}
             pageCount={pageCount}
@@ -1611,8 +1604,8 @@ export function AdminRolesPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
       {permissionDialogRole ? (
         <AdminRolePermissionDialog
           role={permissionDialogRole}

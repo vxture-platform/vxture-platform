@@ -14,13 +14,14 @@ import {
   FilterBar,
   Icon,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import {
   createRiskRecord,
@@ -359,48 +360,41 @@ export function RiskRecordsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="vx-risk-records-page"
-        header={
-          <PageHeader
-            icon="warning"
-            title="风险记录"
-            description="管理租户风险评估记录：录入、跟进、审阅处置与标签归类。"
-          />
-        }
-        summary={
-          <MetricGrid
-            loading={loading}
-            aria-label="风险记录统计"
-            columns={3}
-            items={[
-              {
-                id: "待处置（需跟进/高风险）",
-                help: "风险等级非正常且尚无审阅人的记录。",
-                icon: "warning",
-                label: "待处置（需跟进/高风险）",
-                value: String(pendingCount),
-              },
-              {
-                id: "已审阅",
-                help: "已指定审阅人的记录，不论结论。",
-                icon: "check",
-                label: "已审阅",
-                value: String(
-                  items.filter((i) => i.reviewerId !== null).length,
-                ),
-              },
-              {
-                id: "记录总数",
-                help: "当前筛选条件下的风险记录条数。",
-                icon: "table",
-                label: "记录总数",
-                value: String(items.length),
-              },
-            ]}
-          />
-        }
-        filters={
+      <ViewLayout className="vx-risk-records-page">
+        <PageHeader
+          icon="warning"
+          title="风险记录"
+          description="管理租户风险评估记录：录入、跟进、审阅处置与标签归类。"
+        />
+        <MetricGrid
+          loading={loading}
+          aria-label="风险记录统计"
+          columns={3}
+          items={[
+            {
+              id: "待处置（需跟进/高风险）",
+              help: "风险等级非正常且尚无审阅人的记录。",
+              icon: "warning",
+              label: "待处置（需跟进/高风险）",
+              value: String(pendingCount),
+            },
+            {
+              id: "已审阅",
+              help: "已指定审阅人的记录，不论结论。",
+              icon: "check",
+              label: "已审阅",
+              value: String(items.filter((i) => i.reviewerId !== null).length),
+            },
+            {
+              id: "记录总数",
+              help: "当前筛选条件下的风险记录条数。",
+              icon: "table",
+              label: "记录总数",
+              value: String(items.length),
+            },
+          ]}
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -465,8 +459,6 @@ export function RiskRecordsPage() {
               <option value="reviewed">已审阅</option>
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={tableColumns}
@@ -546,8 +538,8 @@ export function RiskRecordsPage() {
               />
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {dialogMode ? (
         <DialogForm

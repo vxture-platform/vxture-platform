@@ -31,7 +31,7 @@ import {
   ShellIconButton,
   ShellIconGroup,
   ShellLauncher,
-  ShellPanelSlots,
+  ShellPanelRow,
   ShellPreferencePanel,
   ShellSearchBox,
   ShellUserMenu,
@@ -262,26 +262,10 @@ export function AdminHeader({
                 : { label: t("verifyUnknown") },
             }}
             extras={
-              <ShellPanelSlots
-                label={t("slotLevel")}
-                leadIcon="medal"
-                // 槽位排紧接头部、讲的是同一个人，对齐到头部标题（显示名）那一列。
-                lead="identity"
-                slots={[
-                  {
-                    key: "role",
-                    icon: "user",
-                    label: `${t("slotRole")} · ${user?.roleLabel ?? "—"}`,
-                    earned: Boolean(user?.roleLabel),
-                  },
-                  /* 等级体系尚无真实数据源：会话里只有 `roleRank`（授权用的
-                   * 角色权重，越大权限越高），它跟"用户等级 L01–L05"不是一
-                   * 回事，硬套过来是在编数据。槽位保留但不点亮——点亮一个编
-                   * 出来的 L01 会让人以为自己已经有等级了。 */
-                  { key: "level", icon: "star", label: t("slotLocked") },
-                  { key: "slot-3", icon: "medal", label: t("slotLocked") },
-                  { key: "slot-4", icon: "medal", label: t("slotLocked") },
-                ]}
+              <ShellPanelRow
+                icon="user"
+                label={t("slotRole")}
+                value={user?.roleLabel ?? "—"}
               />
             }
             links={[

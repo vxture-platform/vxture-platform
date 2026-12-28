@@ -62,7 +62,6 @@ export function AccountsUserMenu({
   const t = useTranslations("accountsUi.userMenu");
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const keyboardOpening = useRef(false);
   const content = useRef<HTMLDivElement>(null);
   const phone = user.phone ? formatPhoneForDisplay(user.phone) : null;
   const avatar = (
@@ -73,7 +72,7 @@ export function AccountsUserMenu({
       {user.avatarSrc ? (
         <AvatarImage src={user.avatarSrc} alt={user.displayName} />
       ) : null}
-      <AvatarFallback delayMs={0}>
+      <AvatarFallback delay={0}>
         <AvatarSilhouette className="size-icon-md" />
       </AvatarFallback>
     </Avatar>
@@ -95,31 +94,30 @@ export function AccountsUserMenu({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-md"
-          className="size-icon-xl shrink-0 rounded-full p-0"
-          aria-label={t("open")}
-          title={t("open")}
-          onClick={(event) => {
-            keyboardOpening.current = event.detail === 0;
-          }}
-        >
-          {avatar}
-        </Button>
-      </PopoverTrigger>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-md"
+            className="size-icon-xl shrink-0 rounded-full p-0"
+            aria-label={t("open")}
+            title={t("open")}
+          >
+            {avatar}
+          </Button>
+        }
+      />
       <ShellPanelContent
         ref={content}
         align="end"
         sideOffset={10}
         className="accounts-user-panel"
         aria-label={t("open")}
-        onOpenAutoFocus={() => {
-          // Preserve pointer focus while allowing keyboard entry into the portal.
-          if (keyboardOpening.current)
-            content.current?.querySelector<HTMLAnchorElement>("a")?.focus();
-        }}
+        initialFocus={(interaction) =>
+          interaction === "keyboard"
+            ? (content.current?.querySelector<HTMLAnchorElement>("a") ?? true)
+            : false
+        }
       >
         <ShellPanelHeader
           avatarSrc={user.avatarSrc}

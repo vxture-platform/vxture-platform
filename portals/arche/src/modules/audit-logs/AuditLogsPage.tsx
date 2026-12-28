@@ -9,11 +9,12 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { fetchAuditLogs, type AuditLogFilters } from "@/api/arche-bff";
 import type { DataTableColumn, DataTableSort } from "@vxture/design-system";
@@ -378,22 +379,17 @@ export function AuditLogsPage() {
   };
 
   return (
-    <ListPageTemplate
-      className={joinClasses("w-full ", "vx-audit-page")}
-      header={
-        <PageHeader
-          icon="info"
-          title="审计日志"
-          description="追溯运营后台关键操作，按操作员、时间和对象筛选审计记录。"
-        />
-      }
-      summary={
-        <>
-          {" "}
-          <AuditSummary logs={logs} />
-        </>
-      }
-      filters={
+    <ViewLayout className={joinClasses("w-full ", "vx-audit-page")}>
+      <PageHeader
+        icon="info"
+        title="审计日志"
+        description="追溯运营后台关键操作，按操作员、时间和对象筛选审计记录。"
+      />
+      <>
+        {" "}
+        <AuditSummary logs={logs} />
+      </>
+      <Stack gap="sm">
         <AuditToolbar
           search={search}
           resultFilter={resultFilter}
@@ -414,8 +410,6 @@ export function AuditLogsPage() {
           onReset={handleReset}
           onExport={handleExport}
         />
-      }
-      table={
         <DataTable
           labels={tableLabels}
           columns={columns}
@@ -464,7 +458,7 @@ export function AuditLogsPage() {
             />
           }
         />
-      }
-    />
+      </Stack>
+    </ViewLayout>
   );
 }

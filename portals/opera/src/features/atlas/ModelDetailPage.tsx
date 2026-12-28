@@ -50,6 +50,7 @@ import {
   ViewLayout,
   EmptyState,
   useToast,
+  buttonVariants,
 } from "@vxture/design-system";
 import { FIELD_LABEL_A11Y, FIELD_TIER_TITLE } from "@/lib/form-labels";
 import { useOperatorSession } from "@/features/session/SessionProvider";
@@ -391,12 +392,10 @@ export function ModelDetailPage({
         ) : undefined
       }
       action={
-        <Button asChild variant="outline">
-          <Link href={CATALOG}>
-            <Icon name="arrow-left" size="xs" aria-hidden="true" />
-            返回模型服务
-          </Link>
-        </Button>
+        <Link href={CATALOG} className={buttonVariants({ variant: "outline" })}>
+          <Icon name="arrow-left" size="xs" aria-hidden="true" />
+          返回模型服务
+        </Link>
       }
     />
   );

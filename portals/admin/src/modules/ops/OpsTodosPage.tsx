@@ -14,11 +14,12 @@ import {
   EntryCard,
   FilterBar,
   Input,
-  ListPageTemplate,
   NativeSelect,
   Section,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { IconName, StatusBadgeTone } from "@vxture/design-system";
 import type { TicketPriority } from "@vxture-platform/shared";
@@ -1170,70 +1171,61 @@ export function OpsTodosPage({ scope = "queue" }: { scope?: TodoScope } = {}) {
     .join(" · ");
 
   return (
-    <ListPageTemplate
-      className="w-full "
-      header={
-        <PageHeader
-          icon="table"
-          title={isAll ? tPage("header.allTitle") : tPage("header.queueTitle")}
-          description={
-            isAll
-              ? tPage("header.allDescription")
-              : tPage("header.queueDescription")
-          }
-          secondary={
-            /* 标题行直接报总量，免得运营为了知道"还剩多少"去数统计卡。
+    <ViewLayout className="w-full ">
+      <PageHeader
+        icon="table"
+        title={isAll ? tPage("header.allTitle") : tPage("header.queueTitle")}
+        description={
+          isAll
+            ? tPage("header.allDescription")
+            : tPage("header.queueDescription")
+        }
+        secondary={
+          /* 标题行直接报总量，免得运营为了知道"还剩多少"去数统计卡。
                **两个视图都报十档全量**（owner：「tag 显示 全部代办数量」）——
                它是这件事的总数，不是本页列了几条，所以既不随筛选变、也不随
                视图变。主页与它的差额由区块说明点明。 */
-            <Badge>
-              {tPage("header.totalBadge", {
-                count: formatNumber(allTodos.length),
-              })}
-            </Badge>
-          }
-        />
-      }
-      summary={
-        /* 统计卡就是分类筛选（设计稿 §4：「点卡片即筛选，下面的分段按钮就不要了——
-           二选一」）。用 EntryCard 而不是 MetricGrid：前者整卡可点、自带键盘与
-           role=button，后者只报数。主页八张（4 列 × 2 行）、全部任务十张（5 列 × 2
-           行）——列数没动，是行数在动，所以两个视图的栅格类名与 owner 排的那版一样。 */
-        <div
-          className={
-            isAll
-              ? "grid min-w-0 grid-cols-1 gap-md sm:grid-cols-2 xl:grid-cols-5"
-              : "grid min-w-0 grid-cols-1 gap-md sm:grid-cols-2 xl:grid-cols-4"
-          }
-        >
-          {cardTypes.map((type) => {
-            const items = todos.filter((todo) => todo.type === type);
-            const active = typeFilter === type;
-            return (
-              <EntryCard
-                key={type}
-                icon={TODO_TYPE_ICON[type]}
-                title={typeLabels[type]}
-                meta={
-                  isLoading || loadError
-                    ? tPage("unknown")
-                    : formatNumber(items.length)
-                }
-                description={cardSentence(type, items)}
-                aria-pressed={active}
-                onClick={() => toggleTypeFilter(type)}
-              >
-                {active ? (
-                  <StatusBadge tone="info" dot>
-                    {tPage("cards.filtering")}
-                  </StatusBadge>
-                ) : null}
-              </EntryCard>
-            );
-          })}
-        </div>
-      }
-      table={
+          <Badge>
+            {tPage("header.totalBadge", {
+              count: formatNumber(allTodos.length),
+            })}
+          </Badge>
+        }
+      />
+      <div
+        className={
+          isAll
+            ? "grid min-w-0 grid-cols-1 gap-md sm:grid-cols-2 xl:grid-cols-5"
+            : "grid min-w-0 grid-cols-1 gap-md sm:grid-cols-2 xl:grid-cols-4"
+        }
+      >
+        {cardTypes.map((type) => {
+          const items = todos.filter((todo) => todo.type === type);
+          const active = typeFilter === type;
+          return (
+            <EntryCard
+              key={type}
+              icon={TODO_TYPE_ICON[type]}
+              title={typeLabels[type]}
+              meta={
+                isLoading || loadError
+                  ? tPage("unknown")
+                  : formatNumber(items.length)
+              }
+              description={cardSentence(type, items)}
+              aria-pressed={active}
+              onClick={() => toggleTypeFilter(type)}
+            >
+              {active ? (
+                <StatusBadge tone="info" dot>
+                  {tPage("cards.filtering")}
+                </StatusBadge>
+              ) : null}
+            </EntryCard>
+          );
+        })}
+      </div>
+      <Stack gap="sm">
         <>
           <Section
             // 全部任务页的页头已经叫「全部任务」了，区块再叫一遍等于把同一个词
@@ -1504,7 +1496,7 @@ export function OpsTodosPage({ scope = "queue" }: { scope?: TodoScope } = {}) {
             由通知分发器镜像写入）。 */}
           {isAll ? null : <SystemNoticesSummary />}
         </>
-      }
-    />
+      </Stack>
+    </ViewLayout>
   );
 }

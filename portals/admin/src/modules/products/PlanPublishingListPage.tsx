@@ -44,11 +44,12 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type {
   ActionMenuItem,
@@ -334,56 +335,51 @@ export function PlanPublishingListPage() {
   ];
 
   return (
-    <ListPageTemplate
-      className="w-full"
-      header={
-        <PageHeader
-          icon="table"
-          title={t("title")}
-          description={t("pageDescription")}
-        />
-      }
-      summary={
-        <MetricGrid
-          loading={loading}
-          aria-label={t("title")}
-          items={[
-            {
-              id: "selling-products",
-              icon: "cube",
-              label: t("stats.sellingProducts"),
-              value: formatNumber(stats.sellingProducts),
-              help: t("stats.sellingProductsHelp"),
-              tone: "success",
-            },
-            {
-              id: "selling-versions",
-              icon: "check",
-              label: t("stats.sellingVersions"),
-              value: formatNumber(stats.sellingVersions),
-              help: t("stats.sellingVersionsHelp"),
-              tone: "brand",
-            },
-            {
-              id: "drafts",
-              icon: "clock",
-              label: t("stats.drafts"),
-              value: formatNumber(stats.drafts),
-              help: t("stats.draftsHelp"),
-              tone: stats.drafts > 0 ? "warning" : "neutral",
-            },
-            {
-              id: "unconfigured",
-              icon: "warning",
-              label: t("stats.unconfigured"),
-              value: formatNumber(stats.unconfigured),
-              help: t("stats.unconfiguredHelp"),
-              tone: stats.unconfigured > 0 ? "warning" : "neutral",
-            },
-          ]}
-        />
-      }
-      filters={
+    <ViewLayout className="w-full">
+      <PageHeader
+        icon="table"
+        title={t("title")}
+        description={t("pageDescription")}
+      />
+      <MetricGrid
+        loading={loading}
+        aria-label={t("title")}
+        items={[
+          {
+            id: "selling-products",
+            icon: "cube",
+            label: t("stats.sellingProducts"),
+            value: formatNumber(stats.sellingProducts),
+            help: t("stats.sellingProductsHelp"),
+            tone: "success",
+          },
+          {
+            id: "selling-versions",
+            icon: "check",
+            label: t("stats.sellingVersions"),
+            value: formatNumber(stats.sellingVersions),
+            help: t("stats.sellingVersionsHelp"),
+            tone: "brand",
+          },
+          {
+            id: "drafts",
+            icon: "clock",
+            label: t("stats.drafts"),
+            value: formatNumber(stats.drafts),
+            help: t("stats.draftsHelp"),
+            tone: stats.drafts > 0 ? "warning" : "neutral",
+          },
+          {
+            id: "unconfigured",
+            icon: "warning",
+            label: t("stats.unconfigured"),
+            value: formatNumber(stats.unconfigured),
+            help: t("stats.unconfiguredHelp"),
+            tone: stats.unconfigured > 0 ? "warning" : "neutral",
+          },
+        ]}
+      />
+      <Stack gap="sm">
         <FilterBar
           view="list"
           onViewChange={() => {}}
@@ -426,8 +422,6 @@ export function PlanPublishingListPage() {
             </ActionButton>
           </>
         </FilterBar>
-      }
-      table={
         <DataTable
           labels={tableLabels}
           columns={columns}
@@ -464,8 +458,6 @@ export function PlanPublishingListPage() {
             />
           }
         />
-      }
-      footer={
         <ListPagination
           currentPage={activePage}
           pageCount={pageCount}
@@ -474,7 +466,7 @@ export function PlanPublishingListPage() {
           onPageChange={setCurrentPage}
           onPageSizeChange={setPageSize}
         />
-      }
-    />
+      </Stack>
+    </ViewLayout>
   );
 }

@@ -64,6 +64,7 @@ import {
   useToast,
   type StatusBadgeTone,
   TableTitleCell,
+  buttonVariants,
 } from "@vxture/design-system";
 import {
   GrantPickerDrawer,
@@ -564,50 +565,48 @@ function ProductEntitlements() {
           description="这个产品被授了什么。两个维度并排——产品能不能跑取决于两者的合集，分开配就意味着分开想。"
           action={
             <div className="flex items-center gap-sm">
-              <Button variant="secondary" asChild>
-                <Link href="/product/entitlements">
-                  <Icon name="arrow-left" size="sm" aria-hidden="true" />
-                  返回清单
-                </Link>
-              </Button>
+              <Link
+                href="/product/entitlements"
+                className={buttonVariants({ variant: "secondary" })}
+              >
+                <Icon name="arrow-left" size="sm" aria-hidden="true" />
+                返回清单
+              </Link>
               {/* 在目录里的产品，常用的接入操作直达产品页对应面板（owner 2026-09-16）。 */}
               {product ? (
                 <>
-                  <Button variant="outline" asChild>
-                    <Link
-                      href={
-                        "/product/catalog/" +
-                        encodeURIComponent(product.productCode)
-                      }
-                    >
-                      <Icon name="edit" size="sm" aria-hidden="true" />
-                      产品配置
-                    </Link>
-                  </Button>
-                  <Button variant="outline" asChild>
-                    <Link
-                      href={
-                        "/product/catalog/" +
-                        encodeURIComponent(product.productCode) +
-                        "?panel=checks"
-                      }
-                    >
-                      <Icon name="list-checks" size="sm" aria-hidden="true" />
-                      接入检查
-                    </Link>
-                  </Button>
-                  <Button variant="outline" asChild>
-                    <Link
-                      href={
-                        "/product/catalog/" +
-                        encodeURIComponent(product.productCode) +
-                        "?panel=secrets"
-                      }
-                    >
-                      <Icon name="key" size="sm" aria-hidden="true" />
-                      密钥管理
-                    </Link>
-                  </Button>
+                  <Link
+                    href={
+                      "/product/catalog/" +
+                      encodeURIComponent(product.productCode)
+                    }
+                    className={buttonVariants({ variant: "outline" })}
+                  >
+                    <Icon name="edit" size="sm" aria-hidden="true" />
+                    产品配置
+                  </Link>
+                  <Link
+                    href={
+                      "/product/catalog/" +
+                      encodeURIComponent(product.productCode) +
+                      "?panel=checks"
+                    }
+                    className={buttonVariants({ variant: "outline" })}
+                  >
+                    <Icon name="list-checks" size="sm" aria-hidden="true" />
+                    接入检查
+                  </Link>
+                  <Link
+                    href={
+                      "/product/catalog/" +
+                      encodeURIComponent(product.productCode) +
+                      "?panel=secrets"
+                    }
+                    className={buttonVariants({ variant: "outline" })}
+                  >
+                    <Icon name="key" size="sm" aria-hidden="true" />
+                    密钥管理
+                  </Link>
                 </>
               ) : null}
             </div>
@@ -620,9 +619,12 @@ function ProductEntitlements() {
             title={`${selectedCode} 不在产品目录里`}
             description="下面列出的是两个上游按这个产品码挂着的授权——它们的主体在目录里不存在。要么撤掉它们，要么去产品目录把这个产品登记上。"
             action={
-              <Button asChild variant="secondary" size="sm">
-                <Link href="/product/catalog">去产品目录</Link>
-              </Button>
+              <Link
+                href="/product/catalog"
+                className={buttonVariants({ variant: "secondary", size: "sm" })}
+              >
+                去产品目录
+              </Link>
             }
           />
         ) : null}
@@ -761,13 +763,12 @@ function ProductEntitlements() {
                   title="暂无手工模型授权"
                   description="持续规则授予的权限请查看上方统计与当前生效权限。"
                   action={
-                    <Button asChild variant="secondary">
-                      <Link
-                        href={`/model/grants?productCode=${encodeURIComponent(selectedCode)}`}
-                      >
-                        去发一条
-                      </Link>
-                    </Button>
+                    <Link
+                      href={`/model/grants?productCode=${encodeURIComponent(selectedCode)}`}
+                      className={buttonVariants({ variant: "secondary" })}
+                    >
+                      去发一条
+                    </Link>
                   }
                 />
               }
@@ -970,13 +971,12 @@ function ProductEntitlements() {
                   title="暂无手工能力授权"
                   description="持续规则授予的权限请查看上方统计与当前生效权限。"
                   action={
-                    <Button asChild variant="secondary">
-                      <Link
-                        href={`/capability/grants?productCode=${encodeURIComponent(selectedCode)}`}
-                      >
-                        去发一条
-                      </Link>
-                    </Button>
+                    <Link
+                      href={`/capability/grants?productCode=${encodeURIComponent(selectedCode)}`}
+                      className={buttonVariants({ variant: "secondary" })}
+                    >
+                      去发一条
+                    </Link>
                   }
                 />
               }

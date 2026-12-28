@@ -14,7 +14,7 @@
  */
 
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import type { IconName } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { SOLUTIONS_ECOSYSTEM_ID } from "@/data/solutions/solutions.data";
@@ -65,13 +65,15 @@ export default function SolutionsEcosystemSection() {
 
         {/* 卡样式与结构保留，内容清空——只留转化出口这一个按钮。 */}
         <div className="mt-10 flex items-center justify-center rounded-2xl border border-vx-brand-100 bg-vx-brand-50/60 p-8 dark:border-vx-brand-400/15 dark:bg-vx-brand-950/25">
-          <Button
-            asChild
-            size="xl"
-            className="vx-website-cta-action px-5 hover:bg-vx-brand-500"
+          <Link
+            href="/contact"
+            className={cn(
+              buttonVariants({ size: "xl" }),
+              "vx-website-cta-action px-5 hover:bg-vx-brand-500",
+            )}
           >
-            <Link href="/contact">{t("ecosystem.contact.action")}</Link>
-          </Button>
+            {t("ecosystem.contact.action")}
+          </Link>
         </div>
       </div>
     </section>

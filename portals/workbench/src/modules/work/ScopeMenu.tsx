@@ -98,24 +98,26 @@ export function ScopeMenu({
           setSwitching(false);
         }}
       >
-        <PopoverTrigger asChild>
-          <ShellScopeButton
-            className="work-scope-trigger"
-            icon={scope.personal ? "user" : "buildings"}
-            active={open}
-            ariaLabel={t("单位 / 工作空间")}
-            label={
-              <span className="flex min-w-0 items-baseline gap-xs">
-                <span className="work-scope-organization truncate">
-                  {scope.name}
+        <PopoverTrigger
+          render={
+            <ShellScopeButton
+              className="work-scope-trigger"
+              icon={scope.personal ? "user" : "buildings"}
+              active={open}
+              ariaLabel={t("单位 / 工作空间")}
+              label={
+                <span className="flex min-w-0 items-baseline gap-xs">
+                  <span className="work-scope-organization truncate">
+                    {scope.name}
+                  </span>
+                  <span className="work-scope-workspace text-body-small font-normal text-muted-foreground">
+                    / {scope.workspaceName}
+                  </span>
                 </span>
-                <span className="work-scope-workspace text-body-small font-normal text-muted-foreground">
-                  / {scope.workspaceName}
-                </span>
-              </span>
-            }
-          />
-        </PopoverTrigger>
+              }
+            />
+          }
+        />
         <ShellPanelContent
           align="start"
           collisionPadding={12}
@@ -142,17 +144,16 @@ export function ScopeMenu({
             onTenantInfo={() => external("tenant")}
           >
             <Popover open={switching} onOpenChange={setSwitching}>
-              <PopoverTrigger asChild>
-                <div>
+              <PopoverTrigger
+                render={
                   <ShellPanelRow
                     icon="arrow-left-right"
                     label={copy.switchScope}
                     description={copy.switchScopeHint}
-                    onClick={() => setSwitching(true)}
                     active={switching}
                   />
-                </div>
-              </PopoverTrigger>
+                }
+              />
               <ShellPanelContent
                 side={compactPanels ? "bottom" : "right"}
                 align="end"

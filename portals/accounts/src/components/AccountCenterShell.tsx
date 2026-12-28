@@ -7,6 +7,8 @@
  * @date 2026-11-07
  */
 "use client";
+
+import { PlatformSidebarNav } from "@vxture/platform-browser/preferences";
 import { startSessionSync } from "@vxture/core-identity-sdk";
 
 import {
@@ -24,7 +26,6 @@ import { useTranslations } from "next-intl";
 import {
   ShellPageContainer,
   ShellSidebarFrame,
-  ShellSidebarNav,
   Button,
   Banner,
   Icon,
@@ -361,7 +362,7 @@ export function AccountCenterShell({
                 aria-label={t("navigation")}
               >
                 <ShellSidebarFrame mode={collapsed ? "collapsed" : "expanded"}>
-                  <ShellSidebarNav
+                  <PlatformSidebarNav
                     sections={sections}
                     collapsed={collapsed}
                     onToggleCollapsed={() => setCollapsed((value) => !value)}

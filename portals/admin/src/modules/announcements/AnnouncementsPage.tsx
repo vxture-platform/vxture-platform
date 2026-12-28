@@ -13,7 +13,6 @@ import {
   FieldLabel,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   Pagination,
@@ -21,6 +20,8 @@ import {
   Textarea,
   useToast,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, StatusBadgeTone } from "@vxture/design-system";
 import {
@@ -720,16 +721,14 @@ export function AnnouncementsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <PageHeader
-            icon="bell"
-            title="消息公告"
-            description="发布平台公告和定向通知，查询通知触达与历史记录。"
-          />
-        }
-        summary={<AnnouncementSummary items={items} />}
-        filters={
+      <ViewLayout>
+        <PageHeader
+          icon="bell"
+          title="消息公告"
+          description="发布平台公告和定向通知，查询通知触达与历史记录。"
+        />
+        <AnnouncementSummary items={items} />
+        <Stack gap="sm">
           <AnnouncementToolbar
             search={search}
             typeFilter={typeFilter}
@@ -740,10 +739,7 @@ export function AnnouncementsPage() {
             onStatusFilterChange={handleStatusFilter}
             onCreate={openCreate}
           />
-        }
-        table={
-          /* 读取失败是第三态，DataTable 只认加载/空/有数据，故留在外层。 */
-          loadError ? (
+          {loadError ? (
             <EmptyState title="公告读取失败" description={loadError} />
           ) : (
             <DataTable
@@ -783,9 +779,9 @@ export function AnnouncementsPage() {
                 ) : null
               }
             />
-          )
-        }
-      />
+          )}
+        </Stack>
+      </ViewLayout>
 
       {dialogMode ? (
         <AnnouncementFormDialog

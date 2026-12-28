@@ -21,6 +21,8 @@ import {
   Icon,
   SegmentedControl,
   ToastProvider,
+  buttonVariants,
+  cn,
 } from "@vxture/design-system";
 import { loadWorkData } from "../../lib/api";
 import { authNavigation } from "../../lib/navigation";
@@ -392,17 +394,16 @@ function WorkPortalContent({
                               onChange={activity.changeView}
                             />
                           </fieldset>
-                          <Button
-                            asChild
-                            variant="ghost"
-                            size="sm"
-                            className="work-all-apps"
+                          <Link
+                            href="/apps"
+                            className={cn(
+                              buttonVariants({ variant: "ghost", size: "sm" }),
+                              "work-all-apps",
+                            )}
                           >
-                            <Link href="/apps">
-                              {t("全部应用")}
-                              <Icon name="arrow-right" size="sm" />
-                            </Link>
-                          </Button>
+                            {t("全部应用")}
+                            <Icon name="arrow-right" size="sm" />
+                          </Link>
                         </div>
                       </div>
                       {activity.result?.status === "error" ? (
@@ -578,56 +579,53 @@ function WorkPortalContent({
         footer={
           overview ? (
             <>
-              <Button variant="ghost" asChild>
-                <a
-                  href={withLocalePreference(
-                    new URL(
-                      `/${locale}/products/${encodeURIComponent(overview.code)}`,
-                      runtime.websiteUrl,
-                    ).href,
-                    locale,
-                  )}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {t("产品介绍")}
-                  <Icon name="external-link" size="sm" />
-                </a>
-              </Button>
+              <a
+                href={withLocalePreference(
+                  new URL(
+                    `/${locale}/products/${encodeURIComponent(overview.code)}`,
+                    runtime.websiteUrl,
+                  ).href,
+                  locale,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={buttonVariants({ variant: "ghost" })}
+              >
+                {t("产品介绍")}
+                <Icon name="external-link" size="sm" />
+              </a>
               {!overview.available && (
                 <Button disabled title={t(overview.availabilityLabel)}>
                   {t("进入")}
                 </Button>
               )}
               {overview.available && overview.href && (
-                <Button asChild className="work-action">
-                  <a
-                    onClick={() => activity.launch(overview)}
-                    onAuxClick={(event) => {
-                      if (event.button === 1) activity.launch(overview);
-                    }}
-                    href={overview.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {t("进入")}
-                  </a>
-                </Button>
+                <a
+                  onClick={() => activity.launch(overview)}
+                  onAuxClick={(event) => {
+                    if (event.button === 1) activity.launch(overview);
+                  }}
+                  href={overview.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(buttonVariants(), "work-action")}
+                >
+                  {t("进入")}
+                </a>
               )}
             </>
           ) : (
-            <Button asChild variant="secondary">
-              <a
-                href={withLocalePreference(
-                  new URL(`/${locale}`, runtime.websiteUrl).href,
-                  locale,
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t("访问 VXTURE 官网")}
-              </a>
-            </Button>
+            <a
+              href={withLocalePreference(
+                new URL(`/${locale}`, runtime.websiteUrl).href,
+                locale,
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonVariants({ variant: "secondary" })}
+            >
+              {t("访问 VXTURE 官网")}
+            </a>
           )
         }
       >

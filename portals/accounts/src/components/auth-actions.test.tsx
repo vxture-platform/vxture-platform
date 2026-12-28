@@ -78,7 +78,8 @@ describe("authentication actions", () => {
       );
       const button = host.querySelector("button")!;
       expect(button.disabled).toBe(true);
-      expect(button.className).toContain("h-control-3xl");
+      expect(button.dataset.size).toBe("action");
+      expect(button.classList.contains("h-control-xl")).toBe(true);
       expect(button.className).toContain("rounded-action");
       expect(button.className).toContain("w-full");
       expect(button.className).not.toContain("rounded-full");
@@ -96,7 +97,8 @@ describe("authentication actions", () => {
         realm === "workforce" ? "/workforce/login" : "/login",
       );
       expect(link.textContent).toBe("sign_in_again");
-      expect(link.className).toContain("h-control-3xl");
+      expect(link.classList.contains("h-control-xl")).toBe(true);
+      expect(link.classList.contains("rounded-action")).toBe(true);
       expect(link.getAttribute("href")).not.toContain("challenge");
     },
   );
@@ -153,7 +155,8 @@ describe("authentication actions", () => {
     const button = host.querySelector("button")!;
     await act(async () => button.click());
     expect(click).toHaveBeenCalledOnce();
-    expect(button.className).toContain("h-control-3xl");
+    expect(button.dataset.size).toBe("action");
+    expect(button.classList.contains("h-control-xl")).toBe(true);
     expect(button.className).not.toContain("w-full");
     expect(host.querySelector("a")).toBeNull();
   });

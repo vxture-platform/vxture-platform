@@ -23,7 +23,6 @@ import {
   Button,
   Checkbox,
   DetailList,
-  DetailPageTemplate,
   DetailRow,
   DialogForm,
   EmptyState,
@@ -40,6 +39,8 @@ import {
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { ActionMenuItem } from "@vxture/design-system";
 import { TIERS } from "@vxture-platform/shared";
@@ -817,29 +818,26 @@ export function ProductSolutionDetailPage({
 
   if (!loading && !solution) {
     return (
-      <DetailPageTemplate
-        className="min-w-0"
-        header={
-          <PageHeader
-            icon="workflow"
-            title={t("header.fallbackTitle")}
-            description={t("header.notFoundDescription")}
-            action={
-              <Button asChild variant="outline">
-                <Link href="/product-solutions">
-                  <Icon name="arrow-left" size="xs" fallback="placeholder" />
-                  {tShared("actions.backToList")}
-                </Link>
-              </Button>
-            }
-          />
-        }
-      >
+      <ViewLayout className="min-w-0">
+        <PageHeader
+          icon="workflow"
+          title={t("header.fallbackTitle")}
+          description={t("header.notFoundDescription")}
+          action={
+            <Link
+              href="/product-solutions"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="arrow-left" size="xs" fallback="placeholder" />
+              {tShared("actions.backToList")}
+            </Link>
+          }
+        />
         <EmptyState
           title={t("empty.notFoundTitle")}
           description={t("empty.notFoundDescription")}
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
@@ -854,40 +852,37 @@ export function ProductSolutionDetailPage({
   });
 
   return (
-    <DetailPageTemplate
-      className="min-w-0"
-      header={
-        <PageHeader
-          icon="workflow"
-          title={solution?.solutionName ?? t("header.fallbackTitle")}
-          description={solution?.description || t("header.loadingDescription")}
-          action={
-            <div className="inline-flex flex-wrap items-center justify-end gap-sm">
-              <Button asChild variant="outline">
-                <Link href="/product-solutions">
-                  <Icon name="arrow-left" size="xs" fallback="placeholder" />
-                  {tShared("actions.backToList")}
-                </Link>
-              </Button>
-              {solution ? (
-                <>
-                  <Button variant="outline" disabled={busy} onClick={openEdit}>
-                    <Icon name="edit" size="xs" fallback="placeholder" />
-                    {t("actions.edit")}
-                  </Button>
-                  {stateActions.length ? (
-                    <ActionMenu
-                      label={t("actions.stateMenu")}
-                      items={stateActions}
-                    />
-                  ) : null}
-                </>
-              ) : null}
-            </div>
-          }
-        />
-      }
-    >
+    <ViewLayout className="min-w-0">
+      <PageHeader
+        icon="workflow"
+        title={solution?.solutionName ?? t("header.fallbackTitle")}
+        description={solution?.description || t("header.loadingDescription")}
+        action={
+          <div className="inline-flex flex-wrap items-center justify-end gap-sm">
+            <Link
+              href="/product-solutions"
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <Icon name="arrow-left" size="xs" fallback="placeholder" />
+              {tShared("actions.backToList")}
+            </Link>
+            {solution ? (
+              <>
+                <Button variant="outline" disabled={busy} onClick={openEdit}>
+                  <Icon name="edit" size="xs" fallback="placeholder" />
+                  {t("actions.edit")}
+                </Button>
+                {stateActions.length ? (
+                  <ActionMenu
+                    label={t("actions.stateMenu")}
+                    items={stateActions}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        }
+      />
       {solution ? (
         <>
           <ProductSolutionSummary solution={solution} />
@@ -1220,6 +1215,6 @@ export function ProductSolutionDetailPage({
           </p>
         </DialogForm>
       ) : null}
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

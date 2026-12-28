@@ -42,6 +42,8 @@ import {
   CardContent,
   Icon,
   StatusBadge,
+  buttonVariants,
+  cn,
 } from "@vxture/design-system";
 import type { IconName } from "@vxture/design-system";
 import { TIERS } from "@vxture-platform/shared";
@@ -375,34 +377,36 @@ export function PricingPlanCard({
           <div className="mt-4">
             {isContact ? (
               (notice ?? (
-                <Button asChild variant="outline" className="w-full">
-                  <a
-                    href={`mailto:sales@vxture.com?subject=${encodeURIComponent(
-                      contactSubject,
-                    )}`}
-                  >
-                    {t("contact")}
-                  </a>
-                </Button>
+                <a
+                  href={`mailto:sales@vxture.com?subject=${encodeURIComponent(
+                    contactSubject,
+                  )}`}
+                  className={cn(
+                    buttonVariants({ variant: "outline" }),
+                    "w-full",
+                  )}
+                >
+                  {t("contact")}
+                </a>
               ))
             ) : pendingOrder ? (
               pendingOrder.tier === plan.tier ? (
-                <Button
-                  asChild
-                  variant={selected ? "default" : "outline"}
-                  className={selected ? GRADIENT_CTA : "w-full"}
+                <a
+                  href={buildConsoleOrderStatusUrl(
+                    locale,
+                    pendingOrder.orderId,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(
+                    buttonVariants({
+                      variant: selected ? "default" : "outline",
+                    }),
+                    selected ? GRADIENT_CTA : "w-full",
+                  )}
                 >
-                  <a
-                    href={buildConsoleOrderStatusUrl(
-                      locale,
-                      pendingOrder.orderId,
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {t("pendingOrder.view")}
-                  </a>
-                </Button>
+                  {t("pendingOrder.view")}
+                </a>
               ) : (
                 <Button variant="outline" className="w-full" disabled>
                   {t("pendingOrder.blocked")}
@@ -419,21 +423,23 @@ export function PricingPlanCard({
                   {frozenLabel}
                 </Button>
               ) : (
-                <Button asChild variant="outline" className="w-full">
-                  <a
-                    href={buildConsoleSubscribeUrl(
-                      locale,
-                      productCode,
-                      "renew",
-                      plan.tier,
-                      shown?.unit,
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {t("renew")}
-                  </a>
-                </Button>
+                <a
+                  href={buildConsoleSubscribeUrl(
+                    locale,
+                    productCode,
+                    "renew",
+                    plan.tier,
+                    shown?.unit,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(
+                    buttonVariants({ variant: "outline" }),
+                    "w-full",
+                  )}
+                >
+                  {t("renew")}
+                </a>
               )))
             ) : relation === "current" || relation === "lower" ? (
               <Button variant="outline" className="w-full" disabled>
@@ -462,36 +468,36 @@ export function PricingPlanCard({
               ))
             ) : (
               (sunsetNotice ?? (
-                <Button
-                  asChild
-                  variant={selected ? "default" : "outline"}
-                  className={selected ? GRADIENT_CTA : "w-full"}
+                <a
+                  aria-label={
+                    relation === "higher"
+                      ? t("upgradeTo", { plan: plan.name })
+                      : t("subscribe", { plan: plan.name })
+                  }
+                  href={buildConsoleSubscribeUrl(
+                    locale,
+                    productCode,
+                    relation === "higher" ? "upgrade" : "subscribe",
+                    plan.tier,
+                    // 传实际展示的周期（wire 值域 month|year）：console 严格匹配
+                    // plan_prices.cycle_unit，传一个该档没挂价的周期必失配。
+                    // 到这一支时 shown 必非 null（无价的公开档在链首落「联系销售」），
+                    // 但 TS 经 isInvite 那一层已收窄不到，写成可选与深链的 cycle 可选一致。
+                    shown?.unit,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(
+                    buttonVariants({
+                      variant: selected ? "default" : "outline",
+                    }),
+                    selected ? GRADIENT_CTA : "w-full",
+                  )}
                 >
-                  <a
-                    aria-label={
-                      relation === "higher"
-                        ? t("upgradeTo", { plan: plan.name })
-                        : t("subscribe", { plan: plan.name })
-                    }
-                    href={buildConsoleSubscribeUrl(
-                      locale,
-                      productCode,
-                      relation === "higher" ? "upgrade" : "subscribe",
-                      plan.tier,
-                      // 传实际展示的周期（wire 值域 month|year）：console 严格匹配
-                      // plan_prices.cycle_unit，传一个该档没挂价的周期必失配。
-                      // 到这一支时 shown 必非 null（无价的公开档在链首落「联系销售」），
-                      // 但 TS 经 isInvite 那一层已收窄不到，写成可选与深链的 cycle 可选一致。
-                      shown?.unit,
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {relation === "higher"
-                      ? tCatalog("actions.upgrade")
-                      : tCatalog("actions.subscribe")}
-                  </a>
-                </Button>
+                  {relation === "higher"
+                    ? tCatalog("actions.upgrade")
+                    : tCatalog("actions.subscribe")}
+                </a>
               ))
             )}
           </div>

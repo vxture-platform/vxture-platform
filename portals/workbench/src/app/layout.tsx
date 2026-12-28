@@ -16,13 +16,13 @@ import {
 import { WorkLocaleProvider } from "../lib/locale";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import {
-  FullscreenProvider,
-  ThemeProvider,
-  themeBootstrapScript,
-} from "@vxture/design-system";
+import { FullscreenProvider } from "@vxture/design-system";
 import { loadRuntime } from "../lib/runtime";
 import { WorkPortal } from "../modules/work/WorkPortal";
+import {
+  PlatformPreferenceBootstrap,
+  PlatformPreferences,
+} from "@vxture/platform-browser/preferences";
 import "@vxture/design-system/styles/fonts.css";
 import "./globals.css";
 
@@ -69,17 +69,17 @@ export default async function RootLayout({
   return (
     <html lang={locale} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
+        <PlatformPreferenceBootstrap />
       </head>
       <body>
-        <ThemeProvider defaultMode="system">
+        <PlatformPreferences defaultMode="system">
           <FullscreenProvider>
             <WorkLocaleProvider initialLocale={locale}>
               <WorkPortal {...configuration} />
               {children}
             </WorkLocaleProvider>
           </FullscreenProvider>
-        </ThemeProvider>
+        </PlatformPreferences>
       </body>
     </html>
   );

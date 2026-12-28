@@ -18,7 +18,7 @@
  * @date 2026-08-22
  */
 
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import type { IconName } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { MARKETING_GRADIENT_SURFACE } from "./surfaces";
@@ -112,16 +112,26 @@ export default function ComingSoonPage({
 
         <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
           {primaryAction ? (
-            <Button asChild size="lg" className="px-5 hover:bg-vx-brand-500">
-              <Link href={primaryAction.href}>{primaryAction.label}</Link>
-            </Button>
-          ) : null}
-          <Button asChild variant="outline" size="lg" className="px-5">
-            <Link href={backAction.href}>
-              <Icon name="arrow-left" className="h-4 w-4" />
-              {backAction.label}
+            <Link
+              href={primaryAction.href}
+              className={cn(
+                buttonVariants({ size: "lg" }),
+                "px-5 hover:bg-vx-brand-500",
+              )}
+            >
+              {primaryAction.label}
             </Link>
-          </Button>
+          ) : null}
+          <Link
+            href={backAction.href}
+            className={cn(
+              buttonVariants({ variant: "outline", size: "lg" }),
+              "px-5",
+            )}
+          >
+            <Icon name="arrow-left" className="h-4 w-4" />
+            {backAction.label}
+          </Link>
         </div>
       </div>
     </section>

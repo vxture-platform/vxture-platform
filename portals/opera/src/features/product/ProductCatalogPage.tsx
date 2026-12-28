@@ -22,7 +22,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
@@ -30,6 +29,9 @@ import {
   useListPagination,
   useToast,
   ActionButton,
+  ViewLayout,
+  Stack,
+  buttonVariants,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import Link from "next/link";
@@ -663,77 +665,79 @@ function ProductsPageContent({
 
   return (
     <>
-      <ListPageTemplate
-        summary={
-          productIdFilter || retireBlock ? (
-            <div className="flex flex-col gap-sm">
-              {productIdFilter ? (
-                <Banner
-                  tone="info"
-                  title={`只显示 ${rows.find((r) => r.id === productIdFilter)?.productName ?? "一个产品"}`}
-                  description="从接入凭据或权益配置页点回来的。"
-                  action={
-                    <Button asChild variant="secondary" size="sm">
-                      <Link href="/product/catalog">
-                        {tShared("common.showAll")}
-                      </Link>
-                    </Button>
-                  }
-                />
-              ) : null}
-              {retireBlock?.kind === "grants" ? (
-                <Banner
-                  tone="danger"
-                  title={`${retireBlock.product.productName} 未退役：Atlas ${retireBlock.atlas.count} 条模型授权、Runos ${retireBlock.runos.count} 条能力授权仍在生效`}
-                  description={[
-                    "退役前要先把它们全部撤销——目录是唯一权威，上游按产品码挂着的授权不会随退役自动消失。",
-                    retireBlock.atlas.endpointCodes.length > 0
-                      ? `路由：${retireBlock.atlas.endpointCodes.join("、")}${retireBlock.atlas.count > retireBlock.atlas.endpointCodes.length ? " 等" : ""}`
-                      : "",
-                    retireBlock.runos.capabilityIds.length > 0
-                      ? `能力：${retireBlock.runos.capabilityIds.join("、")}${retireBlock.runos.count > retireBlock.runos.capabilityIds.length ? " 等" : ""}`
-                      : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  action={
-                    <Button asChild variant="secondary" size="sm">
-                      <Link
-                        href={`/product/entitlements?productCode=${encodeURIComponent(retireBlock.product.productCode)}`}
-                      >
-                        去权益配置撤销
-                      </Link>
-                    </Button>
-                  }
-                  onDismiss={() => setRetireBlock(null)}
-                />
-              ) : retireBlock?.kind === "unavailable" ? (
-                <Banner
-                  tone="warning"
-                  title={`${retireBlock.product.productName} 未退役：${retireBlock.upstream} 的授权没有查到`}
-                  description={`${retireBlock.message} 查不到不等于没有——退役要求先确认上游没有生效中的授权，所以这次没有执行；上游恢复后再试。`}
-                  onDismiss={() => setRetireBlock(null)}
-                />
-              ) : null}
-            </div>
-          ) : undefined
-        }
-        header={
-          <ViewHeader
-            icon="package"
-            title={
-              integration
-                ? tWorkspace("integrationTitle")
-                : tWorkspace("managementTitle")
-            }
-            description={
-              integration
-                ? tWorkspace("integrationHint")
-                : tWorkspace("managementHint")
-            }
-          />
-        }
-        filters={
+      <ViewLayout>
+        <ViewHeader
+          icon="package"
+          title={
+            integration
+              ? tWorkspace("integrationTitle")
+              : tWorkspace("managementTitle")
+          }
+          description={
+            integration
+              ? tWorkspace("integrationHint")
+              : tWorkspace("managementHint")
+          }
+        />
+        {productIdFilter || retireBlock ? (
+          <div className="flex flex-col gap-sm">
+            {productIdFilter ? (
+              <Banner
+                tone="info"
+                title={`只显示 ${rows.find((r) => r.id === productIdFilter)?.productName ?? "一个产品"}`}
+                description="从接入凭据或权益配置页点回来的。"
+                action={
+                  <Link
+                    href="/product/catalog"
+                    className={buttonVariants({
+                      variant: "secondary",
+                      size: "sm",
+                    })}
+                  >
+                    {tShared("common.showAll")}
+                  </Link>
+                }
+              />
+            ) : null}
+            {retireBlock?.kind === "grants" ? (
+              <Banner
+                tone="danger"
+                title={`${retireBlock.product.productName} 未退役：Atlas ${retireBlock.atlas.count} 条模型授权、Runos ${retireBlock.runos.count} 条能力授权仍在生效`}
+                description={[
+                  "退役前要先把它们全部撤销——目录是唯一权威，上游按产品码挂着的授权不会随退役自动消失。",
+                  retireBlock.atlas.endpointCodes.length > 0
+                    ? `路由：${retireBlock.atlas.endpointCodes.join("、")}${retireBlock.atlas.count > retireBlock.atlas.endpointCodes.length ? " 等" : ""}`
+                    : "",
+                  retireBlock.runos.capabilityIds.length > 0
+                    ? `能力：${retireBlock.runos.capabilityIds.join("、")}${retireBlock.runos.count > retireBlock.runos.capabilityIds.length ? " 等" : ""}`
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                action={
+                  <Link
+                    href={`/product/entitlements?productCode=${encodeURIComponent(retireBlock.product.productCode)}`}
+                    className={buttonVariants({
+                      variant: "secondary",
+                      size: "sm",
+                    })}
+                  >
+                    去权益配置撤销
+                  </Link>
+                }
+                onDismiss={() => setRetireBlock(null)}
+              />
+            ) : retireBlock?.kind === "unavailable" ? (
+              <Banner
+                tone="warning"
+                title={`${retireBlock.product.productName} 未退役：${retireBlock.upstream} 的授权没有查到`}
+                description={`${retireBlock.message} 查不到不等于没有——退役要求先确认上游没有生效中的授权，所以这次没有执行；上游恢复后再试。`}
+                onDismiss={() => setRetireBlock(null)}
+              />
+            ) : null}
+          </div>
+        ) : undefined}
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -818,8 +822,6 @@ function ProductsPageContent({
               )}
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={[
@@ -1132,8 +1134,8 @@ function ProductsPageContent({
             footer={pagination}
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {operationsProduct ? (
         <ProductOperationsDrawer

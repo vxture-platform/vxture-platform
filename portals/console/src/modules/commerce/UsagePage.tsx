@@ -202,15 +202,17 @@ export function UsagePage() {
             />
             <TooltipProvider>
               <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("scopeDetails")}
-                  >
-                    <Icon name="info" size="sm" fallback="placeholder" />
-                  </Button>
-                </TooltipTrigger>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("scopeDetails")}
+                    >
+                      <Icon name="info" size="sm" fallback="placeholder" />
+                    </Button>
+                  }
+                />
                 <TooltipContent side="bottom" variant="surface">
                   <div className="flex flex-col gap-sm text-body-small">
                     <p>{t("globalScope")}</p>

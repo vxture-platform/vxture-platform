@@ -19,11 +19,12 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import {
@@ -538,81 +539,76 @@ export function SubscriptionsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-subscriptions-page"
-        header={
-          <PageHeader
-            icon="star"
-            eyebrow="订阅交易"
-            title="租户订阅运营"
-            description="运营侧管理租户服务权益实例，跟进试用转正、续期、暂停、配额风险和收入状态。收款与驳回在订单管理，确认收款后自动开通。"
+      <ViewLayout className="w-full vx-subscriptions-page">
+        <PageHeader
+          icon="star"
+          eyebrow="订阅交易"
+          title="租户订阅运营"
+          description="运营侧管理租户服务权益实例，跟进试用转正、续期、暂停、配额风险和收入状态。收款与驳回在订单管理，确认收款后自动开通。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="租户订阅运营统计"
+            items={[
+              {
+                id: "instances",
+                help: "当前筛选条件下的订阅实例数。",
+                icon: "star",
+                label: "订阅实例",
+                value: formatNumber(subscriptions.length),
+                tags: [`有效 ${formatNumber(effectiveCount)}`],
+              },
+              {
+                id: "follow-up",
+                help: "需跟进的订阅：试用、即将到期、欠费，或配额风险非正常。",
+                icon: "warning",
+                label: "待跟进",
+                value: formatNumber(followUpCount),
+                tags: [
+                  `逾期 ${formatNumber(subscriptions.filter((item) => item.status === "overdue").length)}`,
+                ],
+                tone: followUpCount ? "warning" : "success",
+              },
+              {
+                id: "subscription-revenue",
+                help: "这些订阅本周期实付之和（真实收入，不做月均折算）。",
+                icon: "chart-bar",
+                label: "订阅收入",
+                value: formatMoney(subscriptionRevenue),
+                tags: ["实付合计"],
+                tone: "success",
+              },
+              {
+                id: "quota-risk",
+                help: "配额风险为危险或警告的订阅数。",
+                icon: "shield-check",
+                label: "配额风险",
+                value: formatNumber(dangerQuotaCount + warningQuotaCount),
+                tags: [`高风险 ${formatNumber(dangerQuotaCount)}`],
+                tone: dangerQuotaCount
+                  ? "danger"
+                  : warningQuotaCount
+                    ? "warning"
+                    : "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="租户订阅运营统计"
-              items={[
-                {
-                  id: "instances",
-                  help: "当前筛选条件下的订阅实例数。",
-                  icon: "star",
-                  label: "订阅实例",
-                  value: formatNumber(subscriptions.length),
-                  tags: [`有效 ${formatNumber(effectiveCount)}`],
-                },
-                {
-                  id: "follow-up",
-                  help: "需跟进的订阅：试用、即将到期、欠费，或配额风险非正常。",
-                  icon: "warning",
-                  label: "待跟进",
-                  value: formatNumber(followUpCount),
-                  tags: [
-                    `逾期 ${formatNumber(subscriptions.filter((item) => item.status === "overdue").length)}`,
-                  ],
-                  tone: followUpCount ? "warning" : "success",
-                },
-                {
-                  id: "subscription-revenue",
-                  help: "这些订阅本周期实付之和（真实收入，不做月均折算）。",
-                  icon: "chart-bar",
-                  label: "订阅收入",
-                  value: formatMoney(subscriptionRevenue),
-                  tags: ["实付合计"],
-                  tone: "success",
-                },
-                {
-                  id: "quota-risk",
-                  help: "配额风险为危险或警告的订阅数。",
-                  icon: "shield-check",
-                  label: "配额风险",
-                  value: formatNumber(dangerQuotaCount + warningQuotaCount),
-                  tags: [`高风险 ${formatNumber(dangerQuotaCount)}`],
-                  tone: dangerQuotaCount
-                    ? "danger"
-                    : warningQuotaCount
-                      ? "warning"
-                      : "success",
-                },
-              ]}
+          {operationFeedback ? (
+            <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
+              {operationFeedback}
+            </div>
+          ) : null}
+          {subscriptionsTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前订阅列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标订阅，请尝试缩小筛选范围（如按状态、套餐等）重新查询。"
             />
-            {operationFeedback ? (
-              <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
-                {operationFeedback}
-              </div>
-            ) : null}
-            {subscriptionsTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前订阅列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标订阅，请尝试缩小筛选范围（如按状态、套餐等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -713,9 +709,7 @@ export function SubscriptionsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        bulkBar={
-          selectedSubscriptions.length ? (
+          {selectedSubscriptions.length ? (
             <BulkActionBar
               count={selectedSubscriptions.length}
               actions={[
@@ -727,9 +721,7 @@ export function SubscriptionsPage() {
               ]}
               onClear={clearSubscriptionSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="租户订阅清单"
@@ -772,8 +764,6 @@ export function SubscriptionsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -784,8 +774,8 @@ export function SubscriptionsPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {actionTarget ? (
         <SubscriptionOperationDialog

@@ -7,7 +7,7 @@
  * @date 2026-11-02
  */
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { ArdaWorkspace } from "./ArdaWorkspace";
 
@@ -53,18 +53,20 @@ export function ArdaHero() {
               {t("hero.description")}
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
-              <Button asChild size="xl">
-                <Link href="/contact#support">
-                  {t("hero.primaryAction")}
-                  <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
-                </Link>
-              </Button>
-              <Button asChild variant="outline" size="xl">
-                <a href="#arda-capabilities">
-                  {t("hero.secondaryAction")}
-                  <Icon name="squares-four" className="h-4 w-4" aria-hidden />
-                </a>
-              </Button>
+              <Link
+                href="/contact#support"
+                className={buttonVariants({ size: "xl" })}
+              >
+                {t("hero.primaryAction")}
+                <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
+              </Link>
+              <a
+                href="#arda-capabilities"
+                className={buttonVariants({ variant: "outline", size: "xl" })}
+              >
+                {t("hero.secondaryAction")}
+                <Icon name="squares-four" className="h-4 w-4" aria-hidden />
+              </a>
             </div>
             <p className="mt-5 text-body-small text-muted-foreground">
               {t("hero.invite")}

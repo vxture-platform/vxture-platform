@@ -18,7 +18,6 @@ import {
   ShellIconButton,
   ShellIconGroup,
   ShellPreferencePanel,
-  ShellPanelSlots,
   ShellUserMenu,
   ShellFullscreenToggle,
   ShellLocaleSwitcher,
@@ -232,27 +231,6 @@ export function WorkHeader({
                 : { uniqueLine: t("未绑定手机号") }),
               meta: data.user.email,
             }}
-            extras={
-              <ShellPanelSlots
-                label={t("用户等级")}
-                leadIcon="medal"
-                lead="row"
-                slots={[
-                  { key: "role", icon: "user", label: t("角色 · —") },
-                  { key: "level", icon: "star", label: t("其他奖章 · 待解锁") },
-                  {
-                    key: "slot-3",
-                    icon: "medal",
-                    label: t("其他奖章 · 待解锁"),
-                  },
-                  {
-                    key: "slot-4",
-                    icon: "medal",
-                    label: t("其他奖章 · 待解锁"),
-                  },
-                ]}
-              />
-            }
             links={[
               {
                 key: "profile",

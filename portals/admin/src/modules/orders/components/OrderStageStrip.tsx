@@ -59,7 +59,6 @@ export function OrderStageStrip({
         >
           {index > 0 ? (
             <Separator
-              decorative
               orientation="horizontal"
               className="min-w-icon-md flex-1"
             />

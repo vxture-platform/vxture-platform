@@ -19,7 +19,6 @@ import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { setAccountsLocale } from "@/lib/locale-preference";
 import {
-  Button,
   Icon,
   ShellIconGroup,
   ShellBrand,
@@ -29,6 +28,8 @@ import {
   ShellIconButton,
   useTheme,
   ShellLocaleSwitcher,
+  buttonVariants,
+  cn,
 } from "@vxture/design-system";
 
 // ============================================================================
@@ -103,22 +104,19 @@ export function AccountsHeader({
                 panelLabel={t("language")}
                 onLocaleChange={changeLocale}
               />
-              <Button
-                variant="ghost"
-                size="icon-md"
-                className="size-icon-xl shrink-0 p-0 text-muted-foreground hover:text-foreground"
+              <a
+                href={`${process.env.NEXT_PUBLIC_WEBSITE_URL || "https://vxture.com"}/docs`}
+                target="_blank"
+                rel="noopener noreferrer"
                 aria-label={t("help")}
                 title={t("help")}
-                asChild
+                className={cn(
+                  buttonVariants({ variant: "ghost", size: "icon-md" }),
+                  "size-icon-xl shrink-0 p-0 text-muted-foreground hover:text-foreground",
+                )}
               >
-                <a
-                  href={`${process.env.NEXT_PUBLIC_WEBSITE_URL || "https://vxture.com"}/docs`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Icon name="help" size="sm" />
-                </a>
-              </Button>
+                <Icon name="help" size="sm" />
+              </a>
             </ShellIconGroup>
             {accountHref && accountUser && realm ? (
               <AccountsUserMenu
