@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import type { IconName } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import Image from "next/image";
@@ -75,17 +75,24 @@ export default function EmergencySolutionPage() {
         highlights={highlights}
         actions={
           <>
-            <Button asChild size="xl" className="px-5 hover:bg-vx-brand-500">
-              <Link href="/contact">{t("hero.primaryAction")}</Link>
-            </Button>
-            <Button
-              asChild
-              variant="ghost"
-              size="xl"
-              className={catalogHeroGhostButtonClass}
+            <Link
+              href="/contact"
+              className={cn(
+                buttonVariants({ size: "xl" }),
+                "px-5 hover:bg-vx-brand-500",
+              )}
             >
-              <a href="#solution-architecture">{t("hero.secondaryAction")}</a>
-            </Button>
+              {t("hero.primaryAction")}
+            </Link>
+            <a
+              href="#solution-architecture"
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "xl" }),
+                catalogHeroGhostButtonClass,
+              )}
+            >
+              {t("hero.secondaryAction")}
+            </a>
           </>
         }
       />
@@ -322,13 +329,15 @@ export default function EmergencySolutionPage() {
               {t("cta.description")}
             </p>
           </div>
-          <Button
-            asChild
-            size="xl"
-            className="w-max px-5 hover:bg-vx-brand-500"
+          <Link
+            href="/contact"
+            className={cn(
+              buttonVariants({ size: "xl" }),
+              "w-max px-5 hover:bg-vx-brand-500",
+            )}
           >
-            <Link href="/contact">{t("cta.action")}</Link>
-          </Button>
+            {t("cta.action")}
+          </Link>
         </div>
       </section>
     </div>

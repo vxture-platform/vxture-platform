@@ -12,12 +12,13 @@ import {
   FieldLabel,
   FilterBar,
   Input,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { fetchPlatformSettings, updatePlatformSetting } from "@/api/arche-bff";
 import type { DataTableColumn } from "@vxture/design-system";
@@ -215,16 +216,13 @@ export function SystemParametersPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="vx-setting-page"
-        header={
-          <PageHeader
-            icon="gauge"
-            title="参数配置"
-            description="查看与维护平台运行时配置。敏感、加密配置值脱敏显示；加密、只读、敏感配置不在本页编辑。"
-          />
-        }
-        filters={
+      <ViewLayout className="vx-setting-page">
+        <PageHeader
+          icon="gauge"
+          title="参数配置"
+          description="查看与维护平台运行时配置。敏感、加密配置值脱敏显示；加密、只读、敏感配置不在本页编辑。"
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -266,8 +264,6 @@ export function SystemParametersPage() {
               ))}
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={tableColumns}
@@ -321,8 +317,8 @@ export function SystemParametersPage() {
               />
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
       {editing ? (
         <DialogForm
           open

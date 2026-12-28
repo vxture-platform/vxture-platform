@@ -23,13 +23,14 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { ActionMenuItem, DataTableColumn } from "@vxture/design-system";
 import { TIERS } from "@vxture-platform/shared";
@@ -650,70 +651,63 @@ export function ProductSolutionsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-product-solutions-page"
-        header={
-          <PageHeader
-            icon="workflow"
-            title={t("header.title")}
-            description={t("header.description")}
+      <ViewLayout className="w-full vx-product-solutions-page">
+        <PageHeader
+          icon="workflow"
+          title={t("header.title")}
+          description={t("header.description")}
+        />
+        <>
+          {loadError ? <Banner tone="danger" title={loadError} /> : null}
+          <MetricGrid
+            loading={loading}
+            aria-label={t("summary.ariaLabel")}
+            items={[
+              {
+                id: "total",
+                help: t("summary.totalHelp"),
+                icon: "workflow",
+                label: t("summary.total"),
+                value: formatNumber(solutions.length),
+                tags: [t("summary.activeTag", { count: activeSolutions })],
+              },
+              {
+                id: "products",
+                help: t("summary.productsHelp"),
+                icon: "cube",
+                label: t("summary.products"),
+                value: formatNumber(productCount),
+                tags: [t("summary.partnerTag", { count: partnerProductCount })],
+                tone: "success",
+              },
+              {
+                id: "tiers",
+                help: t("summary.tiersHelp"),
+                icon: "star",
+                label: t("summary.tiers"),
+                value: formatNumber(tierCount),
+                tags: [
+                  t("summary.subscriptionsTag", {
+                    count: subscriptionCount,
+                  }),
+                ],
+                tone: "warning",
+              },
+              {
+                id: "revenue",
+                help: t("summary.revenueHelp"),
+                icon: "chart-bar",
+                label: t("summary.revenue"),
+                value: formatMoney(monthlyRevenue),
+                tags: [
+                  t("summary.industriesTag", { count: industries.length }),
+                ],
+                tone: "brand",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {loadError ? <Banner tone="danger" title={loadError} /> : null}
-            <MetricGrid
-              loading={loading}
-              aria-label={t("summary.ariaLabel")}
-              items={[
-                {
-                  id: "total",
-                  help: t("summary.totalHelp"),
-                  icon: "workflow",
-                  label: t("summary.total"),
-                  value: formatNumber(solutions.length),
-                  tags: [t("summary.activeTag", { count: activeSolutions })],
-                },
-                {
-                  id: "products",
-                  help: t("summary.productsHelp"),
-                  icon: "cube",
-                  label: t("summary.products"),
-                  value: formatNumber(productCount),
-                  tags: [
-                    t("summary.partnerTag", { count: partnerProductCount }),
-                  ],
-                  tone: "success",
-                },
-                {
-                  id: "tiers",
-                  help: t("summary.tiersHelp"),
-                  icon: "star",
-                  label: t("summary.tiers"),
-                  value: formatNumber(tierCount),
-                  tags: [
-                    t("summary.subscriptionsTag", {
-                      count: subscriptionCount,
-                    }),
-                  ],
-                  tone: "warning",
-                },
-                {
-                  id: "revenue",
-                  help: t("summary.revenueHelp"),
-                  icon: "chart-bar",
-                  label: t("summary.revenue"),
-                  value: formatMoney(monthlyRevenue),
-                  tags: [
-                    t("summary.industriesTag", { count: industries.length }),
-                  ],
-                  tone: "brand",
-                },
-              ]}
-            />
-          </>
-        }
-        filters={
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -793,8 +787,6 @@ export function ProductSolutionsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label={t("table.ariaLabel")}
@@ -826,8 +818,6 @@ export function ProductSolutionsPage() {
               empty={emptyState}
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -838,8 +828,8 @@ export function ProductSolutionsPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {dialogOpen ? (
         <DialogForm

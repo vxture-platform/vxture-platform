@@ -11,12 +11,12 @@
 
 import { useTranslations } from "next-intl";
 import {
-  Button,
   Card,
   CardContent,
   EmptyState,
   Progress,
   StatusBadge,
+  buttonVariants,
 } from "@vxture/design-system";
 import { PageSection } from "@/layout/shell";
 import { Link } from "@/lib/i18n/navigation";
@@ -61,10 +61,12 @@ export function ResourceSection({
       title={t("title")}
       description={t("description")}
       action={
-        <Button asChild variant="outline" size="sm">
-          {/* Keep management navigation inside Console. */}
-          <Link href="/subscription">{t("viewAll")}</Link>
-        </Button>
+        <Link
+          href="/subscription"
+          className={buttonVariants({ variant: "outline", size: "sm" })}
+        >
+          {t("viewAll")}
+        </Link>
       }
     >
       {/* ── 产品 ────────────────────────────────────────────────────── */}

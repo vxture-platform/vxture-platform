@@ -14,13 +14,14 @@ import {
   FilterBar,
   Input,
   ListCardGrid,
-  ListPageTemplate,
   MetricGrid,
   MetricListCard,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, StatusBadgeTone } from "@vxture/design-system";
 import {
@@ -968,105 +969,100 @@ export function ModelPlatformPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-model-platform-page"
-        header={
-          <PageHeader
-            icon="code"
-            eyebrow={t("header.eyebrow")}
-            title={t("header.title")}
-            description={t("header.description")}
-            secondary={<Badge>{t("header.badge")}</Badge>}
+      <ViewLayout className="w-full vx-model-platform-page">
+        <PageHeader
+          icon="code"
+          eyebrow={t("header.eyebrow")}
+          title={t("header.title")}
+          description={t("header.description")}
+          secondary={<Badge>{t("header.badge")}</Badge>}
+        />
+        <>
+          {" "}
+          {feedback ? (
+            <p
+              className={
+                feedback.tone === "success"
+                  ? "vx-profile-message"
+                  : "vx-profile-error"
+              }
+            >
+              {t(feedback.key, feedback.values)}
+            </p>
+          ) : null}
+          <MetricGrid
+            loading={loading}
+            aria-label={t("summary.ariaLabel")}
+            columns={3}
+            items={[
+              {
+                id: "models",
+                help: t("summary.modelsHelp"),
+                icon: "plug",
+                label: t("summary.models"),
+                value: formatNumber(models.length),
+                tags: [
+                  `${t("filters.online")} ${formatNumber(onlineModels)}`,
+                  `${t("filters.private")} ${formatNumber(privateModels)}`,
+                ],
+              },
+              {
+                id: "active",
+                help: t("summary.activeHelp"),
+                icon: "play",
+                label: t("filters.active"),
+                value: formatNumber(activeModels),
+                tags: ["可调度"],
+                tone: activeModels ? "success" : "warning",
+              },
+              {
+                id: "inactive",
+                help: t("summary.inactiveHelp"),
+                icon: "code",
+                label: t("status.inactive"),
+                value: formatNumber(inactiveModels),
+                tags: inactiveModels ? ["需复核"] : ["无停用"],
+                tone: inactiveModels ? "warning" : "success",
+              },
+              {
+                id: "providers",
+                help: "已接入的模型供应商数量。",
+                icon: "settings",
+                label: "Provider",
+                value: formatNumber(providers.length),
+                tags: [`启用 ${formatNumber(activeProviders.length)}`],
+                tone: activeProviders.length ? "success" : "warning",
+              },
+              {
+                id: "policies-cost",
+                help: "启用中的模型策略数 / 启用中的价格规则数。",
+                icon: "database",
+                label: "策略 / 成本",
+                value: `${formatNumber(activePolicies.length)} / ${formatNumber(activePriceRules.length)}`,
+                tags: [
+                  `策略 ${formatNumber(policies.length)}`,
+                  `价格 ${formatNumber(priceRules.length)}`,
+                ],
+                tone: "brand",
+              },
+              {
+                id: "quota-usage",
+                help: "启用中的配额条数 / 统计期内累计消耗 token。",
+                icon: "chart-bar",
+                label: "配额 / 用量",
+                value: quotaUnavailable
+                  ? `— / ${formatNumber(totalUsageTokens)}`
+                  : `${formatNumber(activeQuotas.length)} / ${formatNumber(totalUsageTokens)}`,
+                tags: [
+                  `配额 ${formatNumber(quotas.length)}`,
+                  `汇总 ${formatNumber(usageSummaries.length)}`,
+                ],
+                tone: usageSummaries.length ? "success" : "warning",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            {feedback ? (
-              <p
-                className={
-                  feedback.tone === "success"
-                    ? "vx-profile-message"
-                    : "vx-profile-error"
-                }
-              >
-                {t(feedback.key, feedback.values)}
-              </p>
-            ) : null}
-            <MetricGrid
-              loading={loading}
-              aria-label={t("summary.ariaLabel")}
-              columns={3}
-              items={[
-                {
-                  id: "models",
-                  help: t("summary.modelsHelp"),
-                  icon: "plug",
-                  label: t("summary.models"),
-                  value: formatNumber(models.length),
-                  tags: [
-                    `${t("filters.online")} ${formatNumber(onlineModels)}`,
-                    `${t("filters.private")} ${formatNumber(privateModels)}`,
-                  ],
-                },
-                {
-                  id: "active",
-                  help: t("summary.activeHelp"),
-                  icon: "play",
-                  label: t("filters.active"),
-                  value: formatNumber(activeModels),
-                  tags: ["可调度"],
-                  tone: activeModels ? "success" : "warning",
-                },
-                {
-                  id: "inactive",
-                  help: t("summary.inactiveHelp"),
-                  icon: "code",
-                  label: t("status.inactive"),
-                  value: formatNumber(inactiveModels),
-                  tags: inactiveModels ? ["需复核"] : ["无停用"],
-                  tone: inactiveModels ? "warning" : "success",
-                },
-                {
-                  id: "providers",
-                  help: "已接入的模型供应商数量。",
-                  icon: "settings",
-                  label: "Provider",
-                  value: formatNumber(providers.length),
-                  tags: [`启用 ${formatNumber(activeProviders.length)}`],
-                  tone: activeProviders.length ? "success" : "warning",
-                },
-                {
-                  id: "policies-cost",
-                  help: "启用中的模型策略数 / 启用中的价格规则数。",
-                  icon: "database",
-                  label: "策略 / 成本",
-                  value: `${formatNumber(activePolicies.length)} / ${formatNumber(activePriceRules.length)}`,
-                  tags: [
-                    `策略 ${formatNumber(policies.length)}`,
-                    `价格 ${formatNumber(priceRules.length)}`,
-                  ],
-                  tone: "brand",
-                },
-                {
-                  id: "quota-usage",
-                  help: "启用中的配额条数 / 统计期内累计消耗 token。",
-                  icon: "chart-bar",
-                  label: "配额 / 用量",
-                  value: quotaUnavailable
-                    ? `— / ${formatNumber(totalUsageTokens)}`
-                    : `${formatNumber(activeQuotas.length)} / ${formatNumber(totalUsageTokens)}`,
-                  tags: [
-                    `配额 ${formatNumber(quotas.length)}`,
-                    `汇总 ${formatNumber(usageSummaries.length)}`,
-                  ],
-                  tone: usageSummaries.length ? "success" : "warning",
-                },
-              ]}
-            />
-          </>
-        }
-        filters={
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -1115,8 +1111,6 @@ export function ModelPlatformPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label={t("table.toolbarTitle", {
@@ -1160,8 +1154,6 @@ export function ModelPlatformPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={safeCurrentPage}
             pageCount={totalPages}
@@ -1176,8 +1168,8 @@ export function ModelPlatformPage() {
             onPageSizeChange={setPageSize}
             onPageChange={setCurrentPage}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       <div className="grid min-w-0">
         <section

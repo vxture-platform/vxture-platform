@@ -72,7 +72,6 @@ import {
   InputGroupAddon,
   InputGroupInput,
   Kbd,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
@@ -80,6 +79,8 @@ import {
   useToast,
   useListPagination,
   ActionButton,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { FIELD_LABEL_A11Y } from "@/lib/form-labels";
 import { DateCell } from "@/components/table/ConfigCells";
@@ -557,34 +558,30 @@ export default function KeysPage() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="key"
-            title={t("header.title")}
-            description={t("header.description")}
-          />
-        }
-        summary={
-          <div className="flex flex-col gap-sm">
-            {/* 理由从"还没做"改成"没有消费者"。这两句话在页面上长得像，但指向完全
+      <ViewLayout>
+        <ViewHeader
+          icon="key"
+          title={t("header.title")}
+          description={t("header.description")}
+        />
+        <div className="flex flex-col gap-sm">
+          {/* 理由从"还没做"改成"没有消费者"。这两句话在页面上长得像，但指向完全
                 不同的动作：前者会让人去催工期，后者告诉人这里在等一件商业上的事
                 发生。悬着的是接入，不是设计——设计是通的。 */}
+          <Banner
+            tone="info"
+            title={t("notice.externalUnwiredTitle")}
+            description={t("notice.externalUnwiredDescription")}
+          />
+          {retiredCount > 0 ? (
             <Banner
-              tone="info"
-              title={t("notice.externalUnwiredTitle")}
-              description={t("notice.externalUnwiredDescription")}
+              tone="neutral"
+              title={t("notice.retiredTitle", { count: retiredCount })}
+              description={t("notice.retiredDescription")}
             />
-            {retiredCount > 0 ? (
-              <Banner
-                tone="neutral"
-                title={t("notice.retiredTitle", { count: retiredCount })}
-                description={t("notice.retiredDescription")}
-              />
-            ) : null}
-          </div>
-        }
-        filters={
+          ) : null}
+        </div>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -651,9 +648,7 @@ export default function KeysPage() {
               </NativeSelect>
             ) : null}
           </FilterBar>
-        }
-        bulkBar={
-          canManage ? (
+          {canManage ? (
             <BulkActionBar
               count={selectedKeys.length}
               noun={t("bulk.unit")}
@@ -685,9 +680,7 @@ export default function KeysPage() {
                 },
               ]}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <DataTable
             labels={tableLabels}
             columns={[
@@ -817,8 +810,8 @@ export default function KeysPage() {
             footer={pagination}
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       <DialogForm
         size="lg"

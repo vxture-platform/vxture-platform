@@ -1,7 +1,7 @@
 "use client";
 
 /* Dashboard — opera-top-level-design.md §10：平台状态 / Atlas 状态 / 请求统计。
- * 阅读顺序由 DashboardTemplate 焊死：先看数、再选路、最后处理事项。
+ * The overview presents metrics, destinations and follow-up actions in that order.
  *
  * 2026-08-12 接真实数据：此前顶部四格（24h 请求/Token/TTFT/事实成本）与
  * Provider 状态列（延迟/成功率）全部来自 mocks/atlas.ts 的虚构字段——Atlas
@@ -27,7 +27,6 @@ import {
   ActionMenu,
   Banner,
   Button,
-  DashboardTemplate,
   DataTable,
   EmptyState,
   EntryCard,
@@ -39,6 +38,8 @@ import {
   ViewHeader,
   useToast,
   type StatusBadgeTone,
+  ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import { isEnabled, isServing } from "@/features/atlas/state";
 import { api, OperaApiError } from "@/lib/api";
@@ -313,47 +314,40 @@ export default function DashboardPage() {
     );
 
   return (
-    <DashboardTemplate
-      header={
-        <ViewHeader
-          icon="squares-four"
-          title="总览"
-          description="平台状态、Atlas 状态与运营待办。Opera 记录事实成本，销售价格归 Admin。"
+    <ViewLayout>
+      <ViewHeader
+        icon="squares-four"
+        title="总览"
+        description="平台状态、Atlas 状态与运营待办。Opera 记录事实成本，销售价格归 Admin。"
+      />
+      <MetricGrid
+        items={[...metrics]}
+        columns={4}
+        loading={load.kind === "loading"}
+      />
+      <div className="grid gap-md sm:grid-cols-2 xl:grid-cols-3">
+        <EntryCard
+          href="/model/services"
+          icon="plugs-connected"
+          title="Provider"
+          meta={`${activeProviders} 家启用`}
+          description="模型供应商接入、健康检查与代理出口"
         />
-      }
-      metrics={
-        <MetricGrid
-          items={[...metrics]}
-          columns={4}
-          loading={load.kind === "loading"}
+        <EntryCard
+          href="/model/routes"
+          icon="plug"
+          title="Endpoint"
+          meta="统一能力入口"
+          description="业务只依赖 Endpoint；Primary / Fallback 指派也在这里改"
         />
-      }
-      entries={
-        <div className="grid gap-md sm:grid-cols-2 xl:grid-cols-3">
-          <EntryCard
-            href="/model/services"
-            icon="plugs-connected"
-            title="Provider"
-            meta={`${activeProviders} 家启用`}
-            description="模型供应商接入、健康检查与代理出口"
-          />
-          <EntryCard
-            href="/model/routes"
-            icon="plug"
-            title="Endpoint"
-            meta="统一能力入口"
-            description="业务只依赖 Endpoint；Primary / Fallback 指派也在这里改"
-          />
-          <EntryCard
-            href="/ops/logs"
-            icon="terminal"
-            title="Logs"
-            meta={jobSnapshot ? `${failedJobs.length} 个失败任务` : "—"}
-            description="后台任务心跳与 webhook 投递运行日志"
-          />
-        </div>
-      }
-    >
+        <EntryCard
+          href="/ops/logs"
+          icon="terminal"
+          title="Logs"
+          meta={jobSnapshot ? `${failedJobs.length} 个失败任务` : "—"}
+          description="后台任务心跳与 webhook 投递运行日志"
+        />
+      </div>
       {failedJobs.length > 0 ? (
         <Banner
           tone="warning"
@@ -368,12 +362,13 @@ export default function DashboardPage() {
         level={2}
         description="接入的模型供应商与启停状态；健康状态从真实 chat/stream 流量派生，无数据不代表故障。"
         action={
-          <Button asChild variant="ghost" size="md">
-            <Link href="/model/services">
-              查看全部
-              <Icon name="chevron-right" size="sm" aria-hidden="true" />
-            </Link>
-          </Button>
+          <Link
+            href="/model/services"
+            className={buttonVariants({ variant: "ghost", size: "md" })}
+          >
+            查看全部
+            <Icon name="chevron-right" size="sm" aria-hidden="true" />
+          </Link>
         }
       >
         <DataTable
@@ -441,17 +436,14 @@ export default function DashboardPage() {
           indexStart={1}
           empty={emptyState}
           rowActions={() => (
-            <Button
-              asChild
-              variant="ghost"
-              size="icon-md"
+            <Link
+              href="/model/services"
               aria-label="前往 Provider 详情"
               title="前往 Provider 详情"
+              className={buttonVariants({ variant: "ghost", size: "icon-md" })}
             >
-              <Link href="/model/services">
-                <Icon name="arrow-right" size="sm" aria-hidden="true" />
-              </Link>
-            </Button>
+              <Icon name="arrow-right" size="sm" aria-hidden="true" />
+            </Link>
           )}
         />
       </Section>
@@ -462,12 +454,13 @@ export default function DashboardPage() {
         level={2}
         description="最近的运营操作审计留痕；完整检索进 Audit。"
         action={
-          <Button asChild variant="ghost" size="md">
-            <Link href="/audit/changes">
-              查看全部
-              <Icon name="chevron-right" size="sm" aria-hidden="true" />
-            </Link>
-          </Button>
+          <Link
+            href="/audit/changes"
+            className={buttonVariants({ variant: "ghost", size: "md" })}
+          >
+            查看全部
+            <Icon name="chevron-right" size="sm" aria-hidden="true" />
+          </Link>
         }
       >
         <DataTable
@@ -545,6 +538,6 @@ export default function DashboardPage() {
           }
         />
       </Section>
-    </DashboardTemplate>
+    </ViewLayout>
   );
 }

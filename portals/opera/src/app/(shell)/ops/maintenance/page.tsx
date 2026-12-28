@@ -5,8 +5,8 @@
  * 2026-08-07 自 admin 迁入（批 A）。**按 opera 的方式重写**，不是搬文件：admin 那份
  * 挂在 5 个产品 CSS 类上（vx-maintenance-page / vx-tenant-search / vx-tenant-select /
  * vx-model-dialog__grid / vx-admin-action-btn），而 opera 的 globals.css 只引 DS，
- * 骨架一律 ListPageTemplate 三槽 + 纯 T2 工具类。行为与能力门不变，数据仍是
- * admin.maintenance_windows，只是改由 opera-bff 供给。
+ * Opera BFF serves admin.maintenance_windows. The view composes DS layout
+ * primitives and keeps the existing ability checks.
  *
  * 状态机由 BFF 守：scheduled →(start) in_progress →(complete) completed，
  * scheduled|in_progress →(cancel) cancelled，终态只读。前端只按当前状态决定
@@ -38,7 +38,6 @@ import {
   FieldGroup,
   FieldLabel,
   FieldTier,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   Textarea,
@@ -48,6 +47,8 @@ import {
   type StatusBadgeTone,
   TableTitleCell,
   ActionButton,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { FIELD_LABEL_A11Y, FIELD_TIER_TITLE } from "@/lib/form-labels";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -432,15 +433,13 @@ export default function MaintenanceWindowsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="clock"
-            title="维护窗口"
-            description="声明与管理平台维护窗口：计划、执行、完成与取消，实际结束时间对账。"
-          />
-        }
-        filters={
+      <ViewLayout>
+        <ViewHeader
+          icon="clock"
+          title="维护窗口"
+          description="声明与管理平台维护窗口：计划、执行、完成与取消，实际结束时间对账。"
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -503,8 +502,6 @@ export default function MaintenanceWindowsPage() {
               ))}
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={[
@@ -690,8 +687,8 @@ export default function MaintenanceWindowsPage() {
             footer={pagination}
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {dialogMode ? (
         <DialogForm

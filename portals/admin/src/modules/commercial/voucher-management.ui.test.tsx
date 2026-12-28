@@ -133,23 +133,8 @@ vi.mock("@/api/admin-bff", () => ({
   fetchPlanVersions: vi.fn(),
 }));
 vi.mock("@vxture/design-system", () => ({
-  ListPageTemplate: (p: {
-    header: ReactNode;
-    summary: ReactNode;
-    filters: ReactNode;
-    bulkBar: ReactNode;
-    table: ReactNode;
-    footer: ReactNode;
-  }) => (
-    <>
-      {p.header}
-      {p.summary}
-      {p.filters}
-      {p.bulkBar}
-      {p.table}
-      {p.footer}
-    </>
-  ),
+  ViewLayout: ({ children }: { children: ReactNode }) => <>{children}</>,
+  Stack: ({ children }: { children: ReactNode }) => <>{children}</>,
   FilterBar: (p: {
     search: ReactNode;
     actions: ReactNode;

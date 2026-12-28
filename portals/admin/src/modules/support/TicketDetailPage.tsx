@@ -29,7 +29,6 @@ import {
   Banner,
   Button,
   DetailList,
-  DetailPageTemplate,
   DetailRow,
   DialogForm,
   EmptyState,
@@ -47,6 +46,8 @@ import {
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import {
   AdminBffError,
@@ -744,71 +745,62 @@ export function TicketDetailPage({ ticketId }: { ticketId: string }) {
   }
 
   const backToList = (
-    <Button asChild variant="outline">
-      <Link href="/tickets">
-        <Icon name="arrow-left" size="xs" fallback="placeholder" />
-        {tShared("actions.backToList")}
-      </Link>
-    </Button>
+    <Link href="/tickets" className={buttonVariants({ variant: "outline" })}>
+      <Icon name="arrow-left" size="xs" fallback="placeholder" />
+      {tShared("actions.backToList")}
+    </Link>
   );
 
   if (!loading && !ticket) {
     return (
-      <DetailPageTemplate
-        className="min-w-0"
-        header={
-          <PageHeader
-            icon="chat-circle"
-            eyebrow="客户服务"
-            title="工单详情"
-            description="这张工单不存在，或当前账号无权查看。"
-            action={backToList}
-          />
-        }
-      >
+      <ViewLayout className="min-w-0">
+        <PageHeader
+          icon="chat-circle"
+          eyebrow="客户服务"
+          title="工单详情"
+          description="这张工单不存在，或当前账号无权查看。"
+          action={backToList}
+        />
         <EmptyState
           title="未找到工单"
           description={loadError ?? "请返回工单列表重新选择。"}
         />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   return (
-    <DetailPageTemplate
-      className="min-w-0"
-      header={
-        <PageHeader
-          icon="chat-circle"
-          eyebrow="客户服务"
-          title={ticket ? ticket.title : "工单详情"}
-          description={
-            ticket
-              ? `${ticket.id} · ${ticket.tenantName} · ${ticket.ownerName}`
-              : "正在读取工单…"
-          }
-          action={
-            <div className="inline-flex flex-wrap items-center justify-end gap-sm">
-              {backToList}
-              {ticket ? (
-                <>
-                  <Button asChild variant="outline">
-                    <Link
-                      href={`/tenants/${encodeURIComponent(ticket.tenantCode)}`}
-                    >
-                      <Icon name="buildings" size="xs" fallback="placeholder" />
-                      {tShared("actions.viewTenant")}
-                    </Link>
-                  </Button>
-                  <Button variant="outline" onClick={() => setAssignOpen(true)}>
-                    <Icon name="medal" size="xs" fallback="placeholder" />
-                    指派
-                  </Button>
-                  <Button variant="outline" onClick={() => setStatusOpen(true)}>
-                    <Icon name="settings" size="xs" fallback="placeholder" />
-                    改状态
-                  </Button>
-                  {/* 关闭不埋在七个状态值的下拉里：它对客户是终局，而下拉里的
+    <ViewLayout className="min-w-0">
+      <PageHeader
+        icon="chat-circle"
+        eyebrow="客户服务"
+        title={ticket ? ticket.title : "工单详情"}
+        description={
+          ticket
+            ? `${ticket.id} · ${ticket.tenantName} · ${ticket.ownerName}`
+            : "正在读取工单…"
+        }
+        action={
+          <div className="inline-flex flex-wrap items-center justify-end gap-sm">
+            {backToList}
+            {ticket ? (
+              <>
+                <Link
+                  href={`/tenants/${encodeURIComponent(ticket.tenantCode)}`}
+                  className={buttonVariants({ variant: "outline" })}
+                >
+                  <Icon name="buildings" size="xs" fallback="placeholder" />
+                  {tShared("actions.viewTenant")}
+                </Link>
+                <Button variant="outline" onClick={() => setAssignOpen(true)}>
+                  <Icon name="medal" size="xs" fallback="placeholder" />
+                  指派
+                </Button>
+                <Button variant="outline" onClick={() => setStatusOpen(true)}>
+                  <Icon name="settings" size="xs" fallback="placeholder" />
+                  改状态
+                </Button>
+                {/* 关闭不埋在七个状态值的下拉里：它对客户是终局，而下拉里的
                       七个值长得一模一样、点中哪个都不问一句。它自己的那道门在
                       `TicketCloseDialog` 里，后果那一句说的是**客户那边会怎样**，
                       不是库里会怎样。
@@ -820,17 +812,15 @@ export function TicketDetailPage({ ticketId }: { ticketId: string }) {
                       结单」和「刚被重新打开」这两种最需要这颗按钮的单一起藏掉。
                       按一个分不出这件事的值去藏控件，比多出一颗按钮糟——真关第二
                       次时 BFF 回 409，对话框照实说。 */}
-                  <Button variant="outline" onClick={() => setCloseOpen(true)}>
-                    <Icon name="lock" size="xs" fallback="placeholder" />
-                    {tClose("action")}
-                  </Button>
-                </>
-              ) : null}
-            </div>
-          }
-        />
-      }
-    >
+                <Button variant="outline" onClick={() => setCloseOpen(true)}>
+                  <Icon name="lock" size="xs" fallback="placeholder" />
+                  {tClose("action")}
+                </Button>
+              </>
+            ) : null}
+          </div>
+        }
+      />
       {ticket ? (
         <>
           <DetailSummaryHeader
@@ -992,6 +982,6 @@ export function TicketDetailPage({ ticketId }: { ticketId: string }) {
           }}
         />
       ) : null}
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

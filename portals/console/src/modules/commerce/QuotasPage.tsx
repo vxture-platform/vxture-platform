@@ -48,6 +48,7 @@ import {
   ViewHeader,
   ViewLayout,
   TableTitleCell,
+  buttonVariants,
 } from "@vxture/design-system";
 import type {
   DataTableColumn,
@@ -176,12 +177,10 @@ export function QuotasPage() {
 
   // Navigate to the purchase catalog beside the resource balances.
   const addonsAction = (
-    <Button asChild size="sm">
-      <Link href={ADDON_SECTION_HREF}>
-        <Icon name="lightning" size="xs" fallback="placeholder" />
-        <span>{t("gotoAddons")}</span>
-      </Link>
-    </Button>
+    <Link href={ADDON_SECTION_HREF} className={buttonVariants({ size: "sm" })}>
+      <Icon name="lightning" size="xs" fallback="placeholder" />
+      <span>{t("gotoAddons")}</span>
+    </Link>
   );
 
   // ── 概览指标(本页业务 3 个指标 → columns=3 铺满,列数随业务不写死)────────

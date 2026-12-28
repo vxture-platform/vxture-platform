@@ -7,11 +7,11 @@ import {
   Button,
   Checkbox,
   DataTable,
-  FormPageTemplate,
   Icon,
   StatusBadge,
   ViewHeader,
   TableTitleCell,
+  ViewLayout,
 } from "@vxture/design-system";
 import { LoadFailedBanner } from "@/components/load/LoadFailed";
 import type { DataTableColumn, IconName } from "@vxture/design-system";
@@ -420,69 +420,68 @@ export function NotificationsPage() {
   ];
 
   return (
-    <FormPageTemplate
-      header={
-        <div className="flex flex-col gap-md">
-          <ViewHeader
-            icon="mail"
-            title={t("header.title")}
-            description={t("header.description")}
+    <ViewLayout>
+      <div className="flex flex-col gap-md">
+        <ViewHeader
+          icon="mail"
+          title={t("header.title")}
+          description={t("header.description")}
+        />
+        {loadFailed ? (
+          <LoadFailedBanner
+            onRetry={() => setReloadKey((k) => k + 1)}
+            retrying={loading}
           />
-          {loadFailed ? (
-            <LoadFailedBanner
-              onRetry={() => setReloadKey((k) => k + 1)}
-              retrying={loading}
-            />
-          ) : null}
-          {error !== null ? <Banner tone="danger" title={error} /> : null}
-        </div>
-      }
-      footer={
-        <>
-          <Button
-            size="md"
-            variant="outline"
-            disabled={loading || saving || loadFailed}
-            onClick={resetDefaults}
-          >
-            <Icon name="x" size="xs" fallback="placeholder" />
-            <span>{t("actions.reset")}</span>
-          </Button>
-          <Button
-            size="md"
-            disabled={loading || saving || loadFailed}
-            onClick={() => void handleSave()}
-          >
-            <Icon name="check" size="xs" fallback="placeholder" />
-            <span>{t("actions.save")}</span>
-          </Button>
-        </>
-      }
-    >
-      {messageKey ? <Banner tone="success" title={t(messageKey)} /> : null}
+        ) : null}
+        {error !== null ? <Banner tone="danger" title={error} /> : null}
+      </div>
+      <div className="flex w-full flex-col gap-xl">
+        {messageKey ? <Banner tone="success" title={t(messageKey)} /> : null}
 
-      {/* 页面只剩一张表（owner 2026-09-08 简化）。删掉的三样都是同一信息的第二处
+        {/* 页面只剩一张表（owner 2026-09-08 简化）。删掉的三样都是同一信息的第二处
           写法：概览卡的「主题 5/11」「邮件 4 项」下面就是表本身；「渠道提醒方式」
           板块列的三个渠道就是表的三列；分组表头对 11 行来说是给十几行以上用的。 */}
-      <PageSection
-        icon="megaphone"
-        level={2}
-        title={t("topics.title")}
-        description={t("topics.description")}
-      >
-        <DataTable
-          labels={tableLabels}
-          columns={topicColumns}
-          rows={state.topics}
-          rowKey={(topic) => topic.key}
-          /* 首格占位：这张表既没有多选也没有展开，补一格空位让首个业务列与同页
+        <PageSection
+          icon="megaphone"
+          level={2}
+          title={t("topics.title")}
+          description={t("topics.description")}
+        >
+          <DataTable
+            labels={tableLabels}
+            columns={topicColumns}
+            rows={state.topics}
+            rowKey={(topic) => topic.key}
+            /* 首格占位：这张表既没有多选也没有展开，补一格空位让首个业务列与同页
              其它表的首列落在同一条 x 上（规范：首格 64px 常态占据）。 */
-          leadingSpacer
-          indexStart={1}
-          /* 操作列占位：本表当前没有行动作，补一格禁用的汇聚按钮。 */
-          rowActions={() => <RowActionsPlaceholder />}
-        />
-      </PageSection>
-    </FormPageTemplate>
+            leadingSpacer
+            indexStart={1}
+            /* 操作列占位：本表当前没有行动作，补一格禁用的汇聚按钮。 */
+            rowActions={() => <RowActionsPlaceholder />}
+          />
+        </PageSection>
+        <div className="flex flex-wrap items-center justify-end gap-sm px-lg pt-lg border-t border-border">
+          <>
+            <Button
+              size="md"
+              variant="outline"
+              disabled={loading || saving || loadFailed}
+              onClick={resetDefaults}
+            >
+              <Icon name="x" size="xs" fallback="placeholder" />
+              <span>{t("actions.reset")}</span>
+            </Button>
+            <Button
+              size="md"
+              disabled={loading || saving || loadFailed}
+              onClick={() => void handleSave()}
+            >
+              <Icon name="check" size="xs" fallback="placeholder" />
+              <span>{t("actions.save")}</span>
+            </Button>
+          </>
+        </div>
+      </div>
+    </ViewLayout>
   );
 }

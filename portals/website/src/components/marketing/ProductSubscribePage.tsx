@@ -39,6 +39,7 @@ import {
   Icon,
   Skeleton,
   StatusBadge,
+  buttonVariants,
 } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { maintenanceUntilText } from "@/api/product-catalog.api";
@@ -368,20 +369,19 @@ export default function ProductSubscribePage() {
               className="mx-auto max-w-website-xl"
               action={
                 <div className="flex flex-wrap justify-center gap-3">
-                  <Button asChild variant="outline">
-                    <a
-                      href={contactHref(
-                        t("contactSubject", {
-                          product: catalogItem?.name ?? productCode,
-                        }),
-                      )}
-                    >
-                      {t("contact")}
-                    </a>
-                  </Button>
-                  <Button asChild>
-                    <Link href="/products">{t("back")}</Link>
-                  </Button>
+                  <a
+                    href={contactHref(
+                      t("contactSubject", {
+                        product: catalogItem?.name ?? productCode,
+                      }),
+                    )}
+                    className={buttonVariants({ variant: "outline" })}
+                  >
+                    {t("contact")}
+                  </a>
+                  <Link href="/products" className={buttonVariants()}>
+                    {t("back")}
+                  </Link>
                 </div>
               }
             />

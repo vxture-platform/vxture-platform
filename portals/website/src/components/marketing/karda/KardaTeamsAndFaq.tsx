@@ -12,9 +12,9 @@ import {
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
-  Button,
   Card,
   Icon,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { IconName } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
@@ -93,9 +93,7 @@ export function KardaTeamsAndFaq() {
             />
           </div>
           <Accordion
-            type="single"
-            collapsible
-            defaultValue="question-0"
+            defaultValue={["question-0"]}
             className="min-w-0 lg:col-span-3"
           >
             {(t.raw("faq.items") as Question[]).map((item, index) => (
@@ -129,12 +127,13 @@ export function KardaTeamsAndFaq() {
               </p>
             </div>
             <div className="shrink-0">
-              <Button asChild size="xl">
-                <Link href="/contact#support">
-                  {t("hero.primaryAction")}
-                  <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
-                </Link>
-              </Button>
+              <Link
+                href="/contact#support"
+                className={buttonVariants({ size: "xl" })}
+              >
+                {t("hero.primaryAction")}
+                <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
+              </Link>
               <p className="mt-3 text-label-small text-muted-foreground">
                 {t("cta.note")}
               </p>

@@ -18,6 +18,8 @@ import {
   InputGroupAddon,
   InputGroupInput,
   SegmentedControl,
+  buttonVariants,
+  cn,
 } from "@vxture/design-system";
 import type { WorkApp } from "../../lib/contracts";
 import {
@@ -143,20 +145,19 @@ export function AppCard({
               : null}
         </span>
         {app.available && app.href ? (
-          <Button asChild size="sm" className="work-action">
-            <a
-              onClick={() => onLaunch(app)}
-              onAuxClick={(event) => {
-                if (event.button === 1) onLaunch(app);
-              }}
-              href={app.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={t("进入{0}（新标签页）", app.name)}
-            >
-              {t("进入")}
-            </a>
-          </Button>
+          <a
+            onClick={() => onLaunch(app)}
+            onAuxClick={(event) => {
+              if (event.button === 1) onLaunch(app);
+            }}
+            href={app.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t("进入{0}（新标签页）", app.name)}
+            className={cn(buttonVariants({ size: "sm" }), "work-action")}
+          >
+            {t("进入")}
+          </a>
         ) : (
           <Button
             size="sm"

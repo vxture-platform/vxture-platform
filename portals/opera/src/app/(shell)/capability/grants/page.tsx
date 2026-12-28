@@ -96,6 +96,7 @@ import {
   ViewLayout,
   useToast,
   TableTitleCell,
+  buttonVariants,
 } from "@vxture/design-system";
 import { useOperatorSession } from "@/features/session/SessionProvider";
 import { api, OperaApiError } from "@/lib/api";
@@ -663,14 +664,13 @@ function RunosGrantsPageContent() {
              （ADR-010），而产品能不能跑取决于模型路由与能力授权的**合集**，两者必须
              在同一处配。本页保留的是按产品查看与逐条撤销 / 改配置——以及下面那个
              「按 Capability 反查持有者」，那是下线一个能力前必须看的方向。 */
-          <Button variant="secondary" asChild>
-            <Link
-              href={`/product/entitlements${selectedProduct ? `?productCode=${encodeURIComponent(selectedProduct)}` : ""}`}
-            >
-              <Icon name="arrow-right" size="sm" aria-hidden="true" />
-              去权益配置发授权
-            </Link>
-          </Button>
+          <Link
+            href={`/product/entitlements${selectedProduct ? `?productCode=${encodeURIComponent(selectedProduct)}` : ""}`}
+            className={buttonVariants({ variant: "secondary" })}
+          >
+            <Icon name="arrow-right" size="sm" aria-hidden="true" />
+            去权益配置发授权
+          </Link>
         }
       >
         <FilterBar

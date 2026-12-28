@@ -927,19 +927,21 @@ function SubscribeContent() {
                       <span className="flex items-center gap-2xs text-muted-foreground">
                         {t("confirm.autoRenew")}
                         <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={t("confirm.autoRenewTip")}
-                            >
-                              <Icon
-                                name="info"
-                                size="xs"
-                                fallback="placeholder"
-                              />
-                            </Button>
-                          </TooltipTrigger>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t("confirm.autoRenewTip")}
+                              >
+                                <Icon
+                                  name="info"
+                                  size="xs"
+                                  fallback="placeholder"
+                                />
+                              </Button>
+                            }
+                          />
                           <TooltipContent>
                             {t("confirm.autoRenewTip")}
                           </TooltipContent>

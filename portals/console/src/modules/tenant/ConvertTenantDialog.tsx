@@ -350,19 +350,14 @@ export function ConvertTenantDialog({
   return (
     <Dialog
       open
-      onOpenChange={(next) => {
-        if (!next && !busy) onClose();
+      disablePointerDismissal={busy}
+      onOpenChange={(next, details) => {
+        if (next) return;
+        if (busy) details.cancel();
+        else onClose();
       }}
     >
-      <DialogContent
-        width="lg"
-        onInteractOutside={(event) => {
-          if (busy) event.preventDefault();
-        }}
-        onEscapeKeyDown={(event) => {
-          if (busy) event.preventDefault();
-        }}
-      >
+      <DialogContent width="lg">
         <DialogHeader>
           <DialogTitle>{t("title")}</DialogTitle>
           <DialogDescription>{stepTitle}</DialogDescription>

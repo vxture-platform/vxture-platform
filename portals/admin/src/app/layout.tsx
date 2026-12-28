@@ -2,13 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { cookies, headers } from "next/headers";
 import type { Theme } from "@vxture-platform/shared";
-// 常量走 `/server` 入口(vxture-platform#356)。它们的家是 @vxture/design-tokens,
-// 而伞包主入口首行是 "use client" —— 从 server component 里 `THEME_CONSTANTS.X`
-// 这样**点进去**,RSC 运行时会拦下:「You cannot dot into a client module from a
-// server component. You can only pass the imported name through.」
-// 整名传递(如 themeBootstrapScript)不受影响,所以它留在主入口那组也没错;
-// 但取值必须从 server-safe 子集拿。
-import { BootSplash, themeBootstrapScript } from "@vxture/design-system";
+import { BootSplash } from "@vxture/design-system";
 import {
   PREFERENCE_CONSTANTS,
   THEME_CONSTANTS,
@@ -17,6 +11,7 @@ import type { Density } from "@vxture/design-system";
 import { ConsoleAppProviders } from "@/providers/ConsoleAppProviders";
 import { NextIntlClientProvider } from "next-intl";
 import { adminLocale, adminMessages } from "@/lib/intl";
+import { PlatformPreferenceBootstrap } from "@vxture/platform-browser/preferences";
 import "@vxture/design-system/styles/fonts.css";
 import "./globals.css";
 
@@ -56,7 +51,7 @@ export default async function RootLayout({
   return (
     <html lang={locale} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
+        <PlatformPreferenceBootstrap />
         {/* Phosphor icon font — admin templates design uses `ph ph-*` classes. */}
         <link
           rel="stylesheet"
@@ -72,9 +67,7 @@ export default async function RootLayout({
         />
       </head>
       <body>
-        {/* 启动占位在 React 根**之外**：进了根就会被水合接管，跟其余组件一样
-            要等 JS，也就失去了填补空窗的意义。ThemeProvider 挂载后打上
-            html[data-app-ready]，CSS 随即把它隐藏。 */}
+        {/* Keep the splash visible until the portal has loaded its preferences. */}
         <BootSplash />
         {/* provider 收的是**选中的那一本**，不是两本——客户端不该为没在看的
             语言付带宽。

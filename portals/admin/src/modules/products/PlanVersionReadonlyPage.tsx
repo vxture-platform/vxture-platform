@@ -39,12 +39,12 @@ import {
   Badge,
   Button,
   DataTable,
-  DetailPageTemplate,
   EmptyState,
   PanelItem,
   PanelList,
   Section,
   StatusBadge,
+  ViewLayout,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import {
@@ -251,14 +251,16 @@ export function PlanVersionReadonlyPage({
 
   if (!loading && (!plan || !detail)) {
     return (
-      <DetailPageTemplate className="min-w-0" header={header}>
+      <ViewLayout className="min-w-0">
+        {header}
         <EmptyState title={t("readonly.empty")} />
-      </DetailPageTemplate>
+      </ViewLayout>
     );
   }
 
   return (
-    <DetailPageTemplate className="min-w-0" header={header}>
+    <ViewLayout className="min-w-0">
+      {header}
       {message ? (
         <p className="text-body-small" role="status">
           {message}
@@ -447,6 +449,6 @@ export function PlanVersionReadonlyPage({
           {t("readonly.openNextDraft")}
         </Button>
       </Section>
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

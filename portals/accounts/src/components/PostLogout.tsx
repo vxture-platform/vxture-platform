@@ -19,7 +19,7 @@
 import { accountsFetch } from "@/lib/http";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
-import { Button } from "@vxture/design-system";
+import { buttonVariants } from "@vxture/design-system";
 import { AccountsNotice } from "./AuthChrome";
 
 const OIDC_API_BASE =
@@ -151,9 +151,9 @@ export function PostLogout({
       /* 没有出口的确认屏是死胡同：告诉人"你登出了"，却不给一条回去的路。 */
       action={
         exit ? (
-          <Button asChild size="lg">
-            <a href={exit.href}>{t(exit.label)}</a>
-          </Button>
+          <a href={exit.href} className={buttonVariants({ size: "lg" })}>
+            {t(exit.label)}
+          </a>
         ) : undefined
       }
     />

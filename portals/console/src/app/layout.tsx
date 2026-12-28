@@ -1,7 +1,7 @@
 /**
  * RootLayout - 根布局
  *
- * 职责：定义 HTML 结构、加载全局样式、挂载 ThemeProvider。
+ * 职责：定义 HTML 结构、加载全局样式、挂载 PlatformPreferences。
  * locale 相关内容在 [locale]/layout.tsx 中处理。
  *
  * @package @vxture/console
@@ -14,18 +14,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { cookies } from "next/headers";
-// 常量走 `/server` 入口(vxture-platform#356)。它们的家是 @vxture/design-tokens,
-// 而伞包主入口首行是 "use client" —— 从 server component 里 `THEME_CONSTANTS.X`
-// 这样**点进去**,RSC 运行时会拦下:「You cannot dot into a client module from a
-// server component. You can only pass the imported name through.」
-// 整名传递(如 themeBootstrapScript)不受影响,所以它留在主入口那组也没错;
-// 但取值必须从 server-safe 子集拿。
-import {
-  FullscreenProvider,
-  BootSplash,
-  ThemeProvider,
-  themeBootstrapScript,
-} from "@vxture/design-system";
+import { FullscreenProvider, BootSplash } from "@vxture/design-system";
 import {
   PREFERENCE_CONSTANTS,
   THEME_CONSTANTS,
@@ -33,6 +22,10 @@ import {
 import type { Density } from "@vxture/design-system";
 import { DEFAULT_LOCALE } from "@vxture-platform/shared";
 import type { Theme } from "@vxture-platform/shared";
+import {
+  PlatformPreferenceBootstrap,
+  PlatformPreferences,
+} from "@vxture/platform-browser/preferences";
 import "@vxture/design-system/styles/fonts.css";
 import "./globals.css";
 
@@ -60,7 +53,7 @@ export default async function RootLayout({
   return (
     <html lang={DEFAULT_LOCALE} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
+        <PlatformPreferenceBootstrap />
         {/* Warm up the unpkg connection (DNS+TLS) before the render-blocking
             icon stylesheets below are requested. TODO(perf): self-host
             @phosphor-icons/web so these are not third-party render-blocking. */}
@@ -85,18 +78,16 @@ export default async function RootLayout({
         />
       </head>
       <body>
-        {/* 启动占位在 React 根**之外**：进了根就会被水合接管，跟其余组件一样
-            要等 JS，也就失去了填补空窗的意义。ThemeProvider 挂载后打上
-            html[data-app-ready]，CSS 随即把它隐藏。 */}
+        {/* Keep the splash visible until the portal has loaded its preferences. */}
         <BootSplash />
-        <ThemeProvider
+        <PlatformPreferences
           defaultMode={initialTheme}
           defaultDensity={initialDensity}
         >
           <FullscreenProvider defaultMode="native" defaultLockScroll={false}>
             {children}
           </FullscreenProvider>
-        </ThemeProvider>
+        </PlatformPreferences>
       </body>
     </html>
   );

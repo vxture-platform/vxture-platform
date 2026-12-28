@@ -10,7 +10,7 @@
  */
 import { useWorkLocale } from "../../lib/locale";
 import { useEffect, useRef, useState } from "react";
-import { Button, Drawer } from "@vxture/design-system";
+import { Button, Drawer, buttonVariants } from "@vxture/design-system";
 import { formatDateTime } from "@vxture-platform/shared";
 import { loadInbox, markNotificationsRead } from "../../lib/api";
 import { buildConsoleEntry, notificationEntry } from "../../lib/console-entry";
@@ -104,20 +104,14 @@ export function NotificationDrawer({
           >
             {t("全部已读")}
           </Button>
-          <Button variant="secondary" asChild>
-            <a
-              href={buildConsoleEntry(
-                data,
-                runtime.consoleUrl,
-                "inbox",
-                locale,
-              )}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {t("查看全部")}
-            </a>
-          </Button>
+          <a
+            href={buildConsoleEntry(data, runtime.consoleUrl, "inbox", locale)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={buttonVariants({ variant: "secondary" })}
+          >
+            {t("查看全部")}
+          </a>
         </>
       }
     >
@@ -171,21 +165,23 @@ export function NotificationDrawer({
                     {t("标为已读")}
                   </Button>
                 )}
-                <Button size="sm" variant="secondary" asChild>
-                  <a
-                    href={notificationEntry(
-                      data,
-                      runtime.consoleUrl,
-                      item.link,
-                      locale,
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={t("查看详情：{0}", item.title)}
-                  >
-                    {t("查看详情")}
-                  </a>
-                </Button>
+                <a
+                  href={notificationEntry(
+                    data,
+                    runtime.consoleUrl,
+                    item.link,
+                    locale,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={t("查看详情：{0}", item.title)}
+                  className={buttonVariants({
+                    variant: "secondary",
+                    size: "sm",
+                  })}
+                >
+                  {t("查看详情")}
+                </a>
               </div>
             </li>
           ))}

@@ -9,12 +9,13 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type {
   DataTableColumn,
@@ -205,40 +206,35 @@ export function NotificationLogsPage() {
   ).length;
 
   return (
-    <ListPageTemplate
-      className="vx-notification-page"
-      header={
-        <PageHeader
-          icon="bell"
-          title="发送记录"
-          description="平台通知投递台账（只读）。涵盖邮件、短信、站内、Webhook、推送渠道的发送与回执状态，用于投递排障。"
-        />
-      }
-      summary={
-        <MetricGrid
-          loading={loading}
-          aria-label="通知投递统计"
-          columns={2}
-          items={[
-            {
-              id: "total",
-              help: "当前加载到的投递记录条数。",
-              icon: "bell",
-              label: "投递总数",
-              value: String(items.length),
-            },
-            {
-              id: "failed",
-              help: "投递失败与被退回的记录合计。",
-              icon: "warning",
-              label: "失败 / 退回",
-              value: String(failedCount),
-              tone: failedCount ? "danger" : "success",
-            },
-          ]}
-        />
-      }
-      filters={
+    <ViewLayout className="vx-notification-page">
+      <PageHeader
+        icon="bell"
+        title="发送记录"
+        description="平台通知投递台账（只读）。涵盖邮件、短信、站内、Webhook、推送渠道的发送与回执状态，用于投递排障。"
+      />
+      <MetricGrid
+        loading={loading}
+        aria-label="通知投递统计"
+        columns={2}
+        items={[
+          {
+            id: "total",
+            help: "当前加载到的投递记录条数。",
+            icon: "bell",
+            label: "投递总数",
+            value: String(items.length),
+          },
+          {
+            id: "failed",
+            help: "投递失败与被退回的记录合计。",
+            icon: "warning",
+            label: "失败 / 退回",
+            value: String(failedCount),
+            tone: failedCount ? "danger" : "success",
+          },
+        ]}
+      />
+      <Stack gap="sm">
         <FilterBar
           view="list"
           onViewChange={() => {}}
@@ -313,8 +309,6 @@ export function NotificationLogsPage() {
             ))}
           </NativeSelect>
         </FilterBar>
-      }
-      table={
         <DataTable
           labels={tableLabels}
           columns={tableColumns}
@@ -353,7 +347,7 @@ export function NotificationLogsPage() {
             />
           }
         />
-      }
-    />
+      </Stack>
+    </ViewLayout>
   );
 }

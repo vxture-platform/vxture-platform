@@ -10,7 +10,7 @@
 import { useTranslations } from "next-intl";
 
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@vxture/design-system";
+import { Button, buttonVariants } from "@vxture/design-system";
 import { accountsRequest } from "@/api/customer-self";
 import { fetchLoginContext, SessionExpiredError } from "@/api/oidc";
 import { AccountsNotice } from "./AuthChrome";
@@ -112,15 +112,12 @@ export function LoginEntry({
               {formText("retry")}
             </Button>
           ) : (
-            <Button size="action" asChild>
-              <a
-                href={
-                  entryRealm === "workforce" ? "/workforce/login" : "/login"
-                }
-              >
-                {formText("sign_in_again")}
-              </a>
-            </Button>
+            <a
+              href={entryRealm === "workforce" ? "/workforce/login" : "/login"}
+              className={buttonVariants({ size: "action" })}
+            >
+              {formText("sign_in_again")}
+            </a>
           )
         }
       />

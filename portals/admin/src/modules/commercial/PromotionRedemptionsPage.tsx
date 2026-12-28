@@ -22,10 +22,11 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -500,76 +501,71 @@ export function PromotionRedemptionsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-redemptions-page"
-        header={
-          <PageHeader
-            icon="check"
-            eyebrow={tShared("voucherManagement.redemptions.eyebrow")}
-            title={tShared("voucherManagement.redemptions.title")}
-            description={tShared("voucherManagement.redemptions.description")}
+      <ViewLayout className="w-full vx-redemptions-page">
+        <PageHeader
+          icon="check"
+          eyebrow={tShared("voucherManagement.redemptions.eyebrow")}
+          title={tShared("voucherManagement.redemptions.title")}
+          description={tShared("voucherManagement.redemptions.description")}
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label={tShared("voucherManagement.redemptions.statistics")}
+            items={[
+              {
+                id: "records",
+                help: tShared("voucherManagement.redemptions.recordsHelp"),
+                icon: "check",
+                label: tShared("voucherManagement.redemptions.records"),
+                value: formatNumber(records.length),
+                tags: [
+                  tShared("voucherManagement.redemptions.filtered", {
+                    count: formatNumber(filteredRecords.length),
+                  }),
+                ],
+              },
+              {
+                id: "discount",
+                help: tShared("voucherManagement.redemptions.discountHelp"),
+                icon: "chart-bar",
+                label: tShared("voucherManagement.redemptions.discount"),
+                value: formatCurrency(discountAmount, "CNY"),
+                tags: [tShared("voucherManagement.redemptions.billDiscount")],
+                tone: "success",
+              },
+              {
+                id: "tenant-reach",
+                help: tShared("voucherManagement.redemptions.tenantsHelp"),
+                icon: "buildings",
+                label: tShared("voucherManagement.redemptions.tenants"),
+                value: formatNumber(tenantReach),
+                tags: [tShared("voucherManagement.redemptions.distinct")],
+                tone: "success",
+              },
+              {
+                id: "paid-bills",
+                help: tShared("voucherManagement.redemptions.paidHelp"),
+                icon: "sparkles",
+                label: tShared("voucherManagement.redemptions.settled"),
+                value: formatNumber(paidBillCount),
+                tags: [tShared("voucherManagement.redemptions.settledTag")],
+                tone: "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label={tShared("voucherManagement.redemptions.statistics")}
-              items={[
-                {
-                  id: "records",
-                  help: tShared("voucherManagement.redemptions.recordsHelp"),
-                  icon: "check",
-                  label: tShared("voucherManagement.redemptions.records"),
-                  value: formatNumber(records.length),
-                  tags: [
-                    tShared("voucherManagement.redemptions.filtered", {
-                      count: formatNumber(filteredRecords.length),
-                    }),
-                  ],
-                },
-                {
-                  id: "discount",
-                  help: tShared("voucherManagement.redemptions.discountHelp"),
-                  icon: "chart-bar",
-                  label: tShared("voucherManagement.redemptions.discount"),
-                  value: formatCurrency(discountAmount, "CNY"),
-                  tags: [tShared("voucherManagement.redemptions.billDiscount")],
-                  tone: "success",
-                },
-                {
-                  id: "tenant-reach",
-                  help: tShared("voucherManagement.redemptions.tenantsHelp"),
-                  icon: "buildings",
-                  label: tShared("voucherManagement.redemptions.tenants"),
-                  value: formatNumber(tenantReach),
-                  tags: [tShared("voucherManagement.redemptions.distinct")],
-                  tone: "success",
-                },
-                {
-                  id: "paid-bills",
-                  help: tShared("voucherManagement.redemptions.paidHelp"),
-                  icon: "sparkles",
-                  label: tShared("voucherManagement.redemptions.settled"),
-                  value: formatNumber(paidBillCount),
-                  tags: [tShared("voucherManagement.redemptions.settledTag")],
-                  tone: "success",
-                },
-              ]}
+          {recordsTruncated ? (
+            <Banner
+              tone="warning"
+              title={tShared("voucherManagement.redemptions.truncated")}
+              description={tShared(
+                "voucherManagement.redemptions.truncatedHint",
+              )}
             />
-            {recordsTruncated ? (
-              <Banner
-                tone="warning"
-                title={tShared("voucherManagement.redemptions.truncated")}
-                description={tShared(
-                  "voucherManagement.redemptions.truncatedHint",
-                )}
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -637,9 +633,7 @@ export function PromotionRedemptionsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        bulkBar={
-          selectedRecords.length > 0 ? (
+          {selectedRecords.length > 0 ? (
             <BulkActionBar
               count={selectedRecords.length}
               actions={[
@@ -652,9 +646,7 @@ export function PromotionRedemptionsPage() {
               ]}
               onClear={handleClearSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label={tShared("voucherManagement.redemptions.list")}
@@ -694,8 +686,6 @@ export function PromotionRedemptionsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -704,8 +694,8 @@ export function PromotionRedemptionsPage() {
             onPageSizeChange={setPageSize}
             onPageChange={setCurrentPage}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
     </>
   );
 }

@@ -120,29 +120,31 @@ export function WorkspacePicker({ onSwitched }: WorkspacePickerProps) {
   return (
     <div className="flex flex-col gap-sm">
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="outline"
-            disabled={busy}
-            className="h-auto w-full justify-start gap-md px-md py-sm text-left font-normal"
-          >
-            {triggerBody}
-            <span className="shrink-0 text-muted-foreground" aria-hidden="true">
-              <Icon name={busy ? "spinner" : "chevron-down"} size="sm" />
-            </span>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="w-(--radix-dropdown-menu-trigger-width)"
-        >
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="outline"
+              disabled={busy}
+              className="h-auto w-full justify-start gap-md px-md py-sm text-left font-normal"
+            >
+              {triggerBody}
+              <span
+                className="shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              >
+                <Icon name={busy ? "spinner" : "chevron-down"} size="sm" />
+              </span>
+            </Button>
+          }
+        />
+        <DropdownMenuContent align="start" className="w-(--anchor-width)">
           {options.map((tenant) => {
             const isCurrent = tenant.id === current.id;
             return (
               <DropdownMenuItem
                 key={tenant.id}
                 disabled={busy}
-                onSelect={() => {
+                onClick={() => {
                   if (isCurrent) return;
                   setBusy(true);
                   setSwitchError(null);

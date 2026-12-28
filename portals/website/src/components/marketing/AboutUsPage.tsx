@@ -22,7 +22,7 @@
  */
 
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { useWindowScrollSnap } from "@/hooks";
 import ScrollToButton from "./ScrollToButton";
@@ -234,22 +234,25 @@ export default function AboutUsPage() {
               {t("capabilities.cta.title")}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-4">
-              <Button asChild size="xl" className="px-5 hover:bg-vx-brand-500">
-                <Link href="/contact#support">
-                  {t("capabilities.cta.action")}
-                </Link>
-              </Button>
-              <Button
-                asChild
-                variant="outline"
-                size="xl"
-                className="vx-solutions-accent-edge px-5"
+              <Link
+                href="/contact#support"
+                className={cn(
+                  buttonVariants({ size: "xl" }),
+                  "px-5 hover:bg-vx-brand-500",
+                )}
               >
-                <Link href="/cases">
-                  {t("capabilities.cta.secondary")}
-                  <Icon name="arrow-right" className="h-4 w-4" />
-                </Link>
-              </Button>
+                {t("capabilities.cta.action")}
+              </Link>
+              <Link
+                href="/cases"
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "xl" }),
+                  "vx-solutions-accent-edge px-5",
+                )}
+              >
+                {t("capabilities.cta.secondary")}
+                <Icon name="arrow-right" className="h-4 w-4" />
+              </Link>
             </div>
           </div>
         </div>

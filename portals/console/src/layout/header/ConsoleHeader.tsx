@@ -18,14 +18,15 @@ import {
   ShellHeader,
   ShellIconButton,
   ShellIconGroup,
-  Button,
-  ShellPanelSlots,
+  ShellPanelRow,
   ShellPreferencePanel,
   ShellSearchBox,
   ShellUserMenu,
   useTheme,
   type ShellFontSizePreference,
   type ShellSearchGroup,
+  buttonVariants,
+  cn,
 } from "@vxture/design-system";
 import {
   setGlobalDensityPreference,
@@ -301,29 +302,26 @@ export function ConsoleHeader({
           {user?.id &&
           session.tenant?.mode === "tenant" &&
           activeWorkspaceId ? (
-            <Button
-              asChild
-              variant="ghost"
-              size="md"
-              className="h-icon-xl shrink-0 px-[calc(var(--vx-spacing)*2)] text-label-small"
+            <a
+              href={buildWorkbenchEntry(
+                {
+                  userId: user.id,
+                  tenantId: session.tenant.id,
+                  workspaceId: activeWorkspaceId,
+                },
+                undefined,
+                locale,
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={t("openBusinessWorkbench")}
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "md" }),
+                "h-icon-xl shrink-0 px-[calc(var(--vx-spacing)*2)] text-label-small",
+              )}
             >
-              <a
-                href={buildWorkbenchEntry(
-                  {
-                    userId: user.id,
-                    tenantId: session.tenant.id,
-                    workspaceId: activeWorkspaceId,
-                  },
-                  undefined,
-                  locale,
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={t("openBusinessWorkbench")}
-              >
-                {t("businessWorkbench")}
-              </a>
-            </Button>
+              {t("businessWorkbench")}
+            </a>
           ) : null}
           <ShellIconGroup label={t("settings")}>
             {/* 2026-09-29:这颗按钮此前的 onClick 是 `() => {}`——有图标、有可访问
@@ -390,24 +388,10 @@ export function ConsoleHeader({
                 : {}),
             }}
             extras={
-              <ShellPanelSlots
-                label={t("slotLevel")}
-                leadIcon="medal"
-                // 槽位排紧接头部、讲的是同一个人，对齐到头部标题（显示名）那一列。
-                lead="row"
-                slots={[
-                  {
-                    key: "role",
-                    icon: "user",
-                    label: `${t("slotRole")} · ${user?.roleLabel ?? "—"}`,
-                    earned: Boolean(user?.roleLabel),
-                  },
-                  // 等级体系尚未产出真实数据，槽位保留但不点亮——点亮一个编
-                  // 出来的 L01 会让用户以为自己已经有等级了。
-                  { key: "level", icon: "star", label: t("slotLocked") },
-                  { key: "slot-3", icon: "medal", label: t("slotLocked") },
-                  { key: "slot-4", icon: "medal", label: t("slotLocked") },
-                ]}
+              <ShellPanelRow
+                icon="user"
+                label={t("slotRole")}
+                value={user?.roleLabel ?? "—"}
               />
             }
             links={[

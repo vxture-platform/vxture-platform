@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useLocale } from "next-intl";
 import Link from "next/link";
 import {
-  Button,
   EmptyState,
   EntryCard,
   LabeledValue,
@@ -15,6 +14,7 @@ import {
   SHELL_PANEL_HAIRLINE,
   TableTitleCell,
   ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { IconName, StatusBadgeTone } from "@vxture/design-system";
 import { fetchCommerceOverview } from "@/api/admin-bff";
@@ -190,9 +190,12 @@ function PlanRevenuePanel({
       title="套餐收入"
       description="按服务套餐汇总订阅数量与订阅应收（Σ subscriptions.pay_amount）。"
       action={
-        <Button variant="link" size="sm" asChild>
-          <Link href="/service-plans">套餐管理</Link>
-        </Button>
+        <Link
+          href="/service-plans"
+          className={buttonVariants({ variant: "link", size: "sm" })}
+        >
+          套餐管理
+        </Link>
       }
     >
       {/* C15: tierName / paidAmount / discountAmount removed — no source (tier not

@@ -26,7 +26,7 @@
  * 并且**顶部横幅点名所有分叉的入口**——`degraded`（primary 倒了、fallback 顶着、
  * 调用仍然成功）是最容易被漏掉的一个，因为从调用方看一切正常。
  *
- * 模型选择用 Combobox 而不是原生 select：模型注册中心会长到几十条，且业务侧
+ * 模型选择用 SearchSelect 而不是原生 select：模型注册中心会长到几十条，且业务侧
  * 记的是编码不是名称，需要可搜索的下拉。已下线的模型不进候选，但**当前已经挂着的
  * 那个例外**——把它从列表里抹掉会让编辑框显示空白，一次无关的保存就顺手把路由改了。 */
 
@@ -48,7 +48,7 @@ import {
   Banner,
   BulkActionBar,
   Button,
-  Combobox,
+  SearchSelect,
   DataTable,
   DialogForm,
   EmptyState,
@@ -61,7 +61,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
@@ -69,6 +68,9 @@ import {
   useToast,
   useListPagination,
   ActionButton,
+  ViewLayout,
+  Stack,
+  buttonVariants,
 } from "@vxture/design-system";
 import { FIELD_LABEL_A11Y } from "@/lib/form-labels";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -123,7 +125,7 @@ interface AiModelSummary {
  *  已停用的不算异常——那是运营自己关的。 */
 type ResolutionFilter = "all" | "diverging" | EndpointResolutionState;
 
-/** fallback 的"不设"档。空串在 Combobox 里选不中，需要一个显式值。 */
+/** fallback 的"不设"档。空串在 SearchSelect 里选不中，需要一个显式值。 */
 const NO_FALLBACK = "__none__";
 
 type DialogState =
@@ -298,7 +300,7 @@ function EndpointsPageContent() {
    * 已下线的模型不进候选：挂上去等于给 Endpoint 埋一个必然失败的 primary。
    *
    * **但当前已经挂着的那个例外**——它可能正是刚被下线的那个（这页存在的意义就是
-   * 让这种情况看得见）。把它从候选里抹掉，Combobox 会选不中当前值、显示成空白，
+   * 让这种情况看得见）。把它从候选里抹掉，SearchSelect 会选不中当前值、显示成空白，
    * 于是一次只想改类别的保存会顺手把 primary 一起改了。宁可让它带着「已下线」的
    * 标留在列表里。
    */
@@ -525,79 +527,83 @@ function EndpointsPageContent() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="plug"
-            title="模型路由"
-            description="统一能力入口（chat/default、embedding/default…）。业务系统永远访问 Endpoint，不直接访问模型；这里配的 primary/fallback 是运行时真实生效的路由。「解析状态」是读时从所指模型推导出来的实际后果，不是启停开关——停用一个模型永远不会去停用指着它的入口。"
-          />
-        }
-        summary={
-          <div className="flex flex-col gap-sm">
-            {/* 过滤态要显式可见、可清除。 */}
-            {modelCodeFilter ? (
-              <Banner
-                tone="info"
-                title={`只显示引用 ${modelCodeFilter} 的入口`}
-                description="从 Model 页的「入口 N」点进来的。primary 与 fallback 都算——挡住模型删除的那个计数也是这么数的，剪断一条 failover 链和弄坏一个 primary 是同一类问题。"
-                action={
-                  <Button asChild variant="secondary" size="sm">
-                    <Link href="/model/routes">
-                      {tShared("common.showAll")}
-                    </Link>
-                  </Button>
-                }
-              />
-            ) : null}
-            {endpointCodeFilter ? (
-              <Banner
-                tone="info"
-                title={`只显示 ${endpointCodeFilter} 这一条路由`}
-                action={
-                  <Button asChild variant="secondary" size="sm">
-                    <Link href="/model/routes">
-                      {tShared("common.showAll")}
-                    </Link>
-                  </Button>
-                }
-              />
-            ) : null}
-            {/* 分叉的入口要主动点名，不能只等人去翻表：`degraded` 从调用方看一切正常
+      <ViewLayout>
+        <ViewHeader
+          icon="plug"
+          title="模型路由"
+          description="统一能力入口（chat/default、embedding/default…）。业务系统永远访问 Endpoint，不直接访问模型；这里配的 primary/fallback 是运行时真实生效的路由。「解析状态」是读时从所指模型推导出来的实际后果，不是启停开关——停用一个模型永远不会去停用指着它的入口。"
+        />
+        <div className="flex flex-col gap-sm">
+          {/* 过滤态要显式可见、可清除。 */}
+          {modelCodeFilter ? (
+            <Banner
+              tone="info"
+              title={`只显示引用 ${modelCodeFilter} 的入口`}
+              description="从 Model 页的「入口 N」点进来的。primary 与 fallback 都算——挡住模型删除的那个计数也是这么数的，剪断一条 failover 链和弄坏一个 primary 是同一类问题。"
+              action={
+                <Link
+                  href="/model/routes"
+                  className={buttonVariants({
+                    variant: "secondary",
+                    size: "sm",
+                  })}
+                >
+                  {tShared("common.showAll")}
+                </Link>
+              }
+            />
+          ) : null}
+          {endpointCodeFilter ? (
+            <Banner
+              tone="info"
+              title={`只显示 ${endpointCodeFilter} 这一条路由`}
+              action={
+                <Link
+                  href="/model/routes"
+                  className={buttonVariants({
+                    variant: "secondary",
+                    size: "sm",
+                  })}
+                >
+                  {tShared("common.showAll")}
+                </Link>
+              }
+            />
+          ) : null}
+          {/* 分叉的入口要主动点名，不能只等人去翻表：`degraded` 从调用方看一切正常
                 （fallback 顶着，调用还在成功），是最容易一直没人管的一档——而此刻这个
                 入口已经没有第二层了。 */}
-            {diverging.length > 0 ? (
-              <Banner
-                tone={
-                  diverging.some((r) => r.resolution === "unresolvable")
-                    ? "danger"
-                    : "warning"
-                }
-                title={`${diverging.length} 个 Endpoint 启用中，但没在正常服务`}
-                description={diverging
-                  .map((r) =>
-                    r.resolution
-                      ? `${r.code}（${resolutionMeta(r.resolution).label}）`
-                      : r.code,
-                  )
-                  .join("、")}
-                action={
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setResolutionFilter("diverging");
-                      pager.resetPage();
-                    }}
-                  >
-                    只看这些
-                  </Button>
-                }
-              />
-            ) : null}
-          </div>
-        }
-        filters={
+          {diverging.length > 0 ? (
+            <Banner
+              tone={
+                diverging.some((r) => r.resolution === "unresolvable")
+                  ? "danger"
+                  : "warning"
+              }
+              title={`${diverging.length} 个 Endpoint 启用中，但没在正常服务`}
+              description={diverging
+                .map((r) =>
+                  r.resolution
+                    ? `${r.code}（${resolutionMeta(r.resolution).label}）`
+                    : r.code,
+                )
+                .join("、")}
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setResolutionFilter("diverging");
+                    pager.resetPage();
+                  }}
+                >
+                  只看这些
+                </Button>
+              }
+            />
+          ) : null}
+        </div>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -660,9 +666,7 @@ function EndpointsPageContent() {
               </option>
             </NativeSelect>
           </FilterBar>
-        }
-        bulkBar={
-          canManage ? (
+          {canManage ? (
             <BulkActionBar
               count={selectedKeys.length}
               noun="个"
@@ -736,9 +740,7 @@ function EndpointsPageContent() {
                 },
               ]}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <DataTable
             labels={tableLabels}
             columns={[
@@ -814,8 +816,8 @@ function EndpointsPageContent() {
             footer={pagination}
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       <DialogForm
         size="lg"
@@ -886,7 +888,7 @@ function EndpointsPageContent() {
             >
               Primary 模型
             </FieldLabel>
-            <Combobox
+            <SearchSelect
               items={modelItemsFor(draft.primaryModelCode)}
               value={draft.primaryModelCode}
               onValueChange={(v) => setDraft({ ...draft, primaryModelCode: v })}
@@ -902,7 +904,7 @@ function EndpointsPageContent() {
             >
               Fallback 模型
             </FieldLabel>
-            <Combobox
+            <SearchSelect
               items={[
                 { value: NO_FALLBACK, label: "不设（Single 路由）" },
                 ...modelItemsFor(draft.fallbackModelCode),

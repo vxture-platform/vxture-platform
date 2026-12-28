@@ -21,8 +21,9 @@ import {
   Rating,
   SegmentedControl,
   Section,
-  ListPageTemplate,
   MetricGrid,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { PageHeader } from "@/modules/shared/PageHeader";
 import { useTableLabels } from "@/modules/shared/table";
@@ -120,51 +121,44 @@ export function ReviewsPage() {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
   return (
-    <ListPageTemplate
-      className="w-full "
-      header={
-        <PageHeader
-          icon="star"
-          title="客户评价"
-          description="客户给产品、价格与服务打的分，以及他们留下的话。"
-        />
-      }
-      summary={
-        <MetricGrid
-          loading={loading}
-          aria-label="本页评价均分"
-          columns={3}
-          items={[
-            {
-              id: "product",
-              icon: "medal",
-              label: "产品评价",
-              help: "本页这些评价里，评了产品这一项的均分。",
-              value:
-                summary.product === null ? "—" : summary.product.toFixed(1),
-              tags: ["本页口径"],
-            },
-            {
-              id: "price",
-              icon: "credit-card",
-              label: "价格评价",
-              help: "本页这些评价里，评了价格这一项的均分。",
-              value: summary.price === null ? "—" : summary.price.toFixed(1),
-              tags: ["本页口径"],
-            },
-            {
-              id: "service",
-              icon: "star",
-              label: "服务评价",
-              help: "本页这些评价里，评了服务这一项的均分。",
-              value:
-                summary.service === null ? "—" : summary.service.toFixed(1),
-              tags: ["本页口径"],
-            },
-          ]}
-        />
-      }
-      table={
+    <ViewLayout className="w-full ">
+      <PageHeader
+        icon="star"
+        title="客户评价"
+        description="客户给产品、价格与服务打的分，以及他们留下的话。"
+      />
+      <MetricGrid
+        loading={loading}
+        aria-label="本页评价均分"
+        columns={3}
+        items={[
+          {
+            id: "product",
+            icon: "medal",
+            label: "产品评价",
+            help: "本页这些评价里，评了产品这一项的均分。",
+            value: summary.product === null ? "—" : summary.product.toFixed(1),
+            tags: ["本页口径"],
+          },
+          {
+            id: "price",
+            icon: "credit-card",
+            label: "价格评价",
+            help: "本页这些评价里，评了价格这一项的均分。",
+            value: summary.price === null ? "—" : summary.price.toFixed(1),
+            tags: ["本页口径"],
+          },
+          {
+            id: "service",
+            icon: "star",
+            label: "服务评价",
+            help: "本页这些评价里，评了服务这一项的均分。",
+            value: summary.service === null ? "—" : summary.service.toFixed(1),
+            tags: ["本页口径"],
+          },
+        ]}
+      />
+      <Stack gap="sm">
         <Section
           title="评价明细"
           icon="table"
@@ -292,7 +286,7 @@ export function ReviewsPage() {
             onPageChange={setPage}
           />
         </Section>
-      }
-    />
+      </Stack>
+    </ViewLayout>
   );
 }

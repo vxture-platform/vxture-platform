@@ -185,7 +185,7 @@ body {
 }
 .work-scope-panel {
   max-width: calc(100vw - var(--space-lg));
-  max-height: var(--radix-popover-content-available-height);
+  max-height: var(--available-height);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;

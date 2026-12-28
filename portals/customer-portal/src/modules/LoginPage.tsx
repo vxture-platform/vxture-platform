@@ -7,7 +7,7 @@
  * @date 2026-11-15
  */
 import type { CSSProperties } from "react";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import type { PortalBrand } from "../lib/contracts";
 import { BrandIdentity } from "./BrandIdentity";
 import { SpatialScene } from "./SpatialScene";
@@ -97,14 +97,15 @@ export function LoginPage({
             <span>机构统一身份认证</span>
             <span className="embodied-auth-code">SSO</span>
           </div>
-          <Button asChild size="lg" className="embodied-sign-in">
-            <a href={designPreview ? "/workspace" : "/auth/login"}>
-              <span>登录</span>
-              <span className="embodied-sign-in-arrow">
-                <Icon name="arrow-right" size="md" />
-              </span>
-            </a>
-          </Button>
+          <a
+            href={designPreview ? "/workspace" : "/auth/login"}
+            className={cn(buttonVariants({ size: "lg" }), "embodied-sign-in")}
+          >
+            <span>登录</span>
+            <span className="embodied-sign-in-arrow">
+              <Icon name="arrow-right" size="md" />
+            </span>
+          </a>
           <p className="embodied-access-note">
             <Icon name="lock" size="sm" />
             仅限本机构授权人员访问

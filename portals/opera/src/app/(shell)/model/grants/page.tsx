@@ -73,7 +73,7 @@ import {
   Badge,
   Banner,
   Button,
-  Combobox,
+  SearchSelect,
   DataTable,
   DialogForm,
   EmptyState,
@@ -86,13 +86,15 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   ViewHeader,
   useListPagination,
   useToast,
+  ViewLayout,
+  Stack,
+  buttonVariants,
 } from "@vxture/design-system";
 import { FIELD_LABEL_A11Y } from "@/lib/form-labels";
 import { DateCell } from "@/components/table/ConfigCells";
@@ -773,74 +775,77 @@ function ProductGrantsPageContent() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="list-checks"
-            title="模型授权"
-            description="产品持有哪些能力入口。授权命名的是入口而不是模型——改入口指向对调用方无感，正是入口存在的意义；产品能选的模型由它持有的入口推导出来，不在这里逐个发放。"
-            action={
-              /* **写入已移到「产品管理 · 权益配置」**（2026-08-16，E1）。授权主体是
+      <ViewLayout>
+        <ViewHeader
+          icon="list-checks"
+          title="模型授权"
+          description="产品持有哪些能力入口。授权命名的是入口而不是模型——改入口指向对调用方无感，正是入口存在的意义；产品能选的模型由它持有的入口推导出来，不在这里逐个发放。"
+          action={
+            /* **写入已移到「产品管理 · 权益配置」**（2026-08-16，E1）。授权主体是
                  产品（ADR-010），以入口为中心发授权等于从客体去挂主体；而且产品能不能
                  跑取决于模型路由与能力授权的**合集**，两者必须在同一处配。
                  本页保留的是**反向视图**——「这条入口被哪些产品持有」，那是下线一条
                  路由前必须看的方向，与发授权是两个不同的问题。 */
-              <Button variant="secondary" asChild>
+            <Link
+              href={`/product/entitlements${productCodeFilter ? `?productCode=${encodeURIComponent(productCodeFilter)}` : ""}`}
+              className={buttonVariants({ variant: "secondary" })}
+            >
+              <Icon name="arrow-right" size="sm" aria-hidden="true" />
+              去权益配置发授权
+            </Link>
+          }
+        />
+        <div className="flex flex-col gap-sm">
+          {endpointCodeFilter ? (
+            <Banner
+              tone="info"
+              title={`只显示持有 ${endpointCodeFilter} 的产品`}
+              action={
                 <Link
-                  href={`/product/entitlements${productCodeFilter ? `?productCode=${encodeURIComponent(productCodeFilter)}` : ""}`}
+                  href="/model/grants"
+                  className={buttonVariants({
+                    variant: "secondary",
+                    size: "sm",
+                  })}
                 >
-                  <Icon name="arrow-right" size="sm" aria-hidden="true" />
-                  去权益配置发授权
+                  {tShared("common.showAll")}
                 </Link>
-              </Button>
-            }
-          />
-        }
-        summary={
-          <div className="flex flex-col gap-sm">
-            {endpointCodeFilter ? (
-              <Banner
-                tone="info"
-                title={`只显示持有 ${endpointCodeFilter} 的产品`}
-                action={
-                  <Button asChild variant="secondary" size="sm">
-                    <Link href="/model/grants">
-                      {tShared("common.showAll")}
-                    </Link>
-                  </Button>
-                }
-              />
-            ) : null}
-            {productCodeFilter ? (
-              /* 深链进来的过滤必须说出来。否则看到的是一张短列表，而"短"与"这个
+              }
+            />
+          ) : null}
+          {productCodeFilter ? (
+            /* 深链进来的过滤必须说出来。否则看到的是一张短列表，而"短"与"这个
                  产品只有这么几条"在界面上长得一模一样。 */
-              <Banner
-                tone="info"
-                title={`只显示 ${productCodeFilter} 的模型授权`}
-                action={
-                  <Button asChild variant="secondary" size="sm">
-                    <Link href="/model/grants">
-                      {tShared("common.showAll")}
-                    </Link>
-                  </Button>
-                }
-              />
-            ) : null}
-            {expiredButActive.length > 0 ? (
-              /* 没有到期清扫任务，这是有意的：定时改写历史的作业会改掉它本该保全的
+            <Banner
+              tone="info"
+              title={`只显示 ${productCodeFilter} 的模型授权`}
+              action={
+                <Link
+                  href="/model/grants"
+                  className={buttonVariants({
+                    variant: "secondary",
+                    size: "sm",
+                  })}
+                >
+                  {tShared("common.showAll")}
+                </Link>
+              }
+            />
+          ) : null}
+          {expiredButActive.length > 0 ? (
+            /* 没有到期清扫任务，这是有意的：定时改写历史的作业会改掉它本该保全的
                  东西。到期在**读时**判定，所以「启用中但已过期」是一个真实存在、
                  且只有在这里说出来才看得见的状态。 */
-              <Banner
-                tone="warning"
-                title={`${expiredButActive.length} 条授权仍标着启用，但已经过期`}
-                description={`过期后不再放行，而 state 不会有人去翻——没有到期清扫任务（定时改写会改掉它本该保全的记录）。要么续期，要么停用：${expiredButActive
-                  .map((r) => `${r.productCode} → ${r.endpointCode}`)
-                  .join("、")}`}
-              />
-            ) : null}
-          </div>
-        }
-        filters={
+            <Banner
+              tone="warning"
+              title={`${expiredButActive.length} 条授权仍标着启用，但已经过期`}
+              description={`过期后不再放行，而 state 不会有人去翻——没有到期清扫任务（定时改写会改掉它本该保全的记录）。要么续期，要么停用：${expiredButActive
+                .map((r) => `${r.productCode} → ${r.endpointCode}`)
+                .join("、")}`}
+            />
+          ) : null}
+        </div>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -906,8 +911,6 @@ function ProductGrantsPageContent() {
               <option value="inactive">{tShared("actions.disable")}</option>
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={[
@@ -1019,8 +1022,8 @@ function ProductGrantsPageContent() {
             footer={pagination}
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {/* **只剩逐条精调**：新建移到「产品管理 · 权益配置」（E1）。这里能改的是应用
           范围、到期、原因这类细项——批量入口给的是「这个产品能走这些路由」的最常见
@@ -1052,7 +1055,7 @@ function ProductGrantsPageContent() {
             >
               {tShared("columns.product")}
             </FieldLabel>
-            <Combobox
+            <SearchSelect
               items={productItems}
               value={draft.productCode}
               onValueChange={(v) => setDraft({ ...draft, productCode: v })}
@@ -1074,7 +1077,7 @@ function ProductGrantsPageContent() {
             >
               能力入口
             </FieldLabel>
-            <Combobox
+            <SearchSelect
               items={endpointItems}
               value={draft.endpointCode}
               onValueChange={(v) => setDraft({ ...draft, endpointCode: v })}

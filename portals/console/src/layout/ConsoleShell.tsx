@@ -149,7 +149,7 @@ export function ConsoleShell({
   return (
     /* Radix 的 Tooltip.Root 没有 Provider 会直接抛错（整页崩），所以同 opera/admin
      * 一样挂在外壳上，全部页面共用一套延迟。 */
-    <TooltipProvider delayDuration={300}>
+    <TooltipProvider delay={300}>
       <ConsoleSessionProvider initialSession={initialSession ?? null}>
         <TenantProvider>
           <PortalEntryProvider>

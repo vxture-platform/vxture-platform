@@ -32,9 +32,10 @@ vi.mock("@vxture/design-system", () => ({
   Button: ({
     children,
     disabled,
-    asChild,
-  }: React.PropsWithChildren<{ disabled?: boolean; asChild?: boolean }>) =>
-    asChild ? children : React.createElement("button", { disabled }, children),
+  }: React.PropsWithChildren<{ disabled?: boolean }>) =>
+    React.createElement("button", { disabled }, children),
+  buttonVariants: () => "",
+  cn: (...classes: string[]) => classes.filter(Boolean).join(" "),
   Drawer: ({
     open,
     children,

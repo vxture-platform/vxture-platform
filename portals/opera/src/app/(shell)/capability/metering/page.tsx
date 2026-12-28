@@ -50,7 +50,6 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   SegmentedControl,
@@ -60,6 +59,8 @@ import {
   ViewHeader,
   ActionButton,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import {
@@ -412,68 +413,64 @@ function CapabilityMeteringContent() {
     );
 
   return (
-    <ListPageTemplate
-      header={
-        <ViewHeader
-          icon="gauge"
-          title="用量计量"
-          description="Runos 能力调用的用量汇总，七根聚合轴。在运行调用流之上求和——每一次调用的明细在「运行监控 · 调用日志」。只读：这里记的是调用事实，定价是 admin 商业层的事。"
-        />
-      }
-      summary={
-        <div className="flex flex-col gap-sm">
-          {truncated ? (
-            /* 最重要的一条横幅。截断后的合计看起来是个完整的数，没有任何东西提示
+    <ViewLayout>
+      <ViewHeader
+        icon="gauge"
+        title="用量计量"
+        description="Runos 能力调用的用量汇总，七根聚合轴。在运行调用流之上求和——每一次调用的明细在「运行监控 · 调用日志」。只读：这里记的是调用事实，定价是 admin 商业层的事。"
+      />
+      <div className="flex flex-col gap-sm">
+        {truncated ? (
+          /* 最重要的一条横幅。截断后的合计看起来是个完整的数，没有任何东西提示
                它不是——所以必须明说，而且下面的合计卡片会整体隐藏。 */
-            <Banner
-              tone="warning"
-              title={`上游按调用数倒序截断到 ${limit} 行，合计不可信`}
-              description="返回行数恰好等于上限，说明还有没取回的分组——此时任何总计都是少算的，所以这里不显示合计。要拿到完整数字：收窄窗口、加过滤条件，或把上限调高。"
-            />
-          ) : (
-            <MetricGrid
-              items={[
-                {
-                  id: "calls",
-                  label: "调用数",
-                  value: totals.calls.toLocaleString("zh-CN"),
-                  icon: "waveform",
-                },
-                {
-                  id: "allowed",
-                  label: "放行数",
-                  value: totals.allowed.toLocaleString("zh-CN"),
-                  icon: "shield-check",
-                  help: "通过裁决、真正跑起来的次数。调用数减放行数 = 被策略挡掉的。",
-                },
-                {
-                  id: "success",
-                  label: "成功数",
-                  value: totals.success.toLocaleString("zh-CN"),
-                  icon: "check",
-                  help: "成功率按「成功 / 放行」算，不按「成功 / 调用」——被裁决挡掉的那些从来没跑过，算进分母会把一次严格的策略读成一次故障。",
-                },
-                {
-                  id: "groups",
-                  label: "分组数",
-                  value: rows.length.toLocaleString("zh-CN"),
-                  icon: "rows",
-                },
-              ]}
-            />
-          )}
           <Banner
-            tone="info"
-            title={
-              page
-                ? `窗口 ${formatWindow(page.from, locale)} — ${formatWindow(page.to, locale)}（UTC）· 按${currentAxis.label}聚合`
-                : "读取中"
-            }
-            description={`${currentAxis.answers} 历史从 runos 首次部署起，不回填；没解析出维度的行归在可见的 none 分组里，所以七根轴的总数彼此相等。`}
+            tone="warning"
+            title={`上游按调用数倒序截断到 ${limit} 行，合计不可信`}
+            description="返回行数恰好等于上限，说明还有没取回的分组——此时任何总计都是少算的，所以这里不显示合计。要拿到完整数字：收窄窗口、加过滤条件，或把上限调高。"
           />
-        </div>
-      }
-      filters={
+        ) : (
+          <MetricGrid
+            items={[
+              {
+                id: "calls",
+                label: "调用数",
+                value: totals.calls.toLocaleString("zh-CN"),
+                icon: "waveform",
+              },
+              {
+                id: "allowed",
+                label: "放行数",
+                value: totals.allowed.toLocaleString("zh-CN"),
+                icon: "shield-check",
+                help: "通过裁决、真正跑起来的次数。调用数减放行数 = 被策略挡掉的。",
+              },
+              {
+                id: "success",
+                label: "成功数",
+                value: totals.success.toLocaleString("zh-CN"),
+                icon: "check",
+                help: "成功率按「成功 / 放行」算，不按「成功 / 调用」——被裁决挡掉的那些从来没跑过，算进分母会把一次严格的策略读成一次故障。",
+              },
+              {
+                id: "groups",
+                label: "分组数",
+                value: rows.length.toLocaleString("zh-CN"),
+                icon: "rows",
+              },
+            ]}
+          />
+        )}
+        <Banner
+          tone="info"
+          title={
+            page
+              ? `窗口 ${formatWindow(page.from, locale)} — ${formatWindow(page.to, locale)}（UTC）· 按${currentAxis.label}聚合`
+              : "读取中"
+          }
+          description={`${currentAxis.answers} 历史从 runos 首次部署起，不回填；没解析出维度的行归在可见的 none 分组里，所以七根轴的总数彼此相等。`}
+        />
+      </div>
+      <Stack gap="sm">
         <FilterBar
           view="list"
           onViewChange={() => {}}
@@ -590,8 +587,6 @@ function CapabilityMeteringContent() {
             ))}
           </NativeSelect>
         </FilterBar>
-      }
-      table={
         <DataTable
           labels={tableLabels}
           columns={[
@@ -715,8 +710,8 @@ function CapabilityMeteringContent() {
           }
           empty={emptyState}
         />
-      }
-    />
+      </Stack>
+    </ViewLayout>
   );
 }
 

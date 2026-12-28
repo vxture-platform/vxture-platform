@@ -51,13 +51,15 @@ export function HeaderCompactNav({ consoleHref }: { consoleHref: string }) {
   return (
     <div className="website-header-compact-nav">
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <ShellIconButton
-            icon="list"
-            label={t(open ? "nav.close" : "nav.open")}
-            iconClassName="size-5"
-          />
-        </PopoverTrigger>
+        <PopoverTrigger
+          render={
+            <ShellIconButton
+              icon="list"
+              label={t(open ? "nav.close" : "nav.open")}
+              iconClassName="size-5"
+            />
+          }
+        />
         <PopoverContent
           align="start"
           sideOffset={12}

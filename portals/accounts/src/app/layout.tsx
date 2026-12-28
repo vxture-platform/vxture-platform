@@ -15,12 +15,11 @@ import { headers } from "next/headers";
 import { LocaleSync } from "@/components/LocaleSync";
 import { NextIntlClientProvider } from "next-intl";
 import { accountsLocale, accountsMessages } from "@/lib/intl";
+import { BootSplash, ToastProvider } from "@vxture/design-system";
 import {
-  BootSplash,
-  ThemeProvider,
-  ToastProvider,
-  themeBootstrapScript,
-} from "@vxture/design-system";
+  PlatformPreferenceBootstrap,
+  PlatformPreferences,
+} from "@vxture/platform-browser/preferences";
 import "@vxture/design-system/styles/fonts.css";
 import "./globals.css";
 
@@ -43,23 +42,21 @@ export default async function RootLayout({
   return (
     <html lang={locale} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
+        <PlatformPreferenceBootstrap />
       </head>
       <body>
-        {/* 启动占位在 React 根**之外**：进了根就会被水合接管，跟其余组件一样
-            要等 JS，也就失去了填补空窗的意义。ThemeProvider 挂载后打上
-            html[data-app-ready]，CSS 随即把它隐藏。 */}
+        {/* Keep the splash visible until the portal has loaded its preferences. */}
         <BootSplash />
         <NextIntlClientProvider locale={locale} messages={messages}>
           <LocaleSync />
-          <ThemeProvider defaultMode="system" defaultDensity="default">
+          <PlatformPreferences defaultMode="system" defaultDensity="default">
             <ToastProvider
               regionLabel={messages.accountsForms.notifications}
               dismissLabel={messages.accountsForms.dismiss_notification}
             >
               {children}
             </ToastProvider>
-          </ThemeProvider>
+          </PlatformPreferences>
         </NextIntlClientProvider>
       </body>
     </html>

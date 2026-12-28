@@ -18,13 +18,14 @@ import {
   FieldLabel,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
   Textarea,
   useToast,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn, StatusBadgeTone } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
@@ -672,73 +673,68 @@ export function AccountsPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full "
-        header={
-          <PageHeader
-            icon="user"
-            eyebrow={pageCopy.eyebrow}
-            title={pageCopy.title}
-            description={pageCopy.description}
+      <ViewLayout className="w-full ">
+        <PageHeader
+          icon="user"
+          eyebrow={pageCopy.eyebrow}
+          title={pageCopy.title}
+          description={pageCopy.description}
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label={pageCopy.summaryAriaLabel}
+            items={[
+              {
+                id: "total",
+                help: "当前列表加载到的全部账号数，不区分状态。",
+                icon: "user",
+                label: "账号总数",
+                value: formatNumber(accounts.length),
+                tags: [`活跃 ${formatNumber(activeAccounts)}`],
+                // 身份类图标原本走 `--identity-icon` 修饰去色（gray-400）：这张卡是
+                // 基数不是状态，不该跟着染品牌色。neutral 是 DS 里表达"刻意去色"的档。
+                tone: "neutral",
+              },
+              {
+                id: "invited",
+                help: "已发出邀请但本人尚未激活的账号（状态 invited）。",
+                icon: "clock",
+                label: "待激活",
+                value: formatNumber(invitedAccounts),
+                tags: ["邀请中"],
+                tone: "warning",
+              },
+              {
+                id: "locked",
+                help: "因风控或连续登录失败被锁定的账号（状态 locked）。",
+                icon: "warning",
+                label: "已锁定",
+                value: formatNumber(lockedAccounts),
+                tags: ["临时锁定"],
+                tone: lockedAccounts ? "warning" : "success",
+              },
+              {
+                id: "disabled",
+                help: "被管理员停用、无法登录的账号（状态 disabled）。",
+                icon: "x",
+                label: "已停用",
+                value: formatNumber(disabledAccounts),
+                tags: ["长期未用"],
+                tone: disabledAccounts ? "danger" : "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label={pageCopy.summaryAriaLabel}
-              items={[
-                {
-                  id: "total",
-                  help: "当前列表加载到的全部账号数，不区分状态。",
-                  icon: "user",
-                  label: "账号总数",
-                  value: formatNumber(accounts.length),
-                  tags: [`活跃 ${formatNumber(activeAccounts)}`],
-                  // 身份类图标原本走 `--identity-icon` 修饰去色（gray-400）：这张卡是
-                  // 基数不是状态，不该跟着染品牌色。neutral 是 DS 里表达"刻意去色"的档。
-                  tone: "neutral",
-                },
-                {
-                  id: "invited",
-                  help: "已发出邀请但本人尚未激活的账号（状态 invited）。",
-                  icon: "clock",
-                  label: "待激活",
-                  value: formatNumber(invitedAccounts),
-                  tags: ["邀请中"],
-                  tone: "warning",
-                },
-                {
-                  id: "locked",
-                  help: "因风控或连续登录失败被锁定的账号（状态 locked）。",
-                  icon: "warning",
-                  label: "已锁定",
-                  value: formatNumber(lockedAccounts),
-                  tags: ["临时锁定"],
-                  tone: lockedAccounts ? "warning" : "success",
-                },
-                {
-                  id: "disabled",
-                  help: "被管理员停用、无法登录的账号（状态 disabled）。",
-                  icon: "x",
-                  label: "已停用",
-                  value: formatNumber(disabledAccounts),
-                  tags: ["长期未用"],
-                  tone: disabledAccounts ? "danger" : "success",
-                },
-              ]}
+          {accountsTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前账号列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标账号，请尝试缩小筛选范围（如按状态、权限等）重新查询。"
             />
-            {accountsTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前账号列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标账号，请尝试缩小筛选范围（如按状态、权限等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -831,8 +827,6 @@ export function AccountsPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        table={
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label={pageCopy.directoryAriaLabel}
@@ -874,8 +868,6 @@ export function AccountsPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={Math.min(currentPage, pageCount)}
             pageCount={pageCount}
@@ -886,8 +878,8 @@ export function AccountsPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
       {pendingAction && actionCopy ? (
         <DialogForm
           open

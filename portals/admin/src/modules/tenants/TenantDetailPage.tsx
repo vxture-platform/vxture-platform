@@ -25,7 +25,6 @@ import {
   DataTable,
   DestructiveButton,
   DetailList,
-  DetailPageTemplate,
   DetailRow,
   DialogForm,
   EmptyState,
@@ -50,6 +49,7 @@ import {
   TabsTrigger,
   useToast,
   ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { DataTableColumn, IconName } from "@vxture/design-system";
 import {
@@ -81,7 +81,7 @@ import {
 import { SUBSCRIPTION_OPERATION_TONE } from "@/modules/shared/status-tone";
 import { DetailSectionHeading } from "@/modules/shared/DetailSectionHeading";
 import { isStepUpCancelled, useStepUp } from "@/providers/StepUpProvider";
-import tenantDefaultLogo from "@vxture/design-system/assets/icons/tenant-default.png";
+import tenantDefaultLogo from "@vxture/design-system/assets/identity/tenant/default.png";
 import { resolveIpLocation } from "@/shared/ip-location";
 import {
   auditResultLabel,
@@ -429,12 +429,13 @@ function TenantInfoTab({
                     禁用态用 Button 不用 Link：禁用的链接不是一回事，点下去照跳。 */}
                 {verificationReviewState ===
                 "hidden" ? null : verificationReviewState === "enabled" ? (
-                  <Button asChild variant="outline">
-                    <Link href={reviewHref}>
-                      <Icon name="medal" size="xs" fallback="placeholder" />
-                      <span>认证审核</span>
-                    </Link>
-                  </Button>
+                  <Link
+                    href={reviewHref}
+                    className={buttonVariants({ variant: "outline" })}
+                  >
+                    <Icon name="medal" size="xs" fallback="placeholder" />
+                    <span>认证审核</span>
+                  </Link>
                 ) : (
                   <Button
                     variant="outline"
@@ -1149,10 +1150,7 @@ function TenantMembersTab({ tenantId }: { tenantId: string }) {
   };
 
   return (
-    /* `gap-sm`，不是 `gap-0`（owner 2026-09-21：筛选框与表格线挨上了）。
-       节奏取自 DS `ListPageTemplate`：筛选行 / 批量条 / 表格是**同一个板块的
-       三段**，之间收紧到 `gap-sm`；板块与板块之间才是 `gap-xl`。这一段在 tab
-       里手搓，没走模板，于是把这档间距漏了。 */
+    /* Keep the filter bar, bulk actions and table visually grouped inside the tab. */
     <div className="grid min-w-0 gap-sm">
       {/* 走 DS FilterBar 而不是手搓一排（owner 2026-09-21：搜索/筛选字号偏大）。
           根因不是没引用 token：DS 的 Input / NativeSelect 默认
@@ -1498,13 +1496,12 @@ function TenantSubscriptionCard({
         <DetailList>
           <DetailRow label="订单号">
             {subscription.orderNo ? (
-              <Button asChild variant="ghost" size="sm">
-                <Link
-                  href={`/orders/${encodeURIComponent(subscription.orderNo)}`}
-                >
-                  {subscription.orderNo}
-                </Link>
-              </Button>
+              <Link
+                href={`/orders/${encodeURIComponent(subscription.orderNo)}`}
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+              >
+                {subscription.orderNo}
+              </Link>
             ) : (
               /* 读不到显示「—」不显示 0，也不编一个假单号。 */
               "—"
@@ -2117,262 +2114,256 @@ export function TenantDetailPage({ tenantId }: { tenantId: string }) {
   }
 
   return (
-    <DetailPageTemplate
-      className="w-full "
-      header={
-        <>
-          <Link
-            className="inline-flex min-h-icon-xl w-fit items-center gap-xs text-body-small font-extrabold text-primary-text no-underline"
-            href="/tenants"
-          >
-            <Icon name="arrow-left" size="xs" fallback="placeholder" />
-            返回租户列表
-          </Link>
+    <ViewLayout className="w-full ">
+      <>
+        <Link
+          className="inline-flex min-h-icon-xl w-fit items-center gap-xs text-body-small font-extrabold text-primary-text no-underline"
+          href="/tenants"
+        >
+          <Icon name="arrow-left" size="xs" fallback="placeholder" />
+          返回租户列表
+        </Link>
 
-          {/* 概要卡：托起的面板 + 顶缘语气色条 + 右上角折叠钮。折叠态只收掉
+        {/* 概要卡：托起的面板 + 顶缘语气色条 + 右上角折叠钮。折叠态只收掉
               留白与读数列，身份行仍在——收起后要还能看出这是谁。 */}
-          <section
-            className={`relative grid min-w-0 rounded-xl border-t-2 border-primary/30 bg-card/60 px-xl ${
-              summaryExpanded ? "gap-lg py-xl" : "gap-0 py-sm"
-            }`}
-            aria-label={`${tenant.tenantName} 标题概要`}
+        <section
+          className={`relative grid min-w-0 rounded-xl border-t-2 border-primary/30 bg-card/60 px-xl ${
+            summaryExpanded ? "gap-lg py-xl" : "gap-0 py-sm"
+          }`}
+          aria-label={`${tenant.tenantName} 标题概要`}
+        >
+          <Button
+            className="absolute top-sm right-sm z-[1]"
+            variant="ghost"
+            size="icon-md"
+            aria-expanded={summaryExpanded}
+            aria-label={summaryExpanded ? "收起标题概要" : "展开标题概要"}
+            title={summaryExpanded ? "收起标题概要" : "展开标题概要"}
+            onClick={() => setSummaryExpanded((expanded) => !expanded)}
           >
-            <Button
-              className="absolute top-sm right-sm z-[1]"
-              variant="ghost"
-              size="icon-md"
-              aria-expanded={summaryExpanded}
-              aria-label={summaryExpanded ? "收起标题概要" : "展开标题概要"}
-              title={summaryExpanded ? "收起标题概要" : "展开标题概要"}
-              onClick={() => setSummaryExpanded((expanded) => !expanded)}
-            >
-              <Icon
-                name={summaryExpanded ? "chevron-up" : "chevron-down"}
-                size="xs"
-                fallback="chevron-down"
-              />
-            </Button>
+            <Icon
+              name={summaryExpanded ? "chevron-up" : "chevron-down"}
+              size="xs"
+              fallback="chevron-down"
+            />
+          </Button>
 
-            <header
+          <header
+            className={
+              summaryExpanded
+                ? "grid min-w-0 grid-cols-1 gap-xl xl:grid-cols-3 xl:[&>section:not(:last-child)]:border-r xl:[&>section:not(:last-child)]:border-dashed xl:[&>section:not(:last-child)]:border-primary/15 xl:[&>section:not(:last-child)]:pr-lg"
+                : "grid min-w-0 grid-cols-1 pr-3xl"
+            }
+          >
+            <section
               className={
                 summaryExpanded
-                  ? "grid min-w-0 grid-cols-1 gap-xl xl:grid-cols-3 xl:[&>section:not(:last-child)]:border-r xl:[&>section:not(:last-child)]:border-dashed xl:[&>section:not(:last-child)]:border-primary/15 xl:[&>section:not(:last-child)]:pr-lg"
-                  : "grid min-w-0 grid-cols-1 pr-3xl"
+                  ? "flex min-w-0 items-start gap-xl"
+                  : "flex min-w-0 items-center gap-sm"
               }
+              aria-label="租户概要"
             >
-              <section
-                className={
-                  summaryExpanded
-                    ? "flex min-w-0 items-start gap-xl"
-                    : "flex min-w-0 items-center gap-sm"
-                }
-                aria-label="租户概要"
-              >
-                {/* 区域 1：租户自己的标识，不是默认 icon（owner 2026-09-21）。
+              {/* 区域 1：租户自己的标识，不是默认 icon（owner 2026-09-21）。
                     展开大图 + 底下一条浅淡的「重置为默认」，收起只留小图。
                     icon 降为 Avatar 的 fallback——它本来就只是 logo 的回落。 */}
-                <div
+              <div
+                className={
+                  summaryExpanded
+                    ? "grid shrink-0 justify-items-center gap-2xs"
+                    : "grid shrink-0"
+                }
+              >
+                <Avatar
+                  key={tenant.logoHash ?? "__default__"}
                   className={
                     summaryExpanded
-                      ? "grid shrink-0 justify-items-center gap-2xs"
-                      : "grid shrink-0"
+                      ? "size-media-md rounded-md"
+                      : "size-icon-lg rounded-md"
                   }
                 >
-                  <Avatar
-                    key={tenant.logoHash ?? "__default__"}
-                    className={
-                      summaryExpanded
-                        ? "size-media-md rounded-md"
-                        : "size-icon-lg rounded-md"
+                  <AvatarImage
+                    src={
+                      tenant.logoHash
+                        ? tenantLogoUrl(tenant.id, tenant.logoHash)
+                        : tenantDefaultLogo.src
                     }
+                    alt={tenant.tenantName}
+                    className="rounded-md object-cover"
+                  />
+                  <AvatarFallback
+                    delay={0}
+                    className="rounded-md bg-accent text-muted-foreground"
+                    aria-label={tenant.tenantName}
                   >
-                    <AvatarImage
-                      src={
-                        tenant.logoHash
-                          ? tenantLogoUrl(tenant.id, tenant.logoHash)
-                          : tenantDefaultLogo.src
+                    <Icon
+                      name={
+                        tenant.tenantType === "company"
+                          ? "buildings"
+                          : "building-office"
                       }
-                      alt={tenant.tenantName}
-                      className="rounded-md object-cover"
+                      size={summaryExpanded ? "md" : "sm"}
+                      fallback="placeholder"
                     />
-                    <AvatarFallback
-                      delayMs={0}
-                      className="rounded-md bg-accent text-muted-foreground"
-                      aria-label={tenant.tenantName}
-                    >
-                      <Icon
-                        name={
-                          tenant.tenantType === "company"
-                            ? "buildings"
-                            : "building-office"
-                        }
-                        size={summaryExpanded ? "md" : "sm"}
-                        fallback="placeholder"
-                      />
-                    </AvatarFallback>
-                  </Avatar>
-                  {summaryExpanded ? (
-                    /* 浅淡模式（owner）：ghost + 弱化色。仍然是 DestructiveButton——
+                  </AvatarFallback>
+                </Avatar>
+                {summaryExpanded ? (
+                  /* 浅淡模式（owner）：ghost + 弱化色。仍然是 DestructiveButton——
                        重置是不可撤回的删除，确认框不能因为样式变淡就省掉。 */
-                    <DestructiveButton
-                      /* 浅淡靠 className：本件没有 variant（查过 design-ui 的 props）——
+                  <DestructiveButton
+                    /* 浅淡靠 className：本件没有 variant（查过 design-ui 的 props）——
                          破坏性动作不该有「换个温和变体」这种选项，那是件的态度。 */
-                      className="text-body-small font-normal"
-                      size="sm"
-                      disabled={resettingLogo || !tenant.logoHash}
-                      confirm={withLabels({
-                        verb: "重置",
-                        target: `租户「${tenant.tenantName}」的标识`,
-                        consequence:
-                          "删除租户上传的标识、回落平台默认图，原图不留存、不可撤回。若二次验证仍在有效期内，确认后将直接执行、不再要求验证码。",
-                        onConfirm: handleResetLogo,
-                      })}
-                    >
-                      重置为默认
-                    </DestructiveButton>
-                  ) : null}
-                </div>
-                <div
-                  className={
-                    summaryExpanded
-                      ? "grid min-w-0 gap-2xs"
-                      : "flex min-w-0 items-center gap-sm"
-                  }
-                >
-                  {/* 复制钮平时隐形、悬停或聚焦时显形——`group` 挂在这一行上，
+                    className="text-body-small font-normal"
+                    size="sm"
+                    disabled={resettingLogo || !tenant.logoHash}
+                    confirm={withLabels({
+                      verb: "重置",
+                      target: `租户「${tenant.tenantName}」的标识`,
+                      consequence:
+                        "删除租户上传的标识、回落平台默认图，原图不留存、不可撤回。若二次验证仍在有效期内，确认后将直接执行、不再要求验证码。",
+                      onConfirm: handleResetLogo,
+                    })}
+                  >
+                    重置为默认
+                  </DestructiveButton>
+                ) : null}
+              </div>
+              <div
+                className={
+                  summaryExpanded
+                    ? "grid min-w-0 gap-2xs"
+                    : "flex min-w-0 items-center gap-sm"
+                }
+              >
+                {/* 复制钮平时隐形、悬停或聚焦时显形——`group` 挂在这一行上，
                       不能挂到外层，否则整块任意位置悬停都会把它唤出来。 */}
-                  <div className="group flex min-w-0 items-center gap-xs">
-                    <h2
-                      className={`min-w-0 truncate font-semibold text-foreground ${
-                        summaryExpanded ? "text-heading-1" : "text-heading-2"
-                      }`}
-                    >
-                      {/* 全称（owner 2026-09-21）。简称在「基础资料」里单列一格；
-                          这里是管理平台的身份行，要能拿去对合同与发票。 */}
-                      {tenant.tenantName}
-                    </h2>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                      aria-label="复制租户名称"
-                      title="复制租户名称"
-                      onClick={() => void handleCopyText(tenant.tenantName)}
-                    >
-                      <Icon name="copy" size="xs" fallback="placeholder" />
-                    </Button>
-                    {/* 类型跟在名字后面（owner）：它是这个主体是什么，不是它处于
-                        什么状态——所以不进下面那一排 StatusBadge。素 Badge 同行业那一条。 */}
-                    <Badge variant="outline" className="shrink-0">
-                      {typeLabel(tenant.tenantType)}
-                    </Badge>
-                  </div>
-                  <div className="group flex min-w-0 shrink-0 items-center gap-xs">
-                    <p className="m-0 min-w-0 truncate text-body-small font-extrabold text-muted-foreground">
-                      {formatPrincipalNoOr(tenant.tenantCode, "tenant", "—")}
-                    </p>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                      aria-label="复制租户代码"
-                      title="复制租户代码"
-                      onClick={() =>
-                        void handleCopyText(
-                          formatPrincipalNoOr(tenant.tenantCode, "tenant", "—"),
-                        )
-                      }
-                    >
-                      <Icon name="copy" size="xs" fallback="placeholder" />
-                    </Button>
-                  </div>
-                  <div
-                    className={`flex items-center gap-xs ${
-                      summaryExpanded ? "flex-wrap" : "flex-nowrap"
+                <div className="group flex min-w-0 items-center gap-xs">
+                  <h2
+                    className={`min-w-0 truncate font-semibold text-foreground ${
+                      summaryExpanded ? "text-heading-1" : "text-heading-2"
                     }`}
                   >
-                    <StatusBadge tone={TENANT_STATUS_TONE[tenant.status]}>
-                      {statusLabel(tenant.status)}
-                    </StatusBadge>
-                    <StatusBadge
-                      tone={VERIFICATION_TONE[tenant.verifiedStatus]}
-                    >
-                      {verifiedLabel(tenant.verifiedStatus)}
-                    </StatusBadge>
-                    {/* owner 的行 3 只列了租户状态与认证状态。风险标不删，改成
+                    {/* 全称（owner 2026-09-21）。简称在「基础资料」里单列一格；
+                          这里是管理平台的身份行，要能拿去对合同与发票。 */}
+                    {tenant.tenantName}
+                  </h2>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                    aria-label="复制租户名称"
+                    title="复制租户名称"
+                    onClick={() => void handleCopyText(tenant.tenantName)}
+                  >
+                    <Icon name="copy" size="xs" fallback="placeholder" />
+                  </Button>
+                  {/* 类型跟在名字后面（owner）：它是这个主体是什么，不是它处于
+                        什么状态——所以不进下面那一排 StatusBadge。素 Badge 同行业那一条。 */}
+                  <Badge variant="outline" className="shrink-0">
+                    {typeLabel(tenant.tenantType)}
+                  </Badge>
+                </div>
+                <div className="group flex min-w-0 shrink-0 items-center gap-xs">
+                  <p className="m-0 min-w-0 truncate text-body-small font-extrabold text-muted-foreground">
+                    {formatPrincipalNoOr(tenant.tenantCode, "tenant", "—")}
+                  </p>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                    aria-label="复制租户代码"
+                    title="复制租户代码"
+                    onClick={() =>
+                      void handleCopyText(
+                        formatPrincipalNoOr(tenant.tenantCode, "tenant", "—"),
+                      )
+                    }
+                  >
+                    <Icon name="copy" size="xs" fallback="placeholder" />
+                  </Button>
+                </div>
+                <div
+                  className={`flex items-center gap-xs ${
+                    summaryExpanded ? "flex-wrap" : "flex-nowrap"
+                  }`}
+                >
+                  <StatusBadge tone={TENANT_STATUS_TONE[tenant.status]}>
+                    {statusLabel(tenant.status)}
+                  </StatusBadge>
+                  <StatusBadge tone={VERIFICATION_TONE[tenant.verifiedStatus]}>
+                    {verifiedLabel(tenant.verifiedStatus)}
+                  </StatusBadge>
+                  {/* owner 的行 3 只列了租户状态与认证状态。风险标不删，改成
                         **非正常才出现**：一枚写着「正常」的标是噪音，而非正常那一枚
                         正是这张卡最该一眼看到的东西。 */}
-                    {normalizeTenantRiskLevel(tenant.riskLevel) !== "normal" ? (
-                      <StatusBadge
-                        tone={
-                          TENANT_RISK_TONE[
-                            normalizeTenantRiskLevel(tenant.riskLevel)
-                          ]
-                        }
-                      >
-                        {riskLabel(tenant.riskLevel)}
-                      </StatusBadge>
-                    ) : null}
-                  </div>
+                  {normalizeTenantRiskLevel(tenant.riskLevel) !== "normal" ? (
+                    <StatusBadge
+                      tone={
+                        TENANT_RISK_TONE[
+                          normalizeTenantRiskLevel(tenant.riskLevel)
+                        ]
+                      }
+                    >
+                      {riskLabel(tenant.riskLevel)}
+                    </StatusBadge>
+                  ) : null}
                 </div>
-              </section>
+              </div>
+            </section>
 
-              {summaryExpanded ? (
-                <>
-                  <section
-                    className="grid min-w-0 content-center gap-md"
-                    aria-label="成员和订阅概要"
-                  >
-                    <TenantKeyMetric
-                      label="用户数量"
-                      value={formatNumber(tenant.memberCount)}
-                      tags={[
-                        `活跃 ${formatNumber(tenant.activeMemberCount)}`,
-                        `管理员 ${formatNumber(tenant.adminCount)}`,
-                      ]}
-                    />
-                    <TenantKeyMetric
-                      label="订阅产品"
-                      value={formatNumber(tenant.subscriptionCount)}
-                      tag={`产品 ${formatNumber(tenant.productCount)} 个`}
-                    />
-                  </section>
+            {summaryExpanded ? (
+              <>
+                <section
+                  className="grid min-w-0 content-center gap-md"
+                  aria-label="成员和订阅概要"
+                >
+                  <TenantKeyMetric
+                    label="用户数量"
+                    value={formatNumber(tenant.memberCount)}
+                    tags={[
+                      `活跃 ${formatNumber(tenant.activeMemberCount)}`,
+                      `管理员 ${formatNumber(tenant.adminCount)}`,
+                    ]}
+                  />
+                  <TenantKeyMetric
+                    label="订阅产品"
+                    value={formatNumber(tenant.subscriptionCount)}
+                    tag={`产品 ${formatNumber(tenant.productCount)} 个`}
+                  />
+                </section>
 
-                  {/* 「配额消耗 N token」那格 2026-08-30 拆了：token 用量在 Atlas，
+                {/* 「配额消耗 N token」那格 2026-08-30 拆了：token 用量在 Atlas，
                       平台库没有，原来那格永远是 0。换成未结工单——support.tickets
                       真有的数。 */}
-                  <section
-                    className="grid min-w-0 content-center gap-md"
-                    aria-label="收入和工单概要"
-                  >
-                    <TenantKeyMetric
-                      label="本月收入"
-                      value={formatMoney(tenant.monthlyRevenue)}
-                      tag={`累计 ${formatMoney(tenant.totalRevenue)}`}
-                    />
-                    {/* 最近活跃只在真有会话记录时挂标；null 就不挂，不用占位词冒充。 */}
-                    {/* 「未结 / 总计」而不是只给未结（owner 2026-09-21）：只看未结
+                <section
+                  className="grid min-w-0 content-center gap-md"
+                  aria-label="收入和工单概要"
+                >
+                  <TenantKeyMetric
+                    label="本月收入"
+                    value={formatMoney(tenant.monthlyRevenue)}
+                    tag={`累计 ${formatMoney(tenant.totalRevenue)}`}
+                  />
+                  {/* 最近活跃只在真有会话记录时挂标；null 就不挂，不用占位词冒充。 */}
+                  {/* 「未结 / 总计」而不是只给未结（owner 2026-09-21）：只看未结
                         不知道分母，3 张未结在总共 5 张和总共 500 张里是两回事。 */}
-                    <TenantKeyMetric
-                      label="工单数量"
-                      value={`${formatNumber(tenant.ticketOpenCount)} / ${formatNumber(tenant.ticketTotalCount)}`}
-                      tags={[
-                        "未结 / 总计",
-                        ...(tenant.lastActiveAt
-                          ? [
-                              `最近活跃 ${formatDate(tenant.lastActiveAt, locale)}`,
-                            ]
-                          : []),
-                      ]}
-                    />
-                  </section>
-                </>
-              ) : null}
-            </header>
-          </section>
-        </>
-      }
-    >
+                  <TenantKeyMetric
+                    label="工单数量"
+                    value={`${formatNumber(tenant.ticketOpenCount)} / ${formatNumber(tenant.ticketTotalCount)}`}
+                    tags={[
+                      "未结 / 总计",
+                      ...(tenant.lastActiveAt
+                        ? [
+                            `最近活跃 ${formatDate(tenant.lastActiveAt, locale)}`,
+                          ]
+                        : []),
+                    ]}
+                  />
+                </section>
+              </>
+            ) : null}
+          </header>
+        </section>
+      </>
       <section
         className="grid min-w-0"
         aria-label={`${tenant.tenantName} 管理详情`}
@@ -2490,6 +2481,6 @@ export function TenantDetailPage({ tenantId }: { tenantId: string }) {
           </TabsContent>
         </Tabs>
       </section>
-    </DetailPageTemplate>
+    </ViewLayout>
   );
 }

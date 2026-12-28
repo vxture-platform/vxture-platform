@@ -285,7 +285,7 @@ body {
   color: var(--muted-foreground);
   box-shadow: none;
 }
-.accounts-login-tabs [role="tab"][data-state="active"] {
+.accounts-login-tabs [role="tab"][aria-selected="true"] {
   border-bottom-color: var(--primary);
   color: var(--primary);
   background: transparent;

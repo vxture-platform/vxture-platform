@@ -19,11 +19,12 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import {} from "@vxture-platform/shared";
@@ -512,86 +513,81 @@ export function OrdersPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full "
-        header={
-          <PageHeader
-            icon="table"
-            eyebrow="订阅交易"
-            title="订单管理"
-            description="运营侧查看租户订阅订单、账单和收款状态，支撑续期确认、异常处理和财务对账。"
+      <ViewLayout className="w-full ">
+        <PageHeader
+          icon="table"
+          eyebrow="订阅交易"
+          title="订单管理"
+          description="运营侧查看租户订阅订单、账单和收款状态，支撑续期确认、异常处理和财务对账。"
+        />
+        <>
+          <MetricGrid
+            loading={loading}
+            aria-label="订单管理统计"
+            items={[
+              {
+                id: "total",
+                help: "当前筛选条件下的订单条数。",
+                icon: "table",
+                label: "订单总数",
+                value: formatNumber(orders.length),
+                tags: [`筛选 ${formatNumber(filteredOrders.length)}`],
+              },
+              {
+                id: "pending",
+                help: "待处理订单：待确认与待核验。",
+                icon: "clock",
+                label: tShared("status.generic.pending"),
+                value: formatNumber(pendingCount),
+                tags: [
+                  `待复核 ${formatNumber(orders.filter((item) => item.orderStatus === "pending_verify").length)}`,
+                ],
+                tone: pendingCount ? "warning" : "success",
+              },
+              {
+                id: "confirmed-amount",
+                help: "已确认订单的已收金额合计。",
+                icon: "chart-bar",
+                label: "已确认金额",
+                value: formatCurrency(confirmedAmount, "CNY"),
+                tags: ["运营口径"],
+                tone: "success",
+              },
+              {
+                id: "abnormal",
+                help: "需要干预的订单合计：逾期、异常、已付未开通、部分待处理。",
+                icon: "warning",
+                label: "异常逾期",
+                value: formatNumber(
+                  overdueCount + abnormalCount + attentionCount,
+                ),
+                tags: [
+                  `异常 ${formatNumber(abnormalCount)}`,
+                  `付未开通/挂账 ${formatNumber(attentionCount)}`,
+                ],
+                tone:
+                  overdueCount || abnormalCount || attentionCount
+                    ? "danger"
+                    : "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            <MetricGrid
-              loading={loading}
-              aria-label="订单管理统计"
-              items={[
-                {
-                  id: "total",
-                  help: "当前筛选条件下的订单条数。",
-                  icon: "table",
-                  label: "订单总数",
-                  value: formatNumber(orders.length),
-                  tags: [`筛选 ${formatNumber(filteredOrders.length)}`],
-                },
-                {
-                  id: "pending",
-                  help: "待处理订单：待确认与待核验。",
-                  icon: "clock",
-                  label: tShared("status.generic.pending"),
-                  value: formatNumber(pendingCount),
-                  tags: [
-                    `待复核 ${formatNumber(orders.filter((item) => item.orderStatus === "pending_verify").length)}`,
-                  ],
-                  tone: pendingCount ? "warning" : "success",
-                },
-                {
-                  id: "confirmed-amount",
-                  help: "已确认订单的已收金额合计。",
-                  icon: "chart-bar",
-                  label: "已确认金额",
-                  value: formatCurrency(confirmedAmount, "CNY"),
-                  tags: ["运营口径"],
-                  tone: "success",
-                },
-                {
-                  id: "abnormal",
-                  help: "需要干预的订单合计：逾期、异常、已付未开通、部分待处理。",
-                  icon: "warning",
-                  label: "异常逾期",
-                  value: formatNumber(
-                    overdueCount + abnormalCount + attentionCount,
-                  ),
-                  tags: [
-                    `异常 ${formatNumber(abnormalCount)}`,
-                    `付未开通/挂账 ${formatNumber(attentionCount)}`,
-                  ],
-                  tone:
-                    overdueCount || abnormalCount || attentionCount
-                      ? "danger"
-                      : "success",
-                },
-              ]}
+
+          {operationFeedback ? (
+            <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
+              {operationFeedback}
+            </div>
+          ) : null}
+
+          {ordersTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前订单列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标订单，请尝试缩小筛选范围（如按状态、支付方式等）重新查询。"
             />
-
-            {operationFeedback ? (
-              <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
-                {operationFeedback}
-              </div>
-            ) : null}
-
-            {ordersTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前订单列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标订单，请尝试缩小筛选范围（如按状态、支付方式等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -721,9 +717,7 @@ export function OrdersPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        bulkBar={
-          selectedOrderIds.size > 0 ? (
+          {selectedOrderIds.size > 0 ? (
             <BulkActionBar
               count={selectedOrderIds.size}
               actions={[
@@ -745,9 +739,7 @@ export function OrdersPage() {
               ]}
               onClear={clearOrderSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="订单清单"
@@ -788,8 +780,6 @@ export function OrdersPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -800,8 +790,8 @@ export function OrdersPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
       {paymentTarget ? (
         <OrderOfflinePaymentDialog
           order={paymentTarget}

@@ -15,7 +15,7 @@
  */
 
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import {
   solutionSectionId,
@@ -99,23 +99,26 @@ export default function SolutionIndustrySection({
           </div>
 
           <div className="mt-9 flex flex-wrap items-center gap-4">
-            <Button asChild size="lg" className="px-5 hover:bg-vx-brand-500">
-              <Link href={`/solutions/${industry.slug}`}>
-                {t("ui.viewDetails")}
-              </Link>
-            </Button>
-            {/* 方案咨询统一落到 /contact —— 按钮之间互相跳转没有意义。 */}
-            <Button
-              asChild
-              variant="outline"
-              size="lg"
-              className="vx-solutions-accent-edge px-5"
+            <Link
+              href={`/solutions/${industry.slug}`}
+              className={cn(
+                buttonVariants({ size: "lg" }),
+                "px-5 hover:bg-vx-brand-500",
+              )}
             >
-              <Link href="/contact">
-                {t("ui.consult")}
-                <Icon name="arrow-right" className="h-4 w-4" />
-              </Link>
-            </Button>
+              {t("ui.viewDetails")}
+            </Link>
+            {/* 方案咨询统一落到 /contact —— 按钮之间互相跳转没有意义。 */}
+            <Link
+              href="/contact"
+              className={cn(
+                buttonVariants({ variant: "outline", size: "lg" }),
+                "vx-solutions-accent-edge px-5",
+              )}
+            >
+              {t("ui.consult")}
+              <Icon name="arrow-right" className="h-4 w-4" />
+            </Link>
           </div>
         </div>
 

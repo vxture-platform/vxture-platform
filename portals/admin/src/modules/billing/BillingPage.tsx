@@ -19,11 +19,12 @@ import {
   EmptyState,
   FilterBar,
   Input,
-  ListPageTemplate,
   MetricGrid,
   NativeSelect,
   StatusBadge,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import type { DataTableColumn } from "@vxture/design-system";
 import { type StatusTone } from "@vxture-platform/shared";
@@ -678,86 +679,81 @@ export function BillingPage() {
 
   return (
     <>
-      <ListPageTemplate
-        className="w-full vx-billing-page"
-        header={
-          <PageHeader
-            icon="key"
-            eyebrow="财务结算"
-            title="账单中心"
-            description="运营侧查看租户账单、收款进度和线下发票处理结果；当前仅支持人工同步登记，不调用在线开票接口。"
+      <ViewLayout className="w-full vx-billing-page">
+        <PageHeader
+          icon="key"
+          eyebrow="财务结算"
+          title="账单中心"
+          description="运营侧查看租户账单、收款进度和线下发票处理结果；当前仅支持人工同步登记，不调用在线开票接口。"
+        />
+        <>
+          {" "}
+          <MetricGrid
+            loading={loading}
+            aria-label="账单中心统计"
+            items={[
+              {
+                id: "total",
+                help: "当前筛选条件下的账单条数。",
+                icon: "key",
+                label: "账单总数",
+                value: formatNumber(bills.length),
+                tags: [
+                  `筛选 ${formatNumber(filteredBills.length)}`,
+                  `异常 ${formatNumber(exceptionCount)}`,
+                ],
+              },
+              {
+                id: "pending",
+                help: "未结清账单：未支付、支付中、部分支付、已逾期。",
+                icon: "clock",
+                label: tShared("status.generic.awaitingPayment"),
+                value: formatNumber(pendingCount),
+                tags: [
+                  `逾期 ${formatNumber(bills.filter((item) => item.billStatus === "overdue").length)}`,
+                ],
+                tone: pendingCount ? "warning" : "success",
+              },
+              {
+                id: "receivable",
+                help: "全部账单应收金额合计。",
+                icon: "chart-bar",
+                label: "应收金额",
+                value: formatCurrency(receivableAmount, "CNY"),
+                tags: [
+                  `已收 ${formatCurrency(paidAmount, "CNY")}`,
+                  `减免 ${formatCurrency(discountedAmount, "CNY")}`,
+                ],
+                tone: "success",
+              },
+              {
+                id: "invoiced",
+                help: "全部账单已开票金额合计，与应收的差额即待开票部分。",
+                icon: "table",
+                label: "开票进度",
+                value: formatCurrency(invoicedAmount, "CNY"),
+                tags: [
+                  `待处理 ${formatNumber(invoicePendingCount)}`,
+                  `调整 ${formatNumber(exceptionBillCount)}`,
+                ],
+                tone: invoicePendingCount ? "warning" : "success",
+              },
+            ]}
           />
-        }
-        summary={
-          <>
-            {" "}
-            <MetricGrid
-              loading={loading}
-              aria-label="账单中心统计"
-              items={[
-                {
-                  id: "total",
-                  help: "当前筛选条件下的账单条数。",
-                  icon: "key",
-                  label: "账单总数",
-                  value: formatNumber(bills.length),
-                  tags: [
-                    `筛选 ${formatNumber(filteredBills.length)}`,
-                    `异常 ${formatNumber(exceptionCount)}`,
-                  ],
-                },
-                {
-                  id: "pending",
-                  help: "未结清账单：未支付、支付中、部分支付、已逾期。",
-                  icon: "clock",
-                  label: tShared("status.generic.awaitingPayment"),
-                  value: formatNumber(pendingCount),
-                  tags: [
-                    `逾期 ${formatNumber(bills.filter((item) => item.billStatus === "overdue").length)}`,
-                  ],
-                  tone: pendingCount ? "warning" : "success",
-                },
-                {
-                  id: "receivable",
-                  help: "全部账单应收金额合计。",
-                  icon: "chart-bar",
-                  label: "应收金额",
-                  value: formatCurrency(receivableAmount, "CNY"),
-                  tags: [
-                    `已收 ${formatCurrency(paidAmount, "CNY")}`,
-                    `减免 ${formatCurrency(discountedAmount, "CNY")}`,
-                  ],
-                  tone: "success",
-                },
-                {
-                  id: "invoiced",
-                  help: "全部账单已开票金额合计，与应收的差额即待开票部分。",
-                  icon: "table",
-                  label: "开票进度",
-                  value: formatCurrency(invoicedAmount, "CNY"),
-                  tags: [
-                    `待处理 ${formatNumber(invoicePendingCount)}`,
-                    `调整 ${formatNumber(exceptionBillCount)}`,
-                  ],
-                  tone: invoicePendingCount ? "warning" : "success",
-                },
-              ]}
+          {operationFeedback ? (
+            <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
+              {operationFeedback}
+            </div>
+          ) : null}
+          {billsTruncated ? (
+            <Banner
+              tone="warning"
+              title="当前账单列表可能未展示全部数据"
+              description="本次加载已达到单次读取上限（500 条），如未看到目标账单，请尝试缩小筛选范围（如按状态、类型等）重新查询。"
             />
-            {operationFeedback ? (
-              <div className="inline-flex w-fit items-center rounded-lg bg-success-muted px-sm py-xs text-body-small text-success-text">
-                {operationFeedback}
-              </div>
-            ) : null}
-            {billsTruncated ? (
-              <Banner
-                tone="warning"
-                title="当前账单列表可能未展示全部数据"
-                description="本次加载已达到单次读取上限（500 条），如未看到目标账单，请尝试缩小筛选范围（如按状态、类型等）重新查询。"
-              />
-            ) : null}
-          </>
-        }
-        filters={
+          ) : null}
+        </>
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -890,11 +886,7 @@ export function BillingPage() {
               </NativeSelect>
             </>
           </FilterBar>
-        }
-        /* BulkActionBar 数据驱动：计数与"清除"由组件自己画，调用方只给动作清单。
-         原先两者都要调用方手拼，于是每个列表页的计数文案与清除按钮各写一遍。 */
-        bulkBar={
-          selectedBillIds.size > 0 ? (
+          {selectedBillIds.size > 0 ? (
             <BulkActionBar
               count={selectedBillIds.size}
               actions={[
@@ -907,9 +899,7 @@ export function BillingPage() {
               ]}
               onClear={clearBillSelection}
             />
-          ) : null
-        }
-        table={
+          ) : null}
           <section
             className="grid min-w-0 max-w-full gap-xs"
             aria-label="账单清单"
@@ -950,8 +940,6 @@ export function BillingPage() {
               }
             />
           </section>
-        }
-        footer={
           <ListPagination
             currentPage={activePage}
             pageCount={pageCount}
@@ -962,8 +950,8 @@ export function BillingPage() {
               setCurrentPage(Math.min(Math.max(page, 1), pageCount))
             }
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
 
       {invoiceTarget ? (
         <OfflineInvoiceDialog

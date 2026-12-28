@@ -7,7 +7,7 @@
  * @date 2026-11-03
  */
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Button, Icon, buttonVariants } from "@vxture/design-system";
 import type { ProductCatalogItem } from "@/api/product-catalog.api";
 import { Link } from "@/lib/i18n/navigation";
 import { agentAvailability } from "./agent-detail-model";
@@ -37,16 +37,20 @@ export function AgentProductActions({
           {t("subscription.sunsetHint")}
         </p>
       ) : (
-        <Button asChild size="xl">
-          <Link href={`/pricing?product=${product.productCode}`}>
-            {t("catalog.demoCta")}
-            <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
-          </Link>
-        </Button>
+        <Link
+          href={`/pricing?product=${product.productCode}`}
+          className={buttonVariants({ size: "xl" })}
+        >
+          {t("catalog.demoCta")}
+          <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
+        </Link>
       )}
-      <Button asChild size="xl" variant="outline">
-        <Link href="/contact">{t("catalog.consultCta")}</Link>
-      </Button>
+      <Link
+        href="/contact"
+        className={buttonVariants({ variant: "outline", size: "xl" })}
+      >
+        {t("catalog.consultCta")}
+      </Link>
     </div>
   );
 }

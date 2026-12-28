@@ -14,7 +14,7 @@
  */
 
 import { useTranslations } from "next-intl";
-import { Button, Icon } from "@vxture/design-system";
+import { Icon, buttonVariants, cn } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import {
   SOLUTIONS_HERO_ID,
@@ -59,19 +59,24 @@ export default function SolutionsHeroSection() {
           </p>
 
           <div className="mt-8 flex flex-wrap items-center gap-4">
-            <Button asChild size="xl" className="px-5 hover:bg-vx-brand-500">
-              <Link href="/contact">{t("hero.primaryAction")}</Link>
-            </Button>
-            <Button
-              asChild
-              variant="ghost"
-              size="xl"
-              className="border border-vx-brand-200 bg-vx-white/60 px-5 text-vx-brand-700 hover:border-vx-brand-300 hover:bg-vx-white dark:border-vx-white/35 dark:bg-transparent dark:text-vx-white dark:hover:border-vx-white dark:hover:bg-vx-white/10"
+            <Link
+              href="/contact"
+              className={cn(
+                buttonVariants({ size: "xl" }),
+                "px-5 hover:bg-vx-brand-500",
+              )}
             >
-              <a href={`#${solutionSectionId(firstIndustry?.slug ?? "")}`}>
-                {t("hero.secondaryAction")}
-              </a>
-            </Button>
+              {t("hero.primaryAction")}
+            </Link>
+            <a
+              href={`#${solutionSectionId(firstIndustry?.slug ?? "")}`}
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "xl" }),
+                "border border-vx-brand-200 bg-vx-white/60 px-5 text-vx-brand-700 hover:border-vx-brand-300 hover:bg-vx-white dark:border-vx-white/35 dark:bg-transparent dark:text-vx-white dark:hover:border-vx-white dark:hover:bg-vx-white/10",
+              )}
+            >
+              {t("hero.secondaryAction")}
+            </a>
           </div>
         </div>
 

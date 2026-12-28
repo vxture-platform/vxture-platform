@@ -12,7 +12,7 @@
 
 import { useEffect } from "react";
 import { useTranslations } from "next-intl";
-import { Banner, Button } from "@vxture/design-system";
+import { Banner, Button, buttonVariants, cn } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 import { useDerivedTodos } from "@/features/todos/useDerivedTodos";
 
@@ -46,18 +46,25 @@ export function TodoSection() {
           title={todo.title}
           description={todo.detail}
           action={
-            <Button asChild variant="outline" size="md">
-              <Link href={todo.href}>{todo.actionLabel}</Link>
-            </Button>
+            <Link
+              href={todo.href}
+              className={buttonVariants({ variant: "outline", size: "md" })}
+            >
+              {todo.actionLabel}
+            </Link>
           }
         />
       ))}
       {todos.length > 5 ? (
-        <Button asChild variant="outline" size="md" className="self-start">
-          <Link href="/inbox?filter=todo">
-            {t("more", { count: todos.length - 5 })}
-          </Link>
-        </Button>
+        <Link
+          href="/inbox?filter=todo"
+          className={cn(
+            buttonVariants({ variant: "outline", size: "md" }),
+            "self-start",
+          )}
+        >
+          {t("more", { count: todos.length - 5 })}
+        </Link>
       ) : null}
       {partialFailed ? (
         <Banner

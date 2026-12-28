@@ -26,13 +26,14 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
-  ListPageTemplate,
   NativeSelect,
   StatusBadge,
   ViewHeader,
   useListPagination,
   type StatusBadgeTone,
   TableTitleCell,
+  ViewLayout,
+  Stack,
 } from "@vxture/design-system";
 import { ListPagination } from "@/modules/shared/ListPagination";
 import {
@@ -201,22 +202,18 @@ function ProductClients() {
 
   return (
     <>
-      <ListPageTemplate
-        header={
-          <ViewHeader
-            icon="fingerprint"
-            title="接入凭据"
-            description="全部产品的登录客户端总览：哪些渠道开着、回调指向哪里。添加客户端、改回调、轮换密钥都在产品页——「登录接入」板块与「密钥管理」面板。"
-          />
-        }
-        summary={
-          <Banner
-            tone="info"
-            title="租户应用端与运营管理端独立接入"
-            description={tOperations("clientRealmHint")}
-          />
-        }
-        filters={
+      <ViewLayout>
+        <ViewHeader
+          icon="fingerprint"
+          title="接入凭据"
+          description="全部产品的登录客户端总览：哪些渠道开着、回调指向哪里。添加客户端、改回调、轮换密钥都在产品页——「登录接入」板块与「密钥管理」面板。"
+        />
+        <Banner
+          tone="info"
+          title="租户应用端与运营管理端独立接入"
+          description={tOperations("clientRealmHint")}
+        />
+        <Stack gap="sm">
           <FilterBar
             view="list"
             onViewChange={() => {}}
@@ -296,8 +293,6 @@ function ProductClients() {
               <option value="inactive">{tShared("actions.disable")}</option>
             </NativeSelect>
           </FilterBar>
-        }
-        table={
           <DataTable
             labels={tableLabels}
             columns={[
@@ -519,8 +514,8 @@ function ProductClients() {
             }
             empty={emptyState}
           />
-        }
-      />
+        </Stack>
+      </ViewLayout>
     </>
   );
 }

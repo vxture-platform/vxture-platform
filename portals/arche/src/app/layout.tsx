@@ -2,11 +2,11 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { NextIntlClientProvider } from "next-intl";
 import type { ReactNode } from "react";
+import { BootSplash } from "@vxture/design-system";
 import {
-  BootSplash,
-  ThemeProvider,
-  themeBootstrapScript,
-} from "@vxture/design-system";
+  PlatformPreferenceBootstrap,
+  PlatformPreferences,
+} from "@vxture/platform-browser/preferences";
 import "@vxture/design-system/styles/fonts.css";
 import "./globals.css";
 import { archeLocale, archeMessages } from "@/lib/intl";
@@ -35,20 +35,18 @@ export default async function RootLayout({
   return (
     <html lang={locale} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
+        <PlatformPreferenceBootstrap />
         {/* Icons are DS React components (@phosphor-icons/react via iconRegistry);
             the legacy icon webfont links are gone with shell-template. */}
       </head>
       <body>
-        {/* 启动占位在 React 根**之外**：进了根就会被水合接管，跟其余组件一样
-            要等 JS，也就失去了填补空窗的意义。ThemeProvider 挂载后打上
-            html[data-app-ready]，CSS 随即把它隐藏。 */}
+        {/* Keep the splash visible until the portal has loaded its preferences. */}
         <BootSplash />
         {/* provider 收的是**选中的那一本**，不是两本——客户端不该为没在看的语言
             付带宽。切换走 `setGlobalLocalePreference` 写 cookie + `router.refresh()`，
             由服务端重新渲染，见 `useLocaleSwitch`。 */}
         <NextIntlClientProvider locale={locale} messages={messages}>
-          <ThemeProvider>{children}</ThemeProvider>
+          <PlatformPreferences>{children}</PlatformPreferences>
         </NextIntlClientProvider>
       </body>
     </html>

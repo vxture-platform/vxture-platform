@@ -35,6 +35,7 @@ import {
   SegmentedControl,
   ViewHeader,
   ViewLayout,
+  buttonVariants,
 } from "@vxture/design-system";
 import type { MetricGridItem } from "@vxture/design-system";
 import {
@@ -381,16 +382,15 @@ export function SubscriptionPage() {
   }, [products, resourcePools, t, loadFailed, fmtDate]);
 
   const marketAction = (
-    <Button asChild variant="outline" size="md">
-      <a
-        href={buildWebsiteAppCenterUrl(locale)}
-        target="_blank"
-        rel="noreferrer"
-      >
-        {t("browseMarket")}
-        <Icon name="external-link" size="xs" aria-hidden />
-      </a>
-    </Button>
+    <a
+      href={buildWebsiteAppCenterUrl(locale)}
+      target="_blank"
+      rel="noreferrer"
+      className={buttonVariants({ variant: "outline", size: "md" })}
+    >
+      {t("browseMarket")}
+      <Icon name="external-link" size="xs" aria-hidden />
+    </a>
   );
 
   const subscriptionFilter = (

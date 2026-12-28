@@ -12,8 +12,9 @@ import {
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
-  Button,
   Icon,
+  buttonVariants,
+  cn,
 } from "@vxture/design-system";
 import { Link } from "@/lib/i18n/navigation";
 
@@ -43,7 +44,7 @@ export function WorkbenchFaq() {
               {t("faq.title")}
             </h2>
           </div>
-          <Accordion type="single" collapsible className="lg:col-span-8">
+          <Accordion className="lg:col-span-8">
             {questions.map((item, i) => (
               <AccordionItem key={item.question} value={`faq-${i}`}>
                 <AccordionTrigger className="py-5 text-left text-base">
@@ -75,12 +76,16 @@ export function WorkbenchFaq() {
                   {t("cta.description")}
                 </p>
               </div>
-              <Button asChild size="lg" className="self-start lg:shrink-0">
-                <Link href="/contact#support">
-                  {t("hero.primaryAction")}
-                  <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
-                </Link>
-              </Button>
+              <Link
+                href="/contact#support"
+                className={cn(
+                  buttonVariants({ size: "lg" }),
+                  "self-start lg:shrink-0",
+                )}
+              >
+                {t("hero.primaryAction")}
+                <Icon name="arrow-right" className="h-4 w-4" aria-hidden />
+              </Link>
             </div>
           </div>
         </div>

@@ -19,7 +19,7 @@
  * 主题带产品与档名），放进页脚的 cancel 位就成了假动作。
  */
 
-import { Button, DialogForm } from "@vxture/design-system";
+import { DialogForm, buttonVariants } from "@vxture/design-system";
 
 export interface InviteSubscribeLabels {
   /** 「邀请订阅」 */
@@ -68,9 +68,12 @@ export function InviteSubscribeDialog({
       }}
     >
       <div>
-        <Button asChild variant="outline">
-          <a href={requestHref}>{labels.request}</a>
-        </Button>
+        <a
+          href={requestHref}
+          className={buttonVariants({ variant: "outline" })}
+        >
+          {labels.request}
+        </a>
       </div>
     </DialogForm>
   );
