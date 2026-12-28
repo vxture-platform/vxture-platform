@@ -229,10 +229,13 @@ function OperatorAvatarRow({
           src={operatorAvatarSrc(self.avatarPath) ?? null}
           alt={self.displayName}
         />
-        <input
+        <Input
           type="file"
           ref={input}
           hidden
+          className="hidden"
+          aria-label={form("choose_image")}
+          disabled={saving}
           accept="image/png,image/jpeg,image/webp"
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
