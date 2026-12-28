@@ -8,7 +8,7 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '20s';
 
-CREATE TABLE admin.operator_avatar (
+CREATE TABLE IF NOT EXISTS admin.operator_avatar (
     operator_id uuid PRIMARY KEY REFERENCES admin.operator_account(id) ON DELETE CASCADE,
     public_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     content_type varchar(16) NOT NULL CHECK (content_type IN ('image/png', 'image/jpeg', 'image/webp')),
