@@ -18,6 +18,10 @@ CREATE TABLE admin.operator_avatar (
 
 REVOKE ALL ON admin.operator_avatar FROM PUBLIC, reporting_ro, svc_admin_bff,
     svc_console_bff, svc_opera_bff, svc_platform_api;
-GRANT SELECT, INSERT, UPDATE, DELETE ON admin.operator_avatar TO svc_auth_bff, platform_svc;
+REVOKE UPDATE ON admin.operator_avatar FROM platform_svc;
+REVOKE UPDATE ON admin.operator_avatar FROM svc_auth_bff;
+GRANT SELECT, INSERT, DELETE ON admin.operator_avatar TO svc_auth_bff, platform_svc;
+GRANT UPDATE (public_id, content_type, bytes, updated_at) ON admin.operator_avatar TO platform_svc;
+GRANT UPDATE (public_id, content_type, bytes, updated_at) ON admin.operator_avatar TO svc_auth_bff;
 
 COMMIT;
