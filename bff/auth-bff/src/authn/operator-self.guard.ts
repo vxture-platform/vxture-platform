@@ -13,7 +13,11 @@ import {
   Injectable,
 } from "@nestjs/common";
 import type { Request } from "express";
-import { AccountsOriginGuard } from "../accounts/accounts-origin.guard";
+import { Reflector } from "@nestjs/core";
+import {
+  ACCOUNT_RAW_IMAGE,
+  AccountsOriginGuard,
+} from "../accounts/accounts-origin.guard";
 import { RealmSessionService } from "../oidc/realm-session.service";
 import { SID_COOKIE_NAME } from "./cookie";
 
@@ -22,6 +26,7 @@ export class OperatorSelfGuard implements CanActivate {
   constructor(
     @Inject(AccountsOriginGuard) private readonly origin: AccountsOriginGuard,
     @Inject(RealmSessionService) private readonly realms: RealmSessionService,
+    @Inject(Reflector) private readonly reflector: Reflector,
   ) {}
 
   /**
@@ -33,7 +38,13 @@ export class OperatorSelfGuard implements CanActivate {
    */
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<Request>();
-    this.origin.assertRequest(req);
+    this.origin.assertRequest(
+      req,
+      this.reflector.getAllAndOverride<boolean>(ACCOUNT_RAW_IMAGE, [
+        context.getHandler(),
+        context.getClass(),
+      ]) === true,
+    );
     const cookies = (req.cookies ?? {}) as Record<string, unknown>;
     const sid = cookies[SID_COOKIE_NAME.operator];
     await this.realms.requireOperator(

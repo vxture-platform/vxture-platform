@@ -16,6 +16,8 @@ const OIDC_API_BASE =
 /** The authenticated operator's own account view (no secret material). */
 export interface OperatorSelf {
   username: string;
+  displayName: string;
+  avatarPath: string | null;
   email: string | null;
   emailVerified: boolean;
   phone: string | null;
@@ -52,6 +54,23 @@ export async function fetchOperatorSelf(
     throw new Error(apiMessage("error_37"));
   }
   return (await res.json()) as OperatorSelf;
+}
+
+export function operatorAvatarSrc(path: string | null): string | undefined {
+  return path ? OIDC_API_BASE + path : undefined;
+}
+
+export async function saveOperatorAvatar(image: Blob | null): Promise<void> {
+  const response = await accountsFetch(
+    `${OIDC_API_BASE}/oidc/operator/self/avatar`,
+    {
+      method: image ? "PUT" : "DELETE",
+      ...(image ? { body: image } : {}),
+      credentials: "include",
+    },
+  );
+  if (response.status === 401) throw new OperatorUnauthenticatedError();
+  if (!response.ok) throw new Error(apiMessage("error_37"));
 }
 
 /** Email change step 1: send a 6-digit code to the new address. Returns the masked target. */

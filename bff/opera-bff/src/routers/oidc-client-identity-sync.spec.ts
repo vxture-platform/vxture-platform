@@ -80,7 +80,7 @@ describe("workforce product client", () => {
           clientId: "karda-operations",
           realm: "workforce",
           redirectUris: [redirect],
-          allowedScopes: ["openid", "profile", "email"],
+          allowedScopes: ["openid", "profile", "email", "phone"],
           pkceRequired: true,
         },
         { creating: true },

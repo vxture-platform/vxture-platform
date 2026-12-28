@@ -113,6 +113,14 @@ CREATE INDEX idx_operator_account_status     ON admin.operator_account (status);
 CREATE INDEX idx_operator_account_deleted_at ON admin.operator_account (deleted_at);
 CREATE INDEX idx_operator_account_sort       ON admin.operator_account (sort);
 
+CREATE TABLE admin.operator_avatar (
+    operator_id uuid PRIMARY KEY REFERENCES admin.operator_account(id) ON DELETE CASCADE,
+    public_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    content_type varchar(16) NOT NULL CHECK (content_type IN ('image/png', 'image/jpeg', 'image/webp')),
+    bytes bytea NOT NULL CHECK (octet_length(bytes) BETWEEN 1 AND 1048576),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- 1:1 密码凭据。password_hash Argon2id（OTP-only 可空）；failed_attempts/locked_until 锁定风控。域内 FK CASCADE。
 CREATE TABLE admin.operator_credential (
     operator_id           uuid         PRIMARY KEY REFERENCES admin.operator_account(id) ON DELETE CASCADE,

@@ -68,7 +68,13 @@ function build(email: string | null, emailVerified: boolean | undefined) {
       sign,
     },
     clients: { findEnabledByClientId: vi.fn(async () => client) },
-    operators: { findById: vi.fn(async () => operator) },
+    operators: {
+      findById: vi.fn(async () => operator),
+      getOperatorProfile: vi.fn(async () => ({
+        display_name: "",
+        avatar_id: null,
+      })),
+    },
     account: customers,
     redis: {
       isBlacklisted: vi.fn(async () => false),

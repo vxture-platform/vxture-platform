@@ -35,7 +35,12 @@ function build(realm: "customer" | "workforce") {
     lastActiveAt: 123,
     absExpiresAt: Math.floor(Date.now() / 1000) + 60,
   };
-  const client = { clientId: "client", realm };
+  const client = {
+    clientId: "client",
+    realm,
+    tokenEndpointAuthMethod: "client_secret_basic",
+    allowedScopes: ["openid", "profile", "email"],
+  };
   const redis = {
     getOidcSession: vi.fn(
       async (): Promise<OidcCentralSession | null> => session,
@@ -55,6 +60,12 @@ function build(realm: "customer" | "workforce") {
     })),
   };
   const operators = {
+    getOperatorProfile: vi.fn(async () => ({
+      display_name: "Staff Display Name",
+      avatar_id: "65fec152-0d98-45bf-956e-e086e4d16ac3",
+      phone: "+12025550123",
+      phone_verified: true,
+    })),
     findById: vi.fn(
       async (): Promise<object | null> => ({
         id: "identity",
@@ -83,6 +94,7 @@ function build(realm: "customer" | "workforce") {
   const service = Object.create(OidcService.prototype) as OidcService;
   Object.assign(service, {
     keys: { verify: () => claims },
+    config: { auth: { OIDC_ISSUER: "https://accounts.example.test" } },
     redis,
     clients,
     operators,
@@ -252,6 +264,38 @@ it("rejects a customer token after durable revocation despite a surviving Redis 
 // ============================================================================
 // Personal verification is display evidence gated by the profile scope.
 // ============================================================================
+describe("workforce profile claims", () => {
+  it("uses the directory name and opaque avatar reference without disclosing a phone by default", async () => {
+    const f = build("workforce");
+    const info = await f.service.userinfo("access");
+    expect(info).toMatchObject({
+      name: "Staff Display Name",
+      picture:
+        "https://accounts.example.test/avatar/oprpic_65fec152-0d98-45bf-956e-e086e4d16ac3",
+    });
+    expect(info).not.toHaveProperty("phone_number");
+    f.claims.scope = "openid";
+    expect(await f.service.userinfo("access")).not.toHaveProperty("picture");
+  });
+
+  it("checks both current registration and token scope before showing a phone", async () => {
+    const f = build("workforce");
+    f.claims.scope = "openid profile phone";
+    expect(await f.service.userinfo("access")).not.toHaveProperty(
+      "phone_number",
+    );
+    f.client.allowedScopes.push("phone");
+    expect(await f.service.userinfo("access")).toMatchObject({
+      phone_number: "+12025550123",
+      phone_number_verified: true,
+    });
+    f.client.tokenEndpointAuthMethod = "none";
+    expect(await f.service.userinfo("access")).not.toHaveProperty(
+      "phone_number",
+    );
+  });
+});
+
 describe("personal real-name display claim", () => {
   it("keeps missing KYC unknown even when a phone is verified", async () => {
     const t = build("customer");
