@@ -1,50 +1,20 @@
 # @vxture/service-subscription
 
-> ⚠️ 待大版本重构 | 迁移自 `services/commerce/subscription/AGENTS.md`
-> 架构层参考：[`docs/30-design/architecture/04-service-layer.md`](../../../30-design/architecture/04-service-layer.md)
+> 跨域事实与事务归属见[服务层](../../../30-design/architecture/04-service-layer.md#ownership-across-transaction-boundaries)。
 
----
+## 职责与读写入口
 
-## 包信息
+- **订阅与权益**由 Subscription 管理。工作区权益读模型从工作区归属、产品状态和有效权益计算。Console 和 Platform API 复用订阅域的计算，各自负责入口鉴权、请求范围和响应形状。读取失败与成功但无权益应由对应入口分别处理。
+- **订单与履约**的支付状态、退款和权益生效由订单服务编排。适用的券账务和开通意图沿现有事务提交，外部投递由 Provisioning 接管。订单恢复依据已持久化的支付、履约和退款状态。独立账单结算见 [Billing](./10-billing.md)。
+- **计量**包内实现原始用量扣减和五级汇总读写。汇总由被授权的调度进程按 UTC 窗口重算，用于看板和趋势。结算依赖原始用量和扣减事实。运行入口见 [Platform API](../bff/60-platform-api.md)。
 
-| 项     | 值                                |
-| ------ | --------------------------------- |
-| 包名   | `@vxture/service-subscription`    |
-| 路径   | `services/commerce/subscription/` |
-| @layer | `Domain`                          |
-| 所属域 | `commerce`                        |
+## 实际调用与装配
 
-## 职责
+| 事项           | 实现                                                                                                                                                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 包公共接口     | [Subscription 公共出口](../../../../services/commerce/subscription/src/index.ts)                                                                                                                                                                             |
+| 工作区权益计算 | [权益读取实现](../../../../services/commerce/subscription/src/repository/workspace-entitlement.read.ts) · [Console 装配](../../../../bff/console-bff/src/app.module.ts) · [Platform API 视图](../../../../bff/platform-api/src/platform/entitlement-view.ts) |
+| 订单状态与履约 | [OrderService](../../../../services/commerce/subscription/src/service/order.service.ts) · [支付与结算](../../../30-design/product_321_order-payment-and-settlement.md)                                                                                       |
+| 用量汇总       | [PgUsageRollupRepository](../../../../services/commerce/subscription/src/repository/pg-usage-rollup.repository.ts) · [计量数据设计](../../../30-design/data_commerce_200_metering.md)                                                                        |
 
-订阅管理：订阅计划查询、订阅状态管理、功能权限校验（feature gating）。
-
-## 目录结构
-
-```
-src/
-├── module/       # subscription.module.ts
-├── service/      # subscription.service.ts
-├── repository/   # subscription.repository.ts
-├── dto/          # *.dto.ts
-├── types/        # subscription.types.ts
-└── index.ts
-```
-
-## Feature Gating 约束
-
-- `hasFeature(tenantId, feature)` 是核心方法，返回 `boolean`
-- feature 列表用枚举定义在 `subscription.types.ts`
-- 不跨 service 查询计费数据（billing 数据由 BFF aggregator 组合）
-
-## Barrel Export 规则
-
-```typescript
-export { SubscriptionModule } from "./module/subscription.module";
-export { SubscriptionService } from "./service/subscription.service";
-export type {
-  SubscriptionPlan,
-  SubscriptionStatus,
-  PlatformFeature,
-} from "./types/subscription.types";
-// 禁止导出 SubscriptionRepository
-```
+包入口的 PostgreSQL 仓储供后端装配与作业注入连接，或承接已有事务。涉及订单、券、权益和开通意图的写入使用相应的领域操作，保持单次提交和重试语义。

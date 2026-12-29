@@ -102,17 +102,9 @@ Supports both server and browser environments.
 
 ## core-database — Database Infrastructure
 
-NestJS-based Prisma database module for platform-level persistence.
+Server-side tooling for generating Prisma Client from the retained schema snapshot. `packages/core/database/package.json` defines `generate`. BFFs assemble PostgreSQL pools and inject them into domain repositories.
 
-- Provides `PrismaModule` / `PrismaService` for PostgreSQL access via Prisma Client
-- Manages DDL migrations under `packages/core/database/prisma/`
-- **Server-side only**: not consumable by frontend or browser code
-- **Global NestJS module**: import `PrismaModule` once in `AppModule`; `PrismaService` is injectable anywhere
-- Exposes typed Prisma Client generated from the platform schema
-
-> **Cross-dependency constraint**: `core-database` reads `DATABASE_URL` directly from
-> `process.env`. Consumer BFFs call `VxConfigModule.register()` at startup to load `.env`
-> files before any service constructs — same pattern as `core-mail`.
+The baseline DDL, incremental migrations, seed and audits are maintained under `deploy/database/`. See the [package context](../../40-implementation/packages/core/40-database.md) and [database operations](../../50-deployment/09-deployment-scripts.md#现行数据库操作入口).
 
 ## core-mail — Transactional Email
 
@@ -215,7 +207,6 @@ import { apiClient } from "@vxture/core-api/src/client/api-client"; // ❌
 import { apiClient } from "@vxture/core-api";
 import { validateToken } from "@vxture/core-auth";
 import { getConfig } from "@vxture/core-config";
-import { PrismaModule, PrismaService } from "@vxture/core-database";
 import { translate } from "@vxture/core-locale";
 import { MailModule, MailService } from "@vxture/core-mail";
 import { getTenantId } from "@vxture/core-tenant";
@@ -245,14 +236,11 @@ Core packages are consumed by:
 
 | Consumer         | Core packages used                                                      |
 | ---------------- | ----------------------------------------------------------------------- |
-| `bff/*`          | `core-auth`, `core-config`, `core-tenant`, `core-mail`, `core-database` |
+| `bff/*`          | `core-auth`, `core-config`, `core-tenant`, `core-mail`                  |
 | `agent-server/*` | `core-config`, `core-tenant`, `core-api`                                |
-| `services/*`     | `core-config`, `core-database`                                          |
+| `services/*`     | `core-config` and infrastructure APIs permitted by the service boundary |
 
-`core-mail` is consumed exclusively by Portal BFFs (`admin-bff`, `console-bff`) for
-server-side transactional email notifications. `core-database` is consumed by BFFs and
-services that require direct database access. Neither is available to frontend code
-(`portals/`, `agent-studio/`) — those layers communicate with BFFs over HTTP.
+Server applications assemble PostgreSQL access using the [BFF data access guide](../../40-implementation/ai/05-bff-data-access-guide.md). Portals call server capabilities over BFF HTTP.
 
 Core packages are **not** consumed directly by frontend code (`portals/`, `agent-studio/`).
 Frontend layers access core capabilities through their BFF over HTTP.

@@ -12,7 +12,7 @@
 | [`auth.md`](./20-auth.md)         | `packages/core/auth/`     | JWT 验证、session 工具、权限基础类型（不含业务逻辑） |
 | [`api.md`](./10-api.md)           | `packages/core/api/`      | API 响应类型、NestJS 装饰器、错误码体系              |
 | [`config.md`](./30-config.md)     | `packages/core/config/`   | 环境变量加载、配置验证（Zod schema）                 |
-| [`database.md`](./40-database.md) | `packages/core/database/` | Prisma Client 工厂、迁移管理（⚠️ 待大幅重构）        |
+| [`database.md`](./40-database.md) | `packages/core/database/` | 从保留的 schema 快照生成 Prisma Client               |
 | [`locale.md`](./50-locale.md)     | `packages/core/locale/`   | i18n 解析链、BCP47 语言标签、服务端翻译加载          |
 | [`mail.md`](./60-mail.md)         | `packages/core/mail/`     | 邮件发送原语（SMTP 封装，模板渲染）                  |
 | [`tenant.md`](./70-tenant.md)     | `packages/core/tenant/`   | 租户上下文提取、tenant-id 中间件、多租户隔离工具     |

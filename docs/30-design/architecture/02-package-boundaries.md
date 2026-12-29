@@ -78,7 +78,7 @@ import { debug } from "@vxture/shared";
 @vxture/core-api        # packages/core/api/
 @vxture/core-auth       # packages/core/auth/
 @vxture/core-config     # packages/core/config/
-@vxture/core-database   # packages/core/database/  (Prisma DDL 管理，server-side only)
+@vxture/core-database   # packages/core/database/  (Prisma Client generation tooling, server-side only)
 @vxture/core-locale     # packages/core/locale/
 @vxture/core-mail       # packages/core/mail/      (nodemailer 封装，server-side only)
 @vxture/core-tenant     # packages/core/tenant/
@@ -92,7 +92,7 @@ import { debug } from "@vxture/shared";
 - Localization / i18n
 - API base / infrastructure (request handling, interceptors, error normalization)
 - Authentication primitives (token validation, session helpers)
-- Database schema management and Prisma client (`core-database`)
+- Prisma Client generation from a retained snapshot (`core-database`). The [database package context](../../40-implementation/packages/core/40-database.md) points to the authoritative deployment SQL.
 - Transactional email sending (`core-mail`)
 
 **Allowed dependencies**: `@vxture/shared` only.
@@ -182,8 +182,7 @@ across multiple agents or portals is extracted and promoted to this layer.
 
 **Forbidden dependencies**: other service-\*, bff-\*, ai-sdk, design-system, platform-\*, any frontend code.
 
-**Constraint**: Services must remain **isolated from each other**.
-Cross-domain orchestration belongs in the BFF aggregator layer.
+**Constraint**: Domain packages own their business facts. BFFs orchestrate use cases. Review existing cross-domain dependencies and their transaction and recovery boundaries in the [service layer](./04-service-layer.md#ownership-across-transaction-boundaries).
 
 ```ts
 // Inside BFF or agent-server only — never in frontend code

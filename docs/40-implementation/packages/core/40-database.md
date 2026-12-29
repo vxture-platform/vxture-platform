@@ -1,65 +1,21 @@
-> ⚠️ **数据模型部分已过时（2026-07-01）** — 平台数据架构以 **[`../../design/data_platform_100_architecture.md`](../../../30-design/data_platform_100_architecture.md)** 为权威，本文所述 schema 设计勿再参考。（注：`@vxture/core-database` **包本身仍在用**——其运行时 Prisma 客户端从统一 schema 重生成，见 v2 §18.1.4；包 API 文档另行维护，不随本文退役。）
-
 # @vxture/core-database
 
-> ⚠️ 待大版本重构 | 迁移自 `packages/core/database/AGENTS.md`
-> 架构层参考：[`docs/30-design/architecture/03-core-layer.md`](../../../30-design/architecture/03-core-layer.md)
-> 数据库设计：[`docs/30-design/db/00-index.md`](../../../30-design/db/00-index.md)
+## 包职责
 
----
+[包脚本](../../../../packages/core/database/package.json)提供 `generate`，用包内保留的 [Prisma schema](../../../../packages/core/database/prisma/schema.prisma) 生成 Prisma Client。该 schema 是类型生成用的历史快照。现行 BFF 装配 PostgreSQL 连接池，领域仓储持有业务事实的读写。这个包没有可供 BFF 装配的 NestJS 数据库模块或仓储接口。
 
-## 包信息
+## 数据库权威入口
 
-| 项     | 值                        |
-| ------ | ------------------------- |
-| 包名   | `@vxture/core-database`   |
-| 路径   | `packages/core/database/` |
-| @layer | `Infrastructure`          |
+| 场景                   | 权威位置                                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 新库结构、角色和列权限 | [SQL DDL](../../../../deploy/database/ddl/)                                                                                                       |
+| 存量库升级             | [增量 SQL](../../../../deploy/database/migrations/) · [现行数据库操作入口](../../../50-deployment/09-deployment-scripts.md#现行数据库操作入口)    |
+| 目录、角色与预置数据   | [部署 seed](../../../../deploy/database/seed/)                                                                                                    |
+| 迁移与授权验收         | [数据库校验目录](../../../../deploy/database/verify/)                                                                                             |
+| 数据模型依据           | [平台数据架构](../../../30-design/data_platform_100_architecture.md) · [SQL DDL 切换设计](../../../30-design/data_platform_320_target-cutover.md) |
 
-## 职责
+编写迁移时对照新库 DDL 和存量库增量 SQL，并核对结构、权限和存量数据。应用发布、数据迁移、基线登记及复验的顺序以部署原文为准。[部署脚本说明](../../../50-deployment/09-deployment-scripts.md)
 
-**唯一职责**：用 Prisma 管理平台主库（`platform_main`）中 8 个 PostgreSQL schema 的 DDL（表结构）。
+## 历史入口
 
-- 不提供 Prisma Client 给业务层（各 service 自行决定是否引入）
-- 不包含任何查询逻辑、业务逻辑
-- 是所有表结构变更的**唯一入口**
-
-## 覆盖 Schema
-
-| Schema     | 表数 |
-| ---------- | ---- |
-| `identity` | 10   |
-| `iam`      | 6    |
-| `tenant`   | 7    |
-| `product`  | 7    |
-| `commerce` | 12   |
-| `model`    | 5    |
-| `ops`      | 9    |
-| `support`  | 4    |
-
-## 常用命令
-
-```bash
-# 查看 drift
-pnpm --filter @vxture/core-database migrate:dev
-
-# 首次对接已有 DB（执行一次）
-npx prisma migrate resolve --applied "0001_schema_migration" \
-  --schema=packages/core/database/prisma/schema.prisma
-
-# 生成 Prisma Client（可选）
-pnpm --filter @vxture/core-database generate
-```
-
-## 修改规范
-
-1. 只改 `prisma/schema.prisma`，禁止直接手写 migration SQL
-2. 改完后运行 `migrate:dev` 让 Prisma 生成 migration 文件
-3. 结构性变更必须评估对现有 pg.Pool 查询代码的影响
-4. 新增表后，同步更新 `docs/30-design/db/` 对应设计文件
-
-## 禁止的依赖
-
-- 任何业务包（`service-*` / `bff-*` / `agent-*`）
-- `@vxture/design-system` / `platform-*`
-- 浏览器 API
+[旧 Prisma 迁移快照](../../../../deploy/database/prisma/migrations/README.md)保留早期建库记录。`migrate:dev` 和 `migrate:deploy` 已退出本包与现行部署流程。保留生成工具的使用情况和历史文件的处置，按平台清理登记另行核查。
