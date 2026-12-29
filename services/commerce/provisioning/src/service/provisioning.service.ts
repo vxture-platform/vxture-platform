@@ -273,6 +273,8 @@ export class ProvisioningService {
     try {
       const res = await fetch(d.webhookUrl as string, {
         method: "POST",
+        // Keep signed deliveries at the registered endpoint and record its actual status.
+        redirect: "manual",
         headers: {
           "content-type": "application/json",
           "x-vxture-event": d.eventType,

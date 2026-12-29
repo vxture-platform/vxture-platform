@@ -40,6 +40,7 @@ import { LegacyAuthUsageService } from "../platform/legacy-auth-usage.service";
 import { PlatformUsageService } from "../platform/platform-usage.service";
 import { TokenUsageService } from "../platform/token-usage.service";
 import { CapabilityUsageService } from "../platform/capability-usage.service";
+import { ApiConsumeContract } from "../platform/usage-openapi";
 import {
   parseCapabilityUsage,
   type CapabilityUsageReceipt,
@@ -71,11 +72,10 @@ export class PlatformUsageRouter {
   ) {}
 
   /**
-   * POST /usage/consume accepts commercial amounts, Atlas raw tokens, or
-   * Runos capability_usage facts. Shapes cannot be mixed. Capability facts
-   * require the dedicated delegated reporter and return a persistence receipt.
+   * Record commercial usage, Atlas Token usage or Runos capability facts.
    */
   @Post("usage/consume")
+  @ApiConsumeContract()
   async consume(
     @Body()
     body: {
