@@ -1,173 +1,38 @@
 # 测试策略
 
-> 更新：2026-05-14
+本页说明仓库的测试入口、隔离前提和 CI 如何选择测试。测试文件通常与源码放在同一目录。先查目标包的 `package.json` 和套件，再用实际执行的用例数判断覆盖。
 
-本文档定义各层的测试边界、测试类型选择和禁止项。目标：最小化测试维护成本，最大化信心。
+## 选择测试入口
 
----
+| 验收目标               | 执行方式                                                                                                                                                            |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 已声明的工作区测试     | 在仓库根目录运行 `pnpm test`。定向运行使用 `pnpm --filter <包名> test`。                                                                                            |
+| 单元、组件及 HTTP 回归 | 在声明 `test` 的 Vitest 包内使用 `pnpm --filter <包名> test <测试文件>`。HTTP 回归按用例启动应用并检查认证、租户与工作区授权、响应和错误语义。                      |
+| PostgreSQL／Redis 语义 | 使用套件要求的测试服务和开关。涉及 SQL、事务、授权、并发或会话恢复时，用真实测试服务验收这些行为。                                                                  |
+| 浏览器验收             | 按关键用户路径选择 Playwright 或现有隔离交互脚本。准备入口、登录及数据前提，记录相应环境和结果。                                                                    |
+| 文档和部署脚本         | 文档编号用 `pnpm lint:docs-numbering`，变更分类用 `node --test scripts/workflows/classify-changes.test.mjs`。部署脚本的本地入口见根 `package.json` 和 CI 对应步骤。 |
 
-## 核心原则
+在仓库根目录按工作区锁文件安装依赖。首次运行依赖本地包构建产物的后端测试时，先执行 `pnpm build:backend-deps`。CI 同样先构建 Shared 与 Core，再让测试作业复用产物。以下命令可用于定向核验。
 
-1. **禁止 mock 数据库**：service 层必须使用真实 PostgreSQL，用 mock 挡住数据库的测试只验证了代码能调用 mock，不验证 SQL 是否正确。
-2. **测试金字塔**：大量单元测试 → 适量集成测试 → 少量 E2E。越往上成本越高，越往下反馈越快。
-3. **测试与源码同目录**：`{module}.spec.ts` 放在被测文件旁边，不建 `__tests__/` 目录。
-4. **E2E 只覆盖关键路径**，不追求 100% 功能覆盖。
-
----
-
-## 各层测试规范
-
-### shared 层 / core 层
-
-**测试类型**：单元测试（Unit Test）
-**框架**：Vitest
-**运行命令**：`pnpm -F @vxture/shared test`
-
-- 纯函数，无 IO，无框架依赖 → 只需单元测试，无需 mock
-- 覆盖率目标：**≥ 90%**（核心工具函数必须全覆盖）
-- 不允许：启动 NestJS 容器、连接数据库、发 HTTP 请求
-
-```typescript
-// ✅ 正确：纯函数直接测
-import { resolveLocale } from "./locale.utils";
-test("resolves zh-CN from Accept-Language", () => {
-  expect(resolveLocale("zh-CN,zh;q=0.9")).toBe("zh-CN");
-});
-
-// ❌ 错误：在 shared 层测试中使用 jest.mock()
-jest.mock("@vxture/core-database"); // shared 根本不应该依赖 database
+```sh
+pnpm --filter @vxture-platform/shared test
+pnpm --filter @vxture/bff-workbench test src/scope-service.spec.ts
+pnpm --filter @vxture/admin test
 ```
 
----
+纯函数测试直接验证输入输出。组件测试覆盖表单、键盘、焦点和错误状态等关键行为。需要验收鉴权时，走现有认证入口或用测试凭据触发实际守卫。数据库和 Redis 的测试替身可用于调用方单测，真库行为由隔离集成测试覆盖。
 
-### service 层
+## 真库及故障验收
 
-**测试类型**：集成测试（Integration Test）
-**框架**：Vitest + 真实 PostgreSQL（测试专用 DB）+ 真实 Redis
-**运行命令**：`pnpm -F @vxture/service-iam test:integration`
+- 使用临时 PostgreSQL 数据库或容器，以及测试专用 Redis。按套件的声明准备现行 SQL DDL、历史迁移或最小夹具。用测试工厂或显式夹具构造数据，并按套件设计回滚事务或回收测试数据库。
+- 商业数据库回归使用 `node scripts/tests/voucher-admin.mjs --commerce-db`。该入口创建、初始化和回收专用 PostgreSQL 容器，并向定向套件注入必要的开关和连接参数。详细前提见[商业回归入口](../../scripts/tests/voucher-admin.mjs)。
+- Auth 与 Console 的持久会话及事件恢复，按 CI 步骤的 `IDENTITY_PG_ITEST_URL` 和 `REDIS_ITEST_URL` 配置隔离服务。Workbench 的真 Redis 会话套件需要 `WORKBENCH_ITEST=1` 及 `REDIS_ITEST_URL`。用量汇总专项需要 `SUBSCRIPTION_ITEST=1` 和按套件准备好的测试 `DATABASE_URL`。
+- 运行后同时记录执行数、跳过数和环境。若目标套件等待开关、连接或其他前提，按跳过登记。事务验收还应对照失败后状态、重跑结果和幂等性。
 
-- **禁止 mock 数据库**：必须连接真实 PostgreSQL，原因见 docs/30-design/decisions/ 未来 ADR
-- 测试前：`beforeAll` 中运行 Prisma migrate reset + seed
-- 测试后：`afterAll` 中清理测试数据或 rollback
-- 测试数据使用 **Factory 函数**生成，禁止 fixture JSON 文件
+## CI 执行口径
 
-```typescript
-// ✅ 正确：使用真实数据库
-beforeAll(async () => {
-  await prisma.$executeRaw`TRUNCATE TABLE "User" CASCADE`;
-});
+以 [CI 工作流](../../.github/workflows/ci.yml) 和[变更分类器](../../scripts/workflows/classify-changes.mjs)为准。
 
-test("createTenant assigns trial plan", async () => {
-  const tenant = await iamService.createTenant({ ownerId: "user-1" });
-  expect(tenant.plan).toBe("trial");
-});
-
-// ❌ 错误：mock PrismaClient
-jest.mock("@prisma/client");
-```
-
----
-
-### BFF 层
-
-**测试类型**：HTTP 集成测试
-**框架**：Vitest + Supertest + NestJS Test Module
-**运行命令**：`pnpm -F @vxture/bff-auth test`
-
-- 使用 NestJS `Test.createTestingModule()` 启动完整模块
-- JWT 验证：使用真实测试密钥签发有效 token（禁止 mock `AuthGuard`）
-- 数据库：service 层调用可以 mock（BFF 测试重点是中间件链，不是业务逻辑）
-- 测试内容：守卫拦截、tenant 解析、权限校验、响应结构
-
-```typescript
-// ✅ 正确：完整 NestJS 模块 + 真实 JWT
-const app = await Test.createTestingModule({
-  imports: [AuthModule],
-}).compile();
-
-const token = signTestJwt({ userId: "u1", userType: "tenant_user" });
-
-await request(app.getHttpServer())
-  .post("/auth/session")
-  .set("Cookie", `vx_tenant_access_token=${token}`)
-  .expect(200);
-```
-
----
-
-### agent-server 层
-
-**测试类型**：集成测试
-**框架**：Vitest + NestJS Test Module
-**特殊规则**：
-
-- `@vxture/model-runtime-client` LLM 调用：**必须 mock**（调用真实 LLM 成本高、结果不确定）
-- 数据库（Prisma）：使用真实测试 DB
-- 测试重点：CallerContext 二次校验、ToolRegistry 白名单、会话持久化
-
-```typescript
-// ✅ LLM mock，数据库真实
-const mockLlm = { stream: vi.fn().mockReturnValue(fakeStream()) };
-```
-
----
-
-### 前端层（portals / agent-studio）
-
-**组件测试**：
-
-- 框架：Vitest + React Testing Library
-- 范围：独立纯 UI 组件（按钮、表单、输入框）
-- 禁止：为每个页面写完整渲染测试（成本极高，与 E2E 重叠）
-
-**E2E 测试**：
-
-- 框架：Playwright
-- 范围：**仅关键用户路径**，每个 Portal 不超过 5-10 个核心 flow
-
-```
-E2E 覆盖的场景（示例）：
-✅ 邮箱注册 → 自动创建 Personal Tenant → 进入 Console
-✅ 管理员登录 admin → Varda 对话 → 收到流式回复
-✅ 租户用户邀请成员 → 成员接受邀请 → 权限生效
-
-❌ 不需要 E2E 的场景：
-❌ 每个表单的每个验证规则
-❌ 每个列表页的排序/过滤
-❌ 纯 UI 样式渲染
-```
-
----
-
-## 测试数据规范
-
-**使用 Factory，不使用 Fixture：**
-
-```typescript
-// ✅ Factory（灵活，可组合）
-function createTestUser(overrides?: Partial<User>): User {
-  return { id: randomUUID(), email: "test@example.com", ...overrides };
-}
-
-// ❌ Fixture（JSON 文件，脆弱，与 Schema 变更不同步）
-import testUser from "./fixtures/user.json";
-```
-
----
-
-## CI 中的测试执行
-
-```yaml
-# 单元测试（每次 PR）
-- run: pnpm -F './packages/shared' test
-- run: pnpm -F './packages/core/*' test
-
-# 集成测试（每次 PR，需要 docker services）
-- services:
-    postgres: { image: postgres:16 }
-    redis: { image: redis:7 }
-- run: pnpm -F './services/*/*' test:integration
-
-# E2E（仅 main 分支合并后）
-- run: pnpm -F '@vxture/admin' test:e2e
-```
+- 对 `main` 的 PR 和推送，CI 按变更分类。在常规代码变更中，执行改动包与其依赖方的 `test`，基线不可用时回退递归执行所有已声明入口。身份恢复和产品契约等专项按工作流条件执行，商业真库回归还会核对受影响镜像或文件路径。
+- 纯文档批次仍执行格式、依赖审计、文档编号、公开仓卫生、分类器与现有部署脚本回归。构建和 `test-coverage` 检查使用纯文档分支，包构建、业务测试与 SonarQube 按条件跳过。密钥扫描使用[独立工作流](../../.github/workflows/secret-scan.yml)。
+- `test-coverage` 是 CI 检查名。按作业步骤和测试输出确认本次执行范围及覆盖率产物。包缺少 `test` 脚本时，记录已有构建、专用回归或消费者测试证据，缺口单独登记。

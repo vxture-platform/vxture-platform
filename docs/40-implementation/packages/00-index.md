@@ -34,6 +34,10 @@
 | --------------------------------------- | -------------------------- | ------------------------------------------------ |
 | [`sdk/browser.md`](./sdk/10-browser.md) | `@vxture/platform-browser` | 浏览器端通用工具（偏好存储 / 滚动 / 入口初始化） |
 
+### 共享工作区界面
+
+[Workspace UI 公开入口](../../../packages/platform/workspace-ui/src/index.ts)复用工作区选择和租户概览。页面向组件传入数据并管理导航。包内实现使用平台消费的设计系统组件。相关门户见[展示层索引](./portals/00-index.md)。
+
 ## Design System（Presentation）
 
 | 文件                                                      | 包名                    | 职责摘要                                 |
@@ -59,7 +63,7 @@
 
 **BFF 层通用约束：**
 
-**只有 `@vxture/bff-auth` 签发 JWT。** 其他 BFF 的认证流程：验证凭证 → 委托 auth-bff `POST /auth/internal/sign` 签发 Cookie → 本地只保留 `JwtService.verify`。
+Auth BFF 持有中央 OIDC。各 BFF 的入口与本地会话职责见 [BFF 层索引](./bff/00-index.md)。
 
 - **middleware 执行顺序**：`auth` → `tenant` → `router`（console-bff 额外加 `permission`）
 - **错误隔离**：每个 router 独立 try/catch，不冒泡
