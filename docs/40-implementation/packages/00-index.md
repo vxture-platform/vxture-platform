@@ -9,16 +9,16 @@
 
 ## Core 层（Infrastructure）→ [`core/index.md`](./core/00-index.md)
 
-| 文件                                        | 包名                    | 职责摘要                                    |
-| ------------------------------------------- | ----------------------- | ------------------------------------------- |
-| [`core/auth.md`](./core/20-auth.md)         | `@vxture/core-auth`     | JWT 验证 / session 工具 / 角色类型          |
-| [`core/api.md`](./core/10-api.md)           | `@vxture/core-api`      | 统一 HTTP 客户端 / 拦截器 / 错误标准化      |
-| [`core/tenant.md`](./core/70-tenant.md)     | `@vxture/core-tenant`   | tenantId 解析 / 租户上下文传播              |
-| [`core/config.md`](./core/30-config.md)     | `@vxture/core-config`   | 环境变量 → 强类型配置对象（zod）            |
-| [`core/locale.md`](./core/50-locale.md)     | `@vxture/core-locale`   | 服务端语言解析 / 内容本地化                 |
-| [`core/utils.md`](./core/80-utils.md)       | `@vxture/core-utils`    | 日志 / 环境判断 / 类型守卫 / 错误类         |
-| [`core/database.md`](./core/40-database.md) | `@vxture/core-database` | Prisma DDL 管理（6 个 Schema，唯一入口）    |
-| [`core/mail.md`](./core/60-mail.md)         | `@vxture/core-mail`     | 事务邮件发送（nodemailer 封装，无业务模板） |
+| 文件                                        | 包名                    | 职责摘要                                            |
+| ------------------------------------------- | ----------------------- | --------------------------------------------------- |
+| [`core/auth.md`](./core/20-auth.md)         | `@vxture/core-auth`     | JWT 验证 / session 工具 / 角色类型                  |
+| [`core/api.md`](./core/10-api.md)           | `@vxture/core-api`      | 统一 HTTP 客户端 / 拦截器 / 错误标准化              |
+| [`core/tenant.md`](./core/70-tenant.md)     | `@vxture/core-tenant`   | tenantId 解析 / 租户上下文传播                      |
+| [`core/config.md`](./core/30-config.md)     | `@vxture/core-config`   | 环境变量 → 强类型配置对象（zod）                    |
+| [`core/locale.md`](./core/50-locale.md)     | `@vxture/core-locale`   | 服务端语言解析 / 内容本地化                         |
+| [`core/utils.md`](./core/80-utils.md)       | `@vxture/core-utils`    | 日志 / 环境判断 / 类型守卫 / 错误类                 |
+| [`core/database.md`](./core/40-database.md) | `@vxture/core-database` | Prisma Client 生成工具。正式 DDL 在 deploy/database |
+| [`core/mail.md`](./core/60-mail.md)         | `@vxture/core-mail`     | 事务邮件发送（nodemailer 封装，无业务模板）         |
 
 ## Model Runtime Client 层（Infrastructure）
 

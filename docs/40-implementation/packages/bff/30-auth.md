@@ -1,11 +1,19 @@
 # @vxture/bff-auth
 
 > 架构层参考：[`docs/30-design/architecture/05-bff-layer.md`](../../../30-design/architecture/05-bff-layer.md)
-> 认证设计全貌：[`docs/30-design/auth.md`](../../../30-design/identity/010-auth.md)
+> 认证设计全貌：[`docs/30-design/identity/010-auth.md`](../../../30-design/identity/010-auth.md)
 
 ---
 
-## 当前 OIDC 会话执行基线（2026-11-24）
+## 现行入口与职责
+
+Accounts 提供登录与个人资料界面。Auth BFF 持有 OIDC 签发、中央会话与身份恢复职责，登录、换票、用户信息、退出及撤销从 [OidcRouter](../../../../bff/auth-bff/src/routers/oidc.router.ts) 进入。客户与员工各自按 realm 处理。Accounts 的资料操作与已登录平台门户的本地会话有各自入口。
+
+各 Portal 的 BFF 作为 OIDC RP，维护本地会话并按用例检查当前组织、工作区和权限。中央会话和已撤销工作区的回归入口见[会话设计](../../../30-design/identity/020-session.md)。中央退出的持久化与投递见 [Auth 装配](../../../../bff/auth-bff/src/app.module.ts)和[身份事件运行手册](../../../60-operations/50-run-identity-events.md)。
+
+本页保留早期会话实现记录，其版本、功能开关和消费者范围应以对应环境的验收记录为准。现行产品接入要求见[产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)。
+
+## OIDC 会话实施记录（2026-11-24）
 
 本轮客户会话以 `src/authn/session.service.ts` 的 PostgreSQL 记录控制持久有效性，Redis 保存交互会话。`finishTenantLogin` 先持久创建，失败中止；`issueAuthCode`、code / refresh 换票持久绑定接收 client；状态查询核验 durable realm/owner。共享当前组织/空间持久成对更新，不延长绝对到期时间。
 
@@ -15,7 +23,7 @@
 
 本地测试不等于发布完成。[接口文档](../../../30-design/identity/150-event-sync-api.md) §2.2–§2.6 和配套 OpenAPI 描述已实现的退出/变化恢复与 Console SSE 子集，完整跨产品目标仍为候选。下文 `/auth`、共享 token cookie 与 source 段落是历史接口资料，不能替代当前 OIDC `/oidc/*`、中央 sid 与 RP 本地会话接入。
 
-### changes-v1 事实与恢复（2026-11-24，本地未发布）
+### changes-v1 事实与恢复（2026-11-24 编写时为本地候选）
 
 同一 `IdentityRecoveryRouter/Repository` 新增 `POST /oidc/identity/changes/snapshot` 与 `/changes/events`，复用严格 Basic 认证、请求校验、MVCC 快照、游标 HMAC 与缺口检测，使用独立 changes-v1 profile/水位。仅显式登记并启用的 customer platform BFF 可读，product/workforce 不在此试点范围。logout-v1 的原请求/响应保持兼容。
 
@@ -23,7 +31,7 @@ DDL96 / `2026-12-18-identity-changes.sql` 在中央上下文及十类授权事�
 
 变化投递、Console 缓存失效和上下文重建已由下节接通；外部产品仍待迁移。恢复端点不用于周期轮询。部署、特权触发函数、锁成本和回退限制见运行手册 §8–§9。
 
-## changes-v1 可靠发送与扩展事实（本地未发布）
+## changes-v1 可靠发送与扩展事实（历史实施记录）
 
 `IdentityDeliveryRepository` 与 `IdentityDeliveryJob` 实现事务投递任务、SKIP LOCKED 租约、稳定逻辑载荷、每次重签、重试/隔离及 401/403 暂停接收方。`IDENTITY_CHANGE_DELIVERY_ENABLED` 默认 false，启用要求 RS256；不复用标准 logout URL/form。接收登记另存 `identity_change_receivers`，地址不可变。模块显式注入，auth pool 最少 3 条连接以容纳两个 LISTEN 与事务。
 
@@ -46,6 +54,8 @@ DDL96 新增投递/inbox/版本和扩展事实：产品/套餐配置、手工权
 ---
 
 ## 核心定位
+
+> **历史认证方案。** 下方 HS256 委托签发、共享 token Cookie、`source` 路由和目录说明记录旧实现。当前接入从上方 OIDC 入口开始。
 
 **auth-bff 是 Vxture 平台唯一有权签发 JWT 的服务。**
 
@@ -74,6 +84,8 @@ website 和 console 共享同一组 `vx_tenant_*` cookie，是同一登录态的
 ---
 
 ## 接口契约
+
+> 以下 `/auth/*` 示例为历史契约。现行 HTTP 路径见[身份 IdP 设计](../../../30-design/identity/070-idp.md)。
 
 > 统一错误响应格式：`{ message: string; statusCode: number }`
 
@@ -378,6 +390,8 @@ bff/auth-bff/src/
 ---
 
 ## 环境变量
+
+当前配置登记见 [Auth BFF 环境示例](../../../../deploy/.env.auth-bff.example)。以下片段为历史参考。
 
 ```bash
 # From /srv/vxture/runtime/secrets/platform.env

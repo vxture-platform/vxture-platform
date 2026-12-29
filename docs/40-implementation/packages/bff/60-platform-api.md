@@ -17,15 +17,12 @@
 
 ## 职责
 
-产品面 S2S 宿主（product_310 D13，2026-07-13 自 auth-bff/admin-bff 拆出）：
+产品侧 C2／C3 的平台应用入口。Platform API 装配订阅权益、共享、计量和开通用例，领域服务负责各自的业务事实和数据库写入。
 
-- **C2 读面**：`GET /platform/entitlements`（权益视图）+ `GET /platform/sharing/visible-set`（可见集）；
-- **C3 写面**：`POST /usage/consume`（瀑布扣减）+ `PUT /usage/gauge`（水位快照）；
-- **commerce 后台作业**：provisioning webhook 派发（`ProvisioningDispatchJob`）、sharing 到期扫描、trial 到期扫描（自 admin-bff 迁入；引擎模块自持连接池，跨实例 DB 租约防叠加）。
-
-拆分后分工：auth-bff = 纯身份（OIDC/authn/operator），admin-bff = 运营治理面，platform-api = commerce 单一宿主。
-
-**接入路径**：产品侧经 nginx 内网别名 `http://<worker-01-tailnet-ip>:8080`（Tailscale 接口绑定，`deploy/nginx/sites-enabled/platform-internal.conf` 路由 `/platform/*`、`/usage/*`），公网 nginx 不路由这些前缀（边界对称）。
+- **权益与共享**。`PlatformEntitlementsService` 组合订阅域的工作区权益读模型及 Platform API 响应。可见集由 Sharing 计算。 [权益视图](../../../../bff/platform-api/src/platform/entitlement-view.ts) · [订阅域](../services/70-subscription.md) · [共享域](../services/95-sharing.md)
+- **计量与投递**。C3 路由提交原始用量和扣减，收款、扣减和原始用量事实与汇总投影各自有独立职责。派发及撤销补扫由 API 调度，领域操作由 Provisioning 和 Sharing 实现。 [计量设计](../../../30-design/data_commerce_200_metering.md) · [开通投递](../services/90-provisioning.md)
+- **五级汇总**。`USAGE_ROLLUP_SCHEDULER=worker` 时 API 不注册该定时器，Compose 用同一 API 镜像启动独立进程，由专用连接写汇总。小时、日、周、月、年由同一个 PostgreSQL 事务重算。事务锁串行化汇总，两个受限函数记录当前运行的心跳，Opera 只读观察。`api` 是原调度模式，也用于回退。订单巡检、开通投递和作业告警仍在 API 进程。 [独立入口](../../../../bff/platform-api/src/jobs/usage-rollup.worker.ts) · [部署与回退](../../../50-deployment/09-deployment-scripts.md#五级用量汇总独立运行)
+- **接入拓扑**。产品流量按现有内网代理进入 API，相关路由和监听约束见 [Nginx 配置](../../../../deploy/nginx/sites-enabled/platform-internal.conf)。浏览器请求通过对应 Portal BFF。
 
 ## 鉴权
 
@@ -64,11 +61,9 @@
 
 ## 接口契约
 
-契约权威不在本文（本文只是宿主说明）：
+《产品接入通则》和《产品接入范本》分别维护平台与产品侧的 C2／C3 现行要求。 [产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab) · [产品接入范本](https://vxturestudio.feishu.cn/wiki/VRi0wAooni0Kjnkj4PrcnHqNnlc)
 
-- C2/C3 端点形状 = ADR-11 §11.7 + [`docs/20-specs/arda/arda_200_interface.md`](../../../20-specs/210-arda/30-arda_200_interface.md)；
-- 三通道标准 = [`docs/30-design/product_200_integration.md`](../../../30-design/product_200_integration.md)；
-- 契约收缩（信封 v2）产品侧最终要求 = [`docs/20-specs/arda/arda_300_integration-final.md`](../../../20-specs/210-arda/40-arda_300_integration-final.md) §1。
+仓内[产品接入架构](../../../30-design/product_200_integration.md)说明三通道分工。[Arda 原交接资料](../../../20-specs/210-arda/30-arda_200_interface.md)记录当时的产品接入背景。
 
 ## 运行环境
 

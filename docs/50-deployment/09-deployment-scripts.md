@@ -79,9 +79,9 @@ VXTURE_DEPLOY_HOST     # 服务器 Linux hostname / Tailscale hostname，用于 
 | 19   | `deploy-manual-init/bootstrap/19-check-bootstrap-status.sh`   | 手动初始化检查 | 已落地 | 只读检查 10 / 11 / 15 / 90 的手动配置结果：系统、用户、权限、DNS、apt、磁盘、Docker、Node、pnpm、UFW、Tailscale、目录文件                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 手动初始化后                     | 否或 sudo     |
 | 20   | `scripts/20-sync-nginx-config.sh`                             | 部署主链路     | 已落地 | 同步部署包 `nginx/` 配置到 `/srv/vxture/data/nginx/conf/`；`compose.nginx.yml` 落为主机 `compose.yml` 时**按现场决定带不带 tailnet :8081 的 IdP 别名发布**——auth-bff 还直接发布着 :8081 → 去掉那一行落盘（31 的 `up -d` 因此不会重建 nginx 去撞口），交接留给 30；没人占 / nginx 已占 → 终态；别的容器或宿主进程占着 → 报错停，不跳过（`lib/nginx-idp-port.sh`）；容器运行中时 `nginx -t` + reload                                                                                                                                                                                                                                              | Nginx 配置变更                   | docker 权限   |
 | 21   | `scripts/21-prepare-platform-database.sh`                     | 部署主链路     | 已落地 | 执行 strict env audit，并验证 `DATABASE_URL` 可登录阿里云 RDS（2026-08-19 起库在 RDS，本地 pg 容器退役）；不执行 migration / seed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 首次部署 / 每次发布前            | docker 权限   |
-| 22   | `scripts/22-run-platform-migrations.sh`                       | 部署主链路     | 已落地 | 使用部署包 `database/prisma` 手动执行 PostgreSQL `prisma migrate deploy`，要求 `CONFIRM_MIGRATE=yes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 首次部署 / 手动迁移              | docker 权限   |
-| 23   | `scripts/23-seed-platform-database.sh`                        | 部署主链路     | 已落地 | 手动执行平台初始 seed，要求 `CONFIRM_SEED=yes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 首次部署 / 明确补种              | docker 权限   |
-| 24   | `scripts/24-first-deploy-platform.sh`                         | 部署主链路     | 已落地 | 聚合首次部署链路：`21 -> 22 -> 23 -> 25 -> 30 -> 40`，要求 `CONFIRM_FIRST_DEPLOY=yes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | 首次部署 / 应用层 reset 后       | docker 权限   |
+| 22   | `scripts/22-run-platform-migrations.sh`                       | 历史           | 保留   | 旧 Prisma `db push` 基线，先后执行引导和补充 SQL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 早期部署记录                     | —             |
+| 23   | `scripts/23-seed-platform-database.sh`                        | 历史           | 保留   | 从旧 Prisma 种子目录执行初始化                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 早期部署记录                     | —             |
+| 24   | `scripts/24-first-deploy-platform.sh`                         | 历史           | 保留   | 聚合旧首次部署，依次调用 `21 → 22 → 27 → 23 → 25 → 30 → 40`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 早期部署记录                     | —             |
 | 25   | `scripts/25-provision-signing-key.sh`                         | 部署主链路     | 已落地 | provision IdP RS256 签名密钥（公钥入 `iam.signing_key`，打印私钥 + KID 供手动填 `secrets/platform-identity.env`），要求 `CONFIRM_PROVISION_KEY=yes`；幂等（已有 active key 不轮换）；私钥未填时打印后 `exit 1` 挡住后续 `30`                                                                                                                                                                                                                                                                                                                                                                                                                    | 首次部署 / 密钥轮换              | docker 权限   |
 | 30   | `scripts/30-deploy-platform-stack.sh`                         | 部署主链路     | 已落地 | 读取镜像源配置、pull 镜像、逐服务 `up -d --no-deps`（内部面四服务钉在最前）、收尾 `up -d --remove-orphans`；**auth-bff `up -d` 之后立刻把 tailnet :8081 交接给 nginx**（重落终态 nginx compose + 重建 nginx 一次，断言发布者恰是 vxture-nginx；auth-bff 仍占 / 别人占 / 宿主进程在听 / up 后没接上 → 中止，零 compose 动作，不静默跳过——`lib/nginx-idp-port.sh`，离线证明 `lib/nginx-idp-port.test.sh`）；私有 registry 登录由人工或 CI 在脚本外完成                                                                                                                                                                                            | 每次发布                         | docker 权限   |
 | 31   | `scripts/31-regular-upgrade-platform.sh`                      | 部署主链路     | 已落地 | 聚合常规升级链路：`13 -> preview -> 20 -> 21 -> 30 -> 40`；不执行 migration / seed。回滚到 PR D 之前的 tag 也走它、不要单跑旧 30：旧 20 裸 cp 的旧 nginx compose 让「启动或更新 Nginx」重建 nginx 摘掉 :8081，旧 30 再把它还给带 `ports:` 的 auth-bff；单跑旧 30 会在 nginx 还发布着 :8081 时撞口（`15-idp-internal-token-cutover.md` §3）                                                                                                                                                                                                                                                                                                      | 每次发布 / CI/CD                 | docker 权限   |
@@ -218,76 +218,33 @@ VXTURE_DEPLOY_HOST     # 服务器 Linux hostname / Tailscale hostname，用于 
 - 执行 seed
 - 输出数据库密码
 
+### 现行数据库操作入口
+
+平台新库的权威结构在 [手写 SQL DDL](../../deploy/database/ddl/)，存量升级使用 [增量 SQL](../../deploy/database/migrations/)。使用 [db-init 工作流](../../.github/workflows/db-init.yml) 的对应入口，按当前工作流输入核对目标和计划。
+
+| 场景               | 工作流入口                      | 运行边界                                                                                                         |
+| ------------------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 新库基线与预置数据 | `migrate-seed`                  | 应用 DDL，使用现行种子目录，再核对结构和种子。                                                                   |
+| 存量升级预览       | `migration-plan`                | 生成并查看所选 SQL 计划。                                                                                        |
+| 存量升级执行       | `migrate`                       | 由 [28d](../../deploy/scripts/28d-apply-migrations.sh)按已审核的计划执行增量 SQL。核对工作流要求的部署证据。     |
+| 已登记的维护窗口   | 工作流中对应的 `*-cutover` 入口 | [28e](../../deploy/scripts/28e-n05-cutover.sh)按该入口登记的范围备份、隔离恢复、核对数据和权限，执行后恢复服务。 |
+| 结构与权限复核     | `verify`                        | 只读审计。只有核对完成的结构才按对应入口登记 DDL 基线。                                                          |
+
+### 历史 Prisma 部署链路
+
+22、23 和 24 仍可在仓内查到，用于理解早期 Prisma 首次部署。部署前按上节选择现行工作流。旧 Prisma 迁移文件的位置和退役原因见[历史迁移目录](../../deploy/database/prisma/migrations/README.md)。
+
 ### 22-run-platform-migrations.sh
 
-负责平台数据库 migration：
-
-- 复用 `21-prepare-platform-database.sh` 完成数据库健康和登录检查
-- 使用部署包 `database/prisma/schema.prisma` 执行 `prisma migrate deploy`
-- 使用 `/srv/vxture/runtime/.db-tools/` 作为临时 Node 工具缓存，避免每次发布重复安装工具
-- 只在首次部署、数据库 schema 变更或人工确认的维护窗口执行
-
-运行方式：
-
-```bash
-CONFIRM_MIGRATE=yes bash scripts/22-run-platform-migrations.sh
-```
-
-禁止：
-
-- 由常规 CI/CD 发布自动执行
-- 绕过 `CONFIRM_MIGRATE=yes`
-- 执行 seed
-- 修改 env 文件或数据库密码
-- 重置或删除 PostgreSQL 数据目录
+旧链路通过 Prisma `db push` 建基线，在前后执行引导和补充 SQL。保留[脚本原件](../../deploy/scripts/22-run-platform-migrations.sh)供历史核查。
 
 ### 23-seed-platform-database.sh
 
-负责平台初始 seed：
-
-- 要求 `CONFIRM_SEED=yes`
-- 复用 `21-prepare-platform-database.sh` 完成数据库健康和登录检查
-- 默认执行 `database/prisma/seed-catalog.mjs`（catalog-only，生产安全，不种样例测试账号）；`SEED_SAMPLE=true` 时改执行 `seed.mjs`（catalog + sample，仅开发）
-- 只在首次部署、应用层 reset 后，或明确需要补种初始化数据时执行
-
-禁止：
-
-- 由常规 CI/CD 发布自动执行
-- 绕过 `CONFIRM_SEED=yes`
-- 修改 env 文件或数据库密码
-- 重置或删除 PostgreSQL 数据目录
+旧链路从部署包的 Prisma 目录执行种子。保留[脚本原件](../../deploy/scripts/23-seed-platform-database.sh)供历史核查。
 
 ### 24-first-deploy-platform.sh
 
-负责首次部署聚合链路：
-
-```text
-21 -> 22 -> 23 -> 25 -> 30 -> 40
-```
-
-适用场景：
-
-- 新服务器首次部署
-- 原服务器应用层 reset 后重新部署
-- PostgreSQL 数据目录已重建且需要重新 migration + seed
-
-运行方式：
-
-```bash
-CONFIRM_FIRST_DEPLOY=yes bash scripts/24-first-deploy-platform.sh
-```
-
-前置条件：
-
-- `/srv/vxture/runtime` 已按 `.example` 补齐真实值
-- `/srv/vxture/data/nginx` 已恢复 TLS 证书和 Nginx 基础配置
-- `secrets/pg-password` 与 `secrets/platform.env` 中 `DATABASE_URL` 密码一致
-
-禁止：
-
-- 常规升级使用
-- 由 CI/CD 自动执行
-- 替代人工填写生产 env 或恢复 TLS 证书
+[旧首次部署聚合脚本](../../deploy/scripts/24-first-deploy-platform.sh)依次调用 `21 → 22 → 27 → 23 → 25 → 30 → 40`。现行首次部署见[工作流入口](#首次部署)。
 
 ### 25-provision-signing-key.sh
 
@@ -533,20 +490,7 @@ bash 19-check-bootstrap-status.sh
 
 ### 首次部署
 
-```bash
-cd /srv/vxture/deploy
-CONFIRM_FIRST_DEPLOY=yes bash scripts/24-first-deploy-platform.sh
-```
-
-该聚合脚本严格执行：
-
-```text
-21 -> 22 -> 23 -> 25 -> 30 -> 40
-```
-
-首次部署前必须已经完成 runtime env 真值填写、TLS 证书恢复和 Nginx 基础目录准备。`25`
-首次运行会打印签名密钥后中止；按 `07-checklist.md` §1.6 粘贴到 `secrets/platform-identity.env`
-后整体重跑 `24`（各阶段幂等）。
+先完成运行环境和数据库目标核对，从[现行数据库操作入口](#现行数据库操作入口)建立并验收新库基线。应用使用 GitHub 发布流程部署并核验运行态。
 
 ### 常规发布
 
@@ -600,7 +544,7 @@ VX_ENV_AUDIT_STRICT_RUNTIME=1 VX_WORKER_DIR=/srv/vxture/deploy VX_RUNTIME_DIR=/s
 
 ### 数据库无法登录时（RDS）
 
-如果 `scripts/21-prepare-platform-database.sh` 提示 `DATABASE_URL` 无法登录 RDS：先查 RDS 白名单是否放行本机内网 IP，再核对 `secrets/platform.env` 密码与 `secrets/rds-pw-platform_svc` 及 RDS 侧是否一致（密码对齐用 `CONFIRM_PROVISION_SVC_ROLES=yes bash scripts/32-provision-service-db-roles.sh`，FORCE_ROTATE=yes 强制）。确认库数据无需保留时，用 `CONFIRM_RESET_DB=yes bash scripts/26-reset-platform-database.sh` 清空重建（28 --reset + 29 seed）。
+如果 `scripts/21-prepare-platform-database.sh` 提示 `DATABASE_URL` 无法登录 RDS：先查 RDS 白名单是否放行本机内网 IP，再核对 `secrets/platform.env` 密码与 `secrets/rds-pw-platform_svc` 及 RDS 侧是否一致（密码对齐用 `CONFIRM_PROVISION_SVC_ROLES=yes bash scripts/32-provision-service-db-roles.sh`，FORCE_ROTATE=yes 强制）。排障期间保留库内容，核对连接、权限和目标后再选择对应处理。
 
 ---
 

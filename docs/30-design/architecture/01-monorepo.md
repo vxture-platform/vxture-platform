@@ -67,7 +67,7 @@ vxture/
 │   │   ├── api/                # @vxture/core-api
 │   │   ├── auth/               # @vxture/core-auth
 │   │   ├── config/             # @vxture/core-config
-│   │   ├── database/           # @vxture/core-database (Prisma DDL 管理)
+│   │   ├── database/           # @vxture/core-database (Prisma Client 生成工具)
 │   │   ├── locale/             # @vxture/core-locale
 │   │   ├── mail/               # @vxture/core-mail
 │   │   ├── tenant/             # @vxture/core-tenant
@@ -370,7 +370,7 @@ packages/
 │   ├── api/                     # @vxture/core-api
 │   ├── auth/                    # @vxture/core-auth
 │   ├── config/                  # @vxture/core-config
-│   ├── database/                # @vxture/core-database (Prisma DDL 管理)
+│   ├── database/                # @vxture/core-database (Prisma Client 生成工具)
 │   ├── locale/                  # @vxture/core-locale
 │   ├── mail/                    # @vxture/core-mail
 │   ├── tenant/                  # @vxture/core-tenant

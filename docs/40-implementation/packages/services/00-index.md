@@ -1,6 +1,6 @@
 # Service 层包文档
 
-> @layer `Domain` | 框架：NestJS | 按域分组，跨 service 调用通过 HTTP
+> @layer `Domain` | 框架：NestJS | 按领域分组，由 BFF 或作业入口装配
 > 架构层参考：[`docs/30-design/architecture/04-service-layer.md`](../../../30-design/architecture/04-service-layer.md)
 
 ---
@@ -20,10 +20,17 @@
 
 ### Commerce 域
 
-| 包                                        | 路径                              | 职责                         |
-| ----------------------------------------- | --------------------------------- | ---------------------------- |
-| [`billing.md`](./10-billing.md)           | `services/commerce/billing/`      | 账单生成、支付流水、发票     |
-| [`subscription.md`](./70-subscription.md) | `services/commerce/subscription/` | 订阅计划、用量配额、续期逻辑 |
+| 包                                        | 路径                              | 职责                           |
+| ----------------------------------------- | --------------------------------- | ------------------------------ |
+| [`billing.md`](./10-billing.md)           | `services/commerce/billing/`      | 独立账单及支付账本             |
+| [`subscription.md`](./70-subscription.md) | `services/commerce/subscription/` | 订阅、权益、订单与计量         |
+| [开通投递](./90-provisioning.md)          | `services/commerce/provisioning/` | 开通及失效事件队列、投递与重试 |
+
+### Platform 域
+
+| 包                          | 路径                         | 职责                           |
+| --------------------------- | ---------------------------- | ------------------------------ |
+| [共享授权](./95-sharing.md) | `services/platform/sharing/` | 共享授权事实、可见集与撤销补投 |
 
 ### Notification 域
 
@@ -42,7 +49,7 @@
 
 ## 核心约束
 
-- **禁止**跨 service 直接 import，跨服务调用必须走 HTTP
-- **禁止**向上引用 bff / portals / agent-studio
-- PrismaClient 只在 service 层 repository 子层使用，禁止在 BFF 或更高层直接操作数据库
+- BFF 按用例装配公开领域操作。按[服务层的事务边界](../../../30-design/architecture/04-service-layer.md#ownership-across-transaction-boundaries)处理现有事务和已登记依赖。
+- 领域包遵循[架构包边界](../../../30-design/architecture/02-package-boundaries.md)。
+- 领域仓储封装 PostgreSQL 写入与映射。BFF 装配连接、事务与已限定用途的只读查询。表结构见[数据库实现入口](../core/40-database.md)。
 - Atlas 是所有 LLM 调用的唯一入口，禁止绕过直连 provider SDK
