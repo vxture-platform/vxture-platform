@@ -1,7 +1,7 @@
 # Vxture AI Coding Rules
 
 **Version**: 1.2.0
-**Last Updated**: 2026-03-11
+**Last Updated**: 2026-12-29
 
 This document defines the **AI coding rules** for all tasks in the Vxture Monorepo.
 It ensures consistent, high-quality, and maintainable code generation.
@@ -19,12 +19,8 @@ It ensures consistent, high-quality, and maintainable code generation.
 
 ## 2. Package Boundaries
 
-- Respect boundaries defined in:
-  - `docs/30-design/architecture/02-package-boundaries.md`
-  - `docs/30-design/architecture/04-shared-layer.md`
-  - `docs/30-design/architecture/03-package-graph.json`
-- Only include allowed types, constants, or utils for the current package.
-- Forbidden dependencies vary by layer - refer to `02-package-boundaries.md` for detailed rules
+- Follow the [package boundary rules](../../30-design/architecture/02-package-boundaries.md) for layer duties and allowed dependencies.
+- Keep types, constants, and utilities within the responsibilities of the current package.
 
 ---
 
@@ -41,9 +37,8 @@ It ensures consistent, high-quality, and maintainable code generation.
 
 ## 4. Dependencies
 
-- Allowed: third-party libraries (e.g., lodash, dayjs).
-- Forbidden: any other internal Vxture packages outside the target layer.
-- Avoid circular dependencies.
+- Portal calls to server capabilities go through BFF HTTP. Portal imports of Core packages use the exact [public entrypoints listed in §1.1](../../30-design/architecture/02-package-boundaries.md#11-portal-public-core-entrypoints).
+- Use the dependency rules linked above when adding an internal import, and avoid circular dependencies.
 
 ---
 
@@ -52,7 +47,7 @@ It ensures consistent, high-quality, and maintainable code generation.
 - Use **composite tsconfig** where applicable.
 - Use path aliases (e.g., `@vxture/shared`, `@vxture/service-billing`) for all cross-package imports.
 - Modular and clean code; keep each file focused on one responsibility.
-- Export all public symbols via `src/index.ts`.
+- Export public symbols via `src/index.ts`. Use the owning package’s `exports` for the public entrypoints listed in §1.1.
 - **Type Imports/Exports**:
   - Always use `import type` for importing types-only: `import type { UserInfo } from '@vxture/shared';`
   - Always use `export type` for exporting types-only in index files: `export type { UserInfo } from './types';`
@@ -63,15 +58,16 @@ It ensures consistent, high-quality, and maintainable code generation.
 
 ## 6. Comment and Documentation Standards
 
-- Follow **claude-03-coding-comments.md** strictly.
+- Follow the [comment guidelines](./03-coding-comments.md).
 - All files must include:
   - `@package` – package name
   - `@layer` – layer (Presentation, Application, Domain, Infrastructure, Shared)
-  - `@category` – optional, submodule or feature category
+  - `@category` – submodule or feature category
+  - `@author` and `@date` for new files. Use `AI-Generated` as the author for AI-generated files.
 - Use **section comments** to organize types, constants, and utils.
 - Prefer **"why" explanations**, not "what" explanations.
 - Keep comments up-to-date whenever code changes.
-- All comments written in **Chinese**.
+- Write code comments and identifiers in **English**. Localize user-facing copy as required.
 
 ---
 
@@ -82,7 +78,7 @@ It ensures consistent, high-quality, and maintainable code generation.
 3. **Respect file and folder structure** as outlined in architecture docs.
 4. **Preserve all existing documentation and prompt files**.
 5. **Provide example import statements** for other layers if relevant.
-6. **Follow Claude code style** (`claude-02-coding-style.md`) and TypeScript best practices.
+6. Follow the [code style](./02-coding-style.md) and TypeScript best practices.
 
 ---
 

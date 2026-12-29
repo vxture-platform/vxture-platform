@@ -1,7 +1,7 @@
 # Vxture AI Coding Style
 
 **Version**: 1.2.0
-**Last Updated**: 2026-03-11
+**Last Updated**: 2026-12-29
 
 This document defines how AI should generate code for the Vxture project.
 
@@ -103,47 +103,12 @@ function formatDate(date: Date): string;
 
 # Comments
 
-Use clear comments when necessary. All comments written in **Chinese**.
-
-Example:
-
-```ts
-/**
- * 将日期格式化为 ISO 字符串
- */
-```
-
-Avoid unnecessary comments.
+Write code comments and identifiers in **English**. Use the [comment guidelines](./03-coding-comments.md) for file headers, section comments, and JSDoc.
 
 ---
 
 # Dependency Rules
 
-AI must respect package dependency boundaries defined in `02-package-boundaries.md`.
+Follow the [package boundary rules](../../30-design/architecture/02-package-boundaries.md). Portals call server capabilities through BFF HTTP and use the exact Core import paths listed under [Portal public Core entrypoints](../../30-design/architecture/02-package-boundaries.md#11-portal-public-core-entrypoints).
 
-Allowed:
-
-```
-portals/*          → bff/* (HTTP only)
-agent-studio/*     → bff/* (HTTP only)
-bff/*              → agent-server/*, services/*/*, core-*, shared
-agent-server/*     → @vxture/model-runtime-client, services/*/*, core-*, shared
-services/*/*       → core-*, shared
-@vxture/model-runtime-client     → shared
-packages/core/*    → shared
-packages/platform/* → shared, design-system (optional)
-@vxture/design-system → shared
-```
-
-Not allowed:
-
-```
-frontend           → service-*, core-*, ai-sdk (server-side packages)
-service-*          → other service-*
-bff-*              → other bff-*
-agent-server/*     → other agent-server/*
-any layer          → packages/platform/* (server-side)
-```
-
-When importing services, always use `@vxture/service-{name}`.
-The domain directory path (`services/commerce/billing/`) is never referenced in imports.
+Import domain services using `@vxture/service-{name}`.

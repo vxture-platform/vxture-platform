@@ -1,7 +1,7 @@
 # Architecture Documentation Index
 
 **Version**: 1.11.0
-**Last Updated**: 2026-05-14
+**Last Updated**: 2026-12-29
 **TypeScript**: 5.9.3
 **ECMAScript**: ES2023
 
@@ -9,28 +9,27 @@
 
 ### 概览与全局规范
 
-| 文件                       | 内容                                            |
-| -------------------------- | ----------------------------------------------- |
-| `00-overview.md`           | 平台架构总览 — 层级关系、原则、依赖规则一页总结 |
-| `01-monorepo.md`           | Monorepo 结构、工作区配置、各层目录规范         |
-| `02-package-boundaries.md` | 各层依赖边界的权威参考                          |
+| 文件                                                     | 内容                                            |
+| -------------------------------------------------------- | ----------------------------------------------- |
+| [`00-overview.md`](./00-overview.md)                     | 平台架构总览 — 层级关系、原则、依赖规则一页总结 |
+| [`01-monorepo.md`](./01-monorepo.md)                     | Monorepo 结构、工作区配置、各层目录规范         |
+| [`02-package-boundaries.md`](./02-package-boundaries.md) | 各层依赖边界的权威参考                          |
 
 ### 层级文档（依赖链由下至上）
 
-| 文件                  | 内容                                  |
-| --------------------- | ------------------------------------- |
-| `03-core-layer.md`    | Core 层 — 平台基础设施原语            |
-| `04-service-layer.md` | Service 层 — 共享域服务与晋升生命周期 |
-| `05-bff-layer.md`     | BFF 层 — 认证、聚合、路由、响应塑形   |
-| `06-agent-server.md`  | Agent Server 层 — Agent 私有后端架构  |
+| 文件                                           | 内容                                      |
+| ---------------------------------------------- | ----------------------------------------- |
+| [`03-core-layer.md`](./03-core-layer.md)       | Core 层 — 平台基础设施原语                |
+| [`04-service-layer.md`](./04-service-layer.md) | Service 层 — 领域职责、事务边界与恢复责任 |
+| [`05-bff-layer.md`](./05-bff-layer.md)         | BFF 层 — 认证、聚合、路由、响应塑形       |
 
 > Shared / Model Runtime Client / Design System / Platform SDK 的实现约束见 [`docs/40-implementation/packages/`](../../40-implementation/packages/00-index.md)
 
 ### 技术选型
 
-| 文件               | 内容                                |
-| ------------------ | ----------------------------------- |
-| `07-tech-stack.md` | 技术栈选型 — 当前基准版本与升级路径 |
+| 文件                                     | 内容                                |
+| ---------------------------------------- | ----------------------------------- |
+| [`07-tech-stack.md`](./07-tech-stack.md) | 技术栈选型 — 当前基准版本与升级路径 |
 
 ## Coding 规范
 
@@ -44,13 +43,11 @@
 
 见 [`docs/60-operations/audit/00-index.md`](../../60-operations/audit/00-index.md) — 审计规则、CI 门控、检查清单。
 
-## Agent 实例
+## 外部产品与历史资料
 
-| 实例    | 前端                        | 后端                        | BFF                        | 状态                                     |
-| ------- | --------------------------- | --------------------------- | -------------------------- | ---------------------------------------- |
-| ruyin   | `vxture/agentstudio-ruyin`  | `vxture/agentstudio-ruyin`  | `vxture/agentstudio-ruyin` | 已迁出本仓，部署归属 vx-worker-02 业务仓 |
-| varda   | agent-studio/varda          | agent-server/varda          | bff/varda-bff              | ✅ 三端运行中（嵌入 admin / console）    |
-| agent01 | agent-studio/agent-template | agent-server/agent-template | bff/agent-template-bff     | ✅ 模板（从此分叉新建 Agent）            |
+Ruyin、Varda 和 Agent 模板的实现分别随各自的独立仓库维护。平台的入口职责和产品接入边界见[架构总览](./00-overview.md#4-platform-entrances-and-product-integration)。当前跨仓接口要求见飞书[产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)。
+
+[Agent Server 层设计](./06-agent-server.md)保留早期仓内实现和演进记录。
 
 ## Changelog
 
