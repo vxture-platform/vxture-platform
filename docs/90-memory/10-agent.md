@@ -1,121 +1,38 @@
 # Vxture Agent Context
 
-> **读取协议**：这是 AI agent 工作前的 T0 入口文件。
-> 每次进入任务前必读，< 150 行，快速定位后按需深入。
-> 全局编码规则见根目录 `AGENTS.md`。
+> 这是仓内任务路由入口。先读[根目录 AGENTS.md](../../AGENTS.md)，再按任务进入目标包的导航指针和设计原件。
 
----
+## 平台范围
 
-## 平台一句话
+本仓是 Vxture 企业 SaaS 平台的 pnpm workspace monorepo。门户经 BFF 使用平台服务，领域服务持有业务事实。各入口与 BFF 的对应关系见[平台架构总览](../30-design/architecture/00-overview.md#4-platform-entrances-and-product-integration)。
 
-Vxture 是基于 **pnpm workspace monorepo** 的企业 SaaS 平台（TypeScript 5.9.3 / ES2023），
-分两个产品面：**Platform**（运营后台，慢迭代）和 **Agent Studio**（AI 产品，快迭代）。
+- Accounts 负责个人账号和资料。Console 面向租户的产品、订单、费用、配额、用量与工单管理。Workbench 面向 ruyin.work 和桌面端的日常订阅与产品访问。
+- Website 承担公开产品展示。Admin 面向平台运营，Opera 和 Arche 分别承担产品运营与平台治理。Customer Portal 保留独立客户入口。
+- Varda、Agent 模板及 Ruyin 的产品实现位于独立仓库。平台与产品通过接入契约对接，入口见[产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab)和[产品接入范本](https://vxturestudio.feishu.cn/wiki/VRi0wAooni0Kjnkj4PrcnHqNnlc)。
 
----
+## 任务路由
 
-## 两个产品面
+| 任务                      | 入口                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 平台当前状态和技术债      | [项目状态](../00-meta/30-status.md) · [技术债登记](../60-operations/10-tech-debt.md)                                                                                                                                                                                                                                                      |
+| 术语和架构决策            | [术语表](../00-meta/20-glossary.md) · [架构决策](../30-design/decisions/00-index.md)                                                                                                                                                                                                                                                      |
+| 层职责和包依赖            | [架构索引](../30-design/architecture/00-index.md) · [包边界](../30-design/architecture/02-package-boundaries.md) · [包实现索引](../40-implementation/packages/00-index.md)                                                                                                                                                                |
+| 门户规格                  | [产品规格索引](../20-specs/00-index.md)                                                                                                                                                                                                                                                                                                   |
+| 修改 BFF、Core 或领域服务 | [BFF 层](../30-design/architecture/05-bff-layer.md) · [Core 层](../30-design/architecture/03-core-layer.md) · [Service 层](../30-design/architecture/04-service-layer.md) · 目标包级导航                                                                                                                                                  |
+| 账号、OIDC 与会话         | [身份认证](../30-design/identity/010-auth.md) · [会话](../30-design/identity/020-session.md) · [账号](../30-design/identity/050-account.md) · [Auth BFF 实现](../40-implementation/packages/bff/30-auth.md)                                                                                                                               |
+| 租户、工作区和授权        | [租户与工作区](../30-design/identity/030-tenant.md) · [授权](../30-design/identity/060-authorization.md) · [Console 权限目录](../30-design/identity/070-tenant-console-permission-catalog.md)                                                                                                                                             |
+| 订单、付款和计量          | [订单、支付和结算](../30-design/product_321_order-payment-and-settlement.md) · [计量数据模型](../30-design/data_commerce_200_metering.md)                                                                                                                                                                                                 |
+| 产品登记、接入和权益      | [产品登记](../20-specs/000-platform/opera/40-product-registry.md) · [平台接入架构](../30-design/product_200_integration.md) · [产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab) · [产品目录与资源模型](../30-design/product_220_catalog-resource-model.md) · [产品矩阵](../30-design/product_100_matrix.md) |
+| Opera 管理 API 和监测     | [管理 API](../20-specs/000-platform/opera/30-management-api.md) · [服务监测](../20-specs/000-platform/opera/20-service-monitor.md)                                                                                                                                                                                                        |
+| Locale 与多语言           | [Locale 设计](../30-design/design_locale_100_overview.md) · [Core Locale 实现](../40-implementation/packages/core/50-locale.md)                                                                                                                                                                                                           |
+| 数据库结构和迁移          | [数据库设计](../30-design/db/00-index.md) · [部署数据库目录](../../deploy/database/)                                                                                                                                                                                                                                                      |
+| 部署和端口分配            | [部署索引](../50-deployment/00-index.md) · [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)                                                                                                                                                                                                                  |
+| 本地开发、测试和安全      | [开发环境](../40-implementation/development/10-setup.md) · [测试规范](../10-standards/160-testing.md) · [安全规范](../10-standards/150-security.md)                                                                                                                                                                                       |
+| 合规及设计系统检查        | [合规审计](../60-operations/audit/00-index.md) · [Core 检查](../60-operations/audit/10-checklist-core.md) · [设计系统检查](../60-operations/audit/20-checklist-ds.md)                                                                                                                                                                     |
 
-| 产品面       | 目录                                                | 服务对象            | 迭代节奏 |
-| ------------ | --------------------------------------------------- | ------------------- | -------- |
-| Platform     | `portals/website` `portals/admin` `portals/console` | 运营者 / 租户管理员 | 慢       |
-| Agent Studio | `agent-studio/*` + `agent-server/*`                 | 终端用户            | 快       |
+## 编码规范
 
----
-
-## 当前实施状态
-
-> 详细进度见 → [`docs/00-meta/status.md`](../00-meta/30-status.md)
-
-| 模块                      | 状态                                |
-| ------------------------- | ----------------------------------- |
-| auth-bff（JWT 统一签发）  | ✅ 运行中                           |
-| website + console + admin | ✅ 运行中                           |
-| Varda（智能助手）         | ✅ 三端运行中，嵌入 admin / console |
-| Ruyin（外部业务仓）       | 已迁出至 `vxture/agentstudio-ruyin` |
-| 支付系统                  | ⏳ 待接入                           |
-
----
-
-## Docs 目录导航
-
-```
-docs/
-├── agent.md              ← 本文件，T0 入口
-├── glossary.md           ← 核心术语表（30 个概念权威定义）
-├── tech-debt.md          ← 技术债登记表（TD-NNN 机制、当前债务清单）
-├── status.md             ← 平台实施状态（实时更新）
-│
-├── architecture/         ← 层级结构 / 依赖边界（权威，慢变化）
-├── decisions/            ← 架构决策记录 ADR（记录重大设计的"为什么"）
-├── ai/                   ← AI 工作规范：编码规则、注释、代码风格、TypeScript 配置
-├── audit/                ← 工程合规审计：规则、CI 门控、检查清单
-├── design/               ← 跨包能力域设计（auth / locale / 权限 / 多租户）
-├── development/          ← 本地开发：环境搭建、服务启动、常见问题
-├── packages/             ← 各包实现上下文（AI 编码时的主要参考）
-├── product/              ← 产品规格（Varda / Admin；Ruyin 已迁出）
-├── standards/            ← 工程规范（Git / 测试 / 安全 / Locale / Utils）
-├── db/                   ← 数据库 Schema 设计与迁移
-└── deployment/           ← 部署方案（基础设施 / 环境变量 / CI-CD）
-```
-
----
-
-## 🔴 高优先修复项（接任务前必看）
-
-以下债务存在**安全或启动静默失效风险**，优先于常规功能开发处理。
-详情见 → [`docs/60-operations/tech-debt.md`](../60-operations/10-tech-debt.md)
-
-| ID     | 位置                                         | 风险                                                         | 详情链接                                                                                                   |
-| ------ | -------------------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| TD-012 | `bff/auth-bff/src/providers/` OAuth provider | OAuth 凭据未入 schema，缺失时空字符串静默通过                | [→ TD-012](../60-operations/10-tech-debt.md#td-012--bff-oauth-provider-凭据未入-core-config-schema)        |
-| TD-013 | `bff/auth-bff/src/routers/` 多处             | 跨服务 URL / cookie domain 未入 schema，配置错误无 fail-fast | [→ TD-013](../60-operations/10-tech-debt.md#td-013--bff-跨服务-url--cookie-domain-未入-core-config-schema) |
-
----
-
-## 任务路由表
-
-> 2026-08-31 注:下表 `architecture/` `design/` `product/` `db/` 等前缀是 2026-06 之前的目录名,现行结构是 `00-meta … 90-memory`(见 `../10-standards/070-docs-taxonomy.md`);旧行的路径待整体重排,先按文件名搜。新增的前四行是现行路径。
-
-| 任务类型                            | 必读文档                                                                                                                 |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| 产品接入 / 目录登记 / OIDC 客户端   | `../20-specs/000-platform/opera/40-product-registry.md`(唯一入口模型)+ `../30-design/product_200_integration.md`(三通道) |
-| 套餐 / 权益 / 配额 / bundled 组件   | `../30-design/product_220_catalog-resource-model.md` + `../30-design/product_100_matrix.md` §5                           |
-| opera 管理面 API / 服务监测         | `../20-specs/000-platform/opera/30-management-api.md` + `../20-specs/000-platform/opera/20-service-monitor.md`           |
-| 首批对接产品与角色                  | `../30-design/product_100_matrix.md` v1.3 §7(atlas/runos 基础设施、karda/arda 订阅、vxtpl 模板)                          |
-| 理解层级结构 / 依赖规则             | `architecture/index.md` → `architecture/00-overview.md`                                                                  |
-| 修改或新建 BFF                      | `architecture/05-bff-layer.md` + `packages/bff/{name}.md`                                                                |
-| 修改 Core 包                        | `architecture/03-core-layer.md` + `packages/core/{name}.md`                                                              |
-| 修改 Service                        | `architecture/04-service-layer.md` + `packages/services/{name}.md`                                                       |
-| 新建 Agent（server + studio + bff） | `architecture/06-agent-server.md` + `product/agents/`                                                                    |
-| Varda 功能开发                      | `product/agents/varda/spec.md` + `packages/agents/varda/server.md`                                                       |
-| Auth / JWT / Cookie 相关            | `design/auth.md` + `packages/bff/auth.md`                                                                                |
-| 权限 / RBAC                         | `design/identity-platform-authorization.md`                                                                              |
-| 多租户逻辑                          | `design/tenant.md` + `packages/core/tenant.md`                                                                           |
-| i18n / Locale                       | `design/locale.md` + `packages/core/locale.md`                                                                           |
-| 数据库 Schema 变更                  | `db/index.md` + `packages/core/database.md`                                                                              |
-| 部署 / 环境配置                     | `deployment/index.md`                                                                                                    |
-| 端口分配                            | [端口登记表](https://vxturestudio.feishu.cn/wiki/WKubwvAVUiS14RkcwUncla11nlj)（唯一源）                                  |
-| AI 编码规则                         | `ai/01-coding-rules.md`                                                                                                  |
-| Core 包架构审计                     | `audit/checklist-core.md`                                                                                                |
-| Design System 合规审计              | `audit/checklist-ds.md`                                                                                                  |
-| 概念不理解 / 术语查找               | `glossary.md`                                                                                                            |
-| 为什么这样设计（架构决策）          | `decisions/index.md`                                                                                                     |
-| 本地开发环境启动                    | `development/setup.md`                                                                                                   |
-| 测试策略 / 各层测试规范             | `standards/testing.md`                                                                                                   |
-| 安全规范 / Secrets 管理             | `standards/security.md`                                                                                                  |
-| 平台当前进度                        | `status.md`                                                                                                              |
-
----
-
-## 全局规则指针
-
-| 规则类型                                  | 文件                                              |
-| ----------------------------------------- | ------------------------------------------------- |
-| 操作范围 / 层边界 / TypeScript / 注释规范 | 根目录 `AGENTS.md`（G1-G6）                       |
-| 详细编码规则                              | `docs/40-implementation/ai/01-coding-rules.md`    |
-| 注释格式                                  | `docs/40-implementation/ai/03-coding-comments.md` |
-| 代码风格                                  | `docs/40-implementation/ai/02-coding-style.md`    |
-
----
-
-_版本：2.2.0 | 2026-05-20_
+- [编码规则](../40-implementation/ai/01-coding-rules.md)
+- [代码风格](../40-implementation/ai/02-coding-style.md)
+- [注释规范](../40-implementation/ai/03-coding-comments.md)
+- [BFF 数据访问](../40-implementation/ai/05-bff-data-access-guide.md)

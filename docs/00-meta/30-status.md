@@ -1,4 +1,16 @@
-# Vxture Platform Open Tasks
+# Vxture Platform Status
+
+## Production baseline verified on 2026-12-28
+
+Production release `v0.33.64` runs commit `00d60fd`. All 16 platform applications were healthy and the independent usage rollup worker completed successfully after deployment. Runtime image digests matched the release for all 17 running units. [Deployment run](https://github.com/vxture-platform/vxture-platform/actions/runs/52291959553/attempts/2)
+
+Accounts owns personal profile information. Production sign-in verified the workforce account page and Opera's link to it. The cost report was checked with live records. Avatar writes and pagination passed isolated interaction tests. Production verification of those two actions requires a designated account and enough records to reach a second page.
+
+Use the [architecture overview](../30-design/architecture/00-overview.md) for current platform responsibilities, the [product specifications](../20-specs/00-index.md) for portal entry points, and the [technical debt register](../60-operations/10-tech-debt.md) for issue status.
+
+## Launch planning archive
+
+The sections below preserve the original launch task register as of its recorded version. Use the dated deployment evidence above for production status.
 
 > Version: 1.2.2 | Updated: 2026-06-10
 > Priority: 🔴 P0 blocks launch / 🟠 P1 must be completed shortly after launch / 🟡 P2 can be iterated
