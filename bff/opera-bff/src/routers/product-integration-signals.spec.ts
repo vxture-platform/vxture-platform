@@ -64,6 +64,8 @@ interface Fixture {
   productCode: string | null;
   usageRow?: { metric_key: string; created_at: Date };
   redisValue?: string | null;
+  directEvidence?: string;
+  atlasEvidence?: string;
   s2sRow?: {
     target_product: string | null;
     mode: string | null;
@@ -141,17 +143,21 @@ function makeRouter(fx: Fixture) {
     }
     throw new Error(`unexpected sql: ${sql}`);
   });
-  const get = vi.fn(async () => fx.redisValue ?? null);
+  const mget = vi.fn(async () => [
+    fx.redisValue ?? null,
+    fx.directEvidence ?? null,
+    fx.atlasEvidence ?? null,
+  ]);
   const hgetall = vi.fn(async () => fx.legacyAuthHash ?? {});
   const router = new ProductIntegrationSignalsRouter(
     { query } as unknown as Pool,
-    { get, hgetall },
+    { mget, hgetall },
     {
       keyPrefix: "vx:",
       ...(fx.issuer ? { config: { issuer: fx.issuer } } : {}),
     } as RpRuntime,
   );
-  return { router, sqls, get, hgetall };
+  return { router, sqls, mget, hgetall };
 }
 
 async function failure(
@@ -172,7 +178,7 @@ async function failure(
 describe("GET /api/products/:id/integration-signals", () => {
   it("两条痕迹都在：C2 从 Redis 键解出来，C3 取最近一行", async () => {
     const at = new Date("2026-08-30T08:00:00.000Z");
-    const { router, sqls, get } = makeRouter({
+    const { router, sqls, mget } = makeRouter({
       productCode: "arda",
       usageRow: { metric_key: "tokens", created_at: at },
       redisValue: JSON.stringify({
@@ -194,6 +200,15 @@ describe("GET /api/products/:id/integration-signals", () => {
         workspaceId: "ws-1",
         reporter: null,
       },
+      entitlementEvidence: {
+        direct: {
+          lastSeenAt: "2026-08-31T01:02:03.000Z",
+          via: "s2s",
+          workspaceId: "ws-1",
+          reporter: null,
+        },
+        atlas: null,
+      },
       consume: { lastEventAt: "2026-08-30T08:00:00.000Z", metricKey: "tokens" },
       s2s: null,
       provision: null,
@@ -203,7 +218,11 @@ describe("GET /api/products/:id/integration-signals", () => {
       subscription: null,
       legacyAuth: NO_LEGACY,
     });
-    expect(get).toHaveBeenCalledWith("vx:integration:c2:arda");
+    expect(mget).toHaveBeenCalledWith(
+      "vx:integration:c2:arda",
+      "vx:integration:c2:direct:arda",
+      "vx:integration:c2:atlas:arda",
+    );
 
     const usageSql = sqls.find((s) => /metering\.usage_events/.test(s))!;
     expect(usageSql).toMatch(/product_id = \$1/);
@@ -218,6 +237,7 @@ describe("GET /api/products/:id/integration-signals", () => {
       clientLogins: [],
       login: null,
       entitlement: null,
+      entitlementEvidence: { direct: null, atlas: null },
       consume: null,
       s2s: null,
       provision: null,
@@ -533,11 +553,12 @@ describe("GET /api/products/:id/integration-signals", () => {
   });
 
   it("产品不存在 → 404 CATALOG_PRODUCT_NOT_FOUND，不碰 Redis", async () => {
-    const { router, get } = makeRouter({ productCode: null });
+    const { router, mget, hgetall } = makeRouter({ productCode: null });
     const { status, body } = await failure(router.get(makeReq(), PRODUCT_ID));
     expect(status).toBe(404);
     expect(body["code"]).toBe("CATALOG_PRODUCT_NOT_FOUND");
-    expect(get).not.toHaveBeenCalled();
+    expect(mget).not.toHaveBeenCalled();
+    expect(hgetall).not.toHaveBeenCalled();
   });
 
   it("id 不是 uuid → 400 VALIDATION_INVALID_UUID，带 field", async () => {
@@ -575,6 +596,74 @@ describe("GET /api/products/:id/integration-signals", () => {
     expect(status).toBe(500);
     expect(body["code"]).toBe("INTEGRATION_SIGNAL_MALFORMED");
     expect(body["retryable"]).toBe(false);
+  });
+});
+
+describe("C2 attribution evidence", () => {
+  const newer = "2026-12-29T11:00:00.000Z";
+  const older = "2026-12-29T10:00:00.000Z";
+
+  it("preserves direct and Atlas evidence when the compatibility summary shows a legacy read", async () => {
+    const { router } = makeRouter({
+      productCode: "arda",
+      redisValue: JSON.stringify({ lastSeenAt: newer, via: "internal-auth" }),
+      directEvidence: JSON.stringify({
+        lastSeenAt: older,
+        via: "s2s",
+        requestId: "direct",
+      }),
+      atlasEvidence: JSON.stringify({
+        lastSeenAt: older,
+        via: "s2s",
+        reporter: "atlas",
+        requestId: "atlas",
+      }),
+    });
+    await expect(router.get(makeReq(), PRODUCT_ID)).resolves.toMatchObject({
+      entitlement: { via: "internal-auth" },
+      entitlementEvidence: {
+        direct: { reporter: null, requestId: "direct" },
+        atlas: { reporter: "atlas", requestId: "atlas" },
+      },
+    });
+  });
+
+  it("uses newer compatible Atlas evidence without misattributing a legacy write", async () => {
+    const { router } = makeRouter({
+      productCode: "arda",
+      redisValue: JSON.stringify({
+        lastSeenAt: newer,
+        via: "s2s",
+        reporter: "atlas",
+      }),
+      directEvidence: JSON.stringify({
+        lastSeenAt: newer,
+        via: "internal-auth",
+      }),
+      atlasEvidence: JSON.stringify({
+        lastSeenAt: older,
+        via: "s2s",
+        reporter: "atlas",
+      }),
+    });
+    await expect(router.get(makeReq(), PRODUCT_ID)).resolves.toMatchObject({
+      entitlementEvidence: {
+        direct: null,
+        atlas: { lastSeenAt: newer, reporter: "atlas" },
+      },
+    });
+  });
+
+  it("keeps the existing checklist evidence when an optional source record is malformed", async () => {
+    const { router } = makeRouter({
+      productCode: "arda",
+      redisValue: JSON.stringify({ lastSeenAt: newer, via: "s2s" }),
+      atlasEvidence: "malformed-json",
+    });
+    await expect(router.get(makeReq(), PRODUCT_ID)).resolves.toMatchObject({
+      entitlement: { lastSeenAt: newer, via: "s2s" },
+      entitlementEvidence: { direct: { lastSeenAt: newer }, atlas: null },
+    });
   });
 });
 

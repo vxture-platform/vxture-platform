@@ -12,8 +12,9 @@
  *   (docs/20-specs/000-platform/opera/40-product-registry.md §2 step 2).
  *
  *   What the marker is — and is not:
- *   - A last-seen timestamp, not a ledger. One key per product, overwritten
- *     on every write; there is no history and no count.
+ *   - The compatibility key preserves the latest sampled observation used by
+ *     the launch checklist. Separate keys retain direct and Atlas reads even
+ *     when another credential is used afterwards.
  *   - Attribution follows the credential. S2S callers are attributed to
  *     `act.sub` (which `scopeToS2sCaller` already forces to equal the
  *     requested product). Shared-internal-header callers carry no identity,
@@ -106,7 +107,7 @@ export const C2_SIGNAL_KEY_INFIX = "integration:c2:";
 /** 30 days: long enough to survive a quiet product, short enough to expire a retired one. */
 export const C2_SIGNAL_TTL_SEC = 30 * 24 * 60 * 60;
 
-/** Unchanged observations are written at most once per product per minute. */
+/** Minimum interval for unchanged observations and independently sampled evidence. */
 export const C2_SIGNAL_THROTTLE_MS = 60_000;
 
 /**
@@ -135,7 +136,7 @@ export class EntitlementSeenRecorder {
   private readonly now: () => number;
   private readonly throttleMs: number;
   private readonly ttlSec: number;
-  /** Last attempt (not last success) per product — a failing Redis must not be hammered either. */
+  /** Last attempt per Redis key, including failed writes. */
   private readonly lastAttemptAt = new Map<string, number>();
   /** Preserve credential and workspace transitions inside the normal sampling window. */
   private readonly lastContext = new Map<string, string>();
@@ -159,20 +160,24 @@ export class EntitlementSeenRecorder {
    */
   record(input: EntitlementSeenInput): void {
     const now = this.now();
-    const last = this.lastAttemptAt.get(input.productCode);
+    const key = c2SignalKey(this.keyPrefix, input.productCode);
     const context = JSON.stringify([
       input.via,
       input.workspaceId,
       input.reporter || null,
     ]);
-    if (
-      last !== undefined &&
-      now - last < this.throttleMs &&
-      (this.failing || this.lastContext.get(input.productCode) === context)
-    )
-      return;
-    this.lastAttemptAt.set(input.productCode, now);
-    this.lastContext.set(input.productCode, context);
+    const writeSummary =
+      !this.isThrottled(key, now) ||
+      (!this.failing && this.lastContext.get(key) !== context);
+    const source =
+      input.reporter === "atlas" ? "atlas" : !input.reporter ? "direct" : null;
+    const evidenceKey =
+      !this.failing && input.via === "s2s" && source
+        ? c2SignalKey(this.keyPrefix, `${source}:${input.productCode}`)
+        : null;
+    const writeEvidence =
+      evidenceKey !== null && !this.isThrottled(evidenceKey, now);
+    if (!writeSummary && !writeEvidence) return;
 
     const value: EntitlementSeenSignal = {
       lastSeenAt: new Date(now).toISOString(),
@@ -181,8 +186,21 @@ export class EntitlementSeenRecorder {
       workspaceId: input.workspaceId,
       ...(input.reporter ? { reporter: input.reporter } : {}),
     };
-    const key = c2SignalKey(this.keyPrefix, input.productCode);
+    if (writeSummary) {
+      this.lastContext.set(key, context);
+      this.write(key, value, now);
+    }
 
+    if (writeEvidence && !this.failing) this.write(evidenceKey, value, now);
+  }
+
+  private isThrottled(key: string, now: number): boolean {
+    const last = this.lastAttemptAt.get(key);
+    return last !== undefined && now - last < this.throttleMs;
+  }
+
+  private write(key: string, value: EntitlementSeenSignal, now: number): void {
+    this.lastAttemptAt.set(key, now);
     let pending: Promise<unknown>;
     try {
       pending = this.client.set(key, JSON.stringify(value), "EX", this.ttlSec);
