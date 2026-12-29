@@ -6,6 +6,7 @@
  * CI (no DB) skips it. Run locally:
  *   PROVISION_ITEST=1 DATABASE_URL=postgresql://... pnpm test
  */
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
@@ -38,8 +39,11 @@ describe.skipIf(!RUN)("provisioning deliverer (integration)", () => {
   let service: ProvisioningService;
   let server: Server;
   const received: Received[] = [];
+  const failureAlerts: string[] = [];
   // controllable: fail the next N deliveries with 500 (retry testing)
   let failNext = 0;
+  let redirectStatus: number | undefined;
+  let redirectedRequests = 0;
 
   const cfg: DispatchConfig = {
     maxAttempts: 3,
@@ -57,7 +61,11 @@ describe.skipIf(!RUN)("provisioning deliverer (integration)", () => {
       repo,
       cfg,
       { resolve: (ref) => (ref === "ITEST_SECRET" ? SECRET : null) },
-      { deliveryFailed: () => {} },
+      {
+        deliveryFailed: ({ deliveryId }) => {
+          failureAlerts.push(deliveryId);
+        },
+      },
     );
 
     // ── Fixture chain (idempotent): user → tenant → workspace → product →
@@ -114,6 +122,11 @@ describe.skipIf(!RUN)("provisioning deliverer (integration)", () => {
     );
 
     server = createServer((req, res) => {
+      if (req.url === "/redirect-target") {
+        redirectedRequests++;
+        res.writeHead(200).end();
+        return;
+      }
       const chunks: Buffer[] = [];
       req.on("data", (c) => chunks.push(c as Buffer));
       req.on("end", () => {
@@ -131,6 +144,10 @@ describe.skipIf(!RUN)("provisioning deliverer (integration)", () => {
           event: req.headers["x-vxture-event"] as string,
           delivery: req.headers["x-vxture-delivery"] as string,
         });
+        if (redirectStatus !== undefined) {
+          res.writeHead(redirectStatus, { location: "/redirect-target" }).end();
+          return;
+        }
         if (failNext > 0) {
           failNext--;
           res.statusCode = 500;
@@ -240,6 +257,57 @@ describe.skipIf(!RUN)("provisioning deliverer (integration)", () => {
     );
     expect(row.rows[0].status).toBe("delivered");
   });
+
+  it.each([301, 302, 303, 307, 308])(
+    "keeps a %i response at the registered endpoint and applies the retry policy",
+    async (status) => {
+      const deliveryId = await service.enqueueEvent({
+        workspaceId: WORKSPACE,
+        tenantId: TENANT,
+        applicationId: XUANZHEN_APP,
+        appCode: "xuanzhen",
+        event: "subscription_changed",
+        idempotencyKey: randomUUID(),
+        data: {},
+      });
+      expect(deliveryId).toBeTruthy();
+
+      redirectStatus = status;
+      try {
+        for (let attempt = 1; attempt <= cfg.maxAttempts; attempt++) {
+          const terminal = attempt === cfg.maxAttempts;
+          const result = await service.dispatchPending();
+          expect(result).toMatchObject({
+            delivered: 0,
+            retried: terminal ? 0 : 1,
+            failed: terminal ? 1 : 0,
+          });
+          const row = await pool.query(
+            `select status, attempts, response_code from provisioning.webhook_deliveries where id=$1`,
+            [deliveryId],
+          );
+          expect(row.rows[0]).toEqual({
+            status: terminal ? "failed" : "pending",
+            attempts: attempt,
+            response_code: status,
+          });
+          if (!terminal) {
+            await pool.query(
+              `update provisioning.webhook_deliveries set next_retry_at=now() where id=$1`,
+              [deliveryId],
+            );
+          }
+        }
+      } finally {
+        redirectStatus = undefined;
+      }
+      expect(redirectedRequests).toBe(0);
+      const attempts = received.filter((r) => r.delivery === deliveryId);
+      expect(attempts).toHaveLength(cfg.maxAttempts);
+      expect(attempts.every((r) => r.signatureValid)).toBe(true);
+      expect(failureAlerts.filter((id) => id === deliveryId)).toHaveLength(1);
+    },
+  );
 
   it("recovers an expired lease back to pending", async () => {
     // Insert a stuck 'delivering' row with an expired lease. idempotency_key +
