@@ -199,12 +199,17 @@ describe("runLaunchChecks —— C2 那条上的 reporter 从 BFF 信号到实�
       workspaceId: string | null;
       reporter?: string | null;
     } | null,
+    entitlementEvidence?: {
+      direct: { lastSeenAt: string } | null;
+      atlas: { lastSeenAt: string } | null;
+    },
   ): void {
     vi.mocked(api.get).mockImplementation(async (url: string) => {
       if (url.includes("/integration-signals")) {
         return {
           login: null,
           entitlement,
+          entitlementEvidence,
           consume: null,
           s2s: null,
           provision: null,
@@ -303,6 +308,40 @@ describe("runLaunchChecks —— C2 那条上的 reporter 从 BFF 信号到实�
     expect(c2?.status).toBe("pass");
     expect(c2 && "delegatedReporter" in c2).toBe(false);
     expect(signalFacts(c2)).toEqual({});
+  });
+
+  it("shows independent Atlas evidence after a product read becomes the summary", async () => {
+    const lastSeenAt = "2026-12-29T11:00:00.000Z";
+    stubSignals(
+      { lastSeenAt, via: "s2s", workspaceId: "ws-1", reporter: null },
+      {
+        direct: { lastSeenAt },
+        atlas: { lastSeenAt: "2026-12-29T10:00:00.000Z" },
+      },
+    );
+    const c2 = (await runLaunchChecks(PRODUCT, { locale: "zh-CN" })).find(
+      (result) => result.id === "c2-entitlement",
+    );
+    expect(c2?.status).toBe("pass");
+    expect(c2?.detail).toMatch(/产品直连 Bearer：.+；Atlas 代读：.+。/);
+    expect(c2?.detail).not.toContain("未观测");
+    expect(signalFacts(c2)).toEqual({});
+  });
+
+  it("shows unobserved Bearer sources when only the legacy summary exists", async () => {
+    stubSignals(
+      {
+        lastSeenAt: "2026-12-29T11:00:00.000Z",
+        via: "internal-auth",
+        workspaceId: "ws-1",
+      },
+      { direct: null, atlas: null },
+    );
+    const c2 = (await runLaunchChecks(PRODUCT)).find(
+      (result) => result.id === "c2-entitlement",
+    );
+    expect(c2?.status).toBe("pass");
+    expect(c2?.detail).toContain("产品直连 Bearer：未观测；Atlas 代读：未观测");
   });
 
   it("30 天内没人读过：c2 fail，也没有 reporter", async () => {

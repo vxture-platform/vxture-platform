@@ -202,6 +202,10 @@ interface IntegrationSignalsLite {
     /** 代上报（决策 3 PR C）：持代上报票替它读的 L1 上报者（如 `atlas`）；null = 产品自己。 */
     reporter?: string | null;
   } | null;
+  entitlementEvidence?: {
+    direct: { lastSeenAt: string } | null;
+    atlas: { lastSeenAt: string } | null;
+  };
   consume: { lastEventAt: string; metricKey: string } | null;
   /** C1 出站。形状与 opera-bff 的 `S2sSignal` 一致——两边不互相引类型，靠单测钉住。 */
   s2s: { lastSeenAt: string; target: string; mode: string } | null;
@@ -795,15 +799,23 @@ export async function runLaunchChecks(
           : "把《产品接入通则》的开通回执一节发给对方;它收到 tenant.provisioned 并建好空间后，用 stable 客户端换取带渠道的 S2S 票，携带读取到的 seq 调 POST /provisioning/ack。不接也能上线。",
       href: entitlementsHref,
     });
+    const c2Evidence = signals.entitlementEvidence;
+    const directObserved = c2Evidence?.direct?.lastSeenAt;
+    const atlasObserved = c2Evidence?.atlas?.lastSeenAt;
+    const evidenceDetail = c2Evidence
+      ? ` 产品直连 Bearer：${directObserved ? formatAt(directObserved, opts.locale) : "未观测"}；Atlas 代读：${atlasObserved ? formatAt(atlasObserved, opts.locale) : "未观测"}。`
+      : "";
     results.push({
       id: "c2-entitlement",
       label: "C2 权益拉取",
-      what: "对方调过 GET /platform/entitlements。平台只记「最近一次」（30 天过期），不是台账——回答的是接没接通，不是调了多少次。",
+      what: "观察 30 天内成功调用 GET /platform/entitlements 的记录，并显示产品直连和 Atlas 代读各自的最近采样。",
       side: "theirs",
       status: entitlement ? "pass" : "fail",
-      detail: entitlement
-        ? `最近一次 ${formatAt(entitlement.lastSeenAt, opts.locale)}，经 ${describeVia(entitlement.via)}；产品 ${product.productCode}；代报方 ${entitlement.reporter ?? "无"}；请求 ${entitlement.requestId ?? "未记录"}；环境 / 客户端未记录。观察窗口 30 天，最多一分钟采样；历史 legacy 累计单独显示。`
-        : "最近 30 天内没有以这个产品码拉过权益。",
+      detail:
+        (entitlement
+          ? `最近一次 ${formatAt(entitlement.lastSeenAt, opts.locale)}，经 ${describeVia(entitlement.via)}；产品 ${product.productCode}；代报方 ${entitlement.reporter ?? "无"}；请求 ${entitlement.requestId ?? "未记录"}；环境 / 客户端未记录。观察窗口 30 天；历史 legacy 累计单独显示。`
+          : "最近 30 天内没有以这个产品码拉过权益的汇总记录。") +
+        evidenceDetail,
       remedy: entitlement
         ? null
         : "这一项卡「转正式版」，不卡上线。上线、发布套餐之后，让一个测试用途的真实租户订阅并使用；对方在那个工作空间以 S2S 令牌拉一次权益后重跑。",

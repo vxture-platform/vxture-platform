@@ -63,6 +63,10 @@
 
 《产品接入通则》和《产品接入范本》分别维护平台与产品侧的 C2／C3 现行要求。 [产品接入通则](https://vxturestudio.feishu.cn/wiki/BLiew6NUnix96zkmJrTcmUJ3nab) · [产品接入范本](https://vxturestudio.feishu.cn/wiki/VRi0wAooni0Kjnkj4PrcnHqNnlc)
 
+### C2 成功调用的来源
+
+`GET /platform/entitlements` 成功后，`IntegrationSignalService` 继续写入原有按产品汇总的 Redis 键 `integration:c2:<product>`，供接入检查和工作区关联使用。产品直连 Bearer 和 Atlas 委托代读另各写一个 30 天过期的键，分别为 `integration:c2:direct:<product>` 与 `integration:c2:atlas:<product>`。每个来源在单实例内最多每分钟采样一次，保存时间、工作区、请求号和已验证的来源。旧共享凭据仍计入原月度观察和汇总记录。权益读取失败时不写成功信号。Redis 写入异步且失败隔离，权益响应由原有读路径决定。 [写入器](../../../../bff/platform-api/src/platform/integration-signal.service.ts)
+
 仓内[产品接入架构](../../../30-design/product_200_integration.md)说明三通道分工。[Arda 原交接资料](../../../20-specs/210-arda/30-arda_200_interface.md)记录当时的产品接入背景。
 
 ## 运行环境

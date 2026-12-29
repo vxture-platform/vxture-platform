@@ -18,6 +18,7 @@
  *   C2 键由 platform-api 写、这里读，两边各自拼同一个字符串
  *   （`<REDIS_KEY_PREFIX>integration:c2:<productCode>`）——两个 BFF 之间不许互相
  *   引用，所以形状靠注释与两边的单测互相钉住。
+ *   The direct and Atlas keys add source evidence alongside the legacy summary.
  *
  *   ── 2026-09-17 增：开通与投递（`acceptance` 那条链的另外两段）──
  *
@@ -228,6 +229,10 @@ export interface IntegrationSignalsRecord {
     lastLoginAt: string | null;
   }[];
   entitlement: EntitlementSignal | null;
+  entitlementEvidence: {
+    direct: EntitlementSignal | null;
+    atlas: EntitlementSignal | null;
+  };
   consume: ConsumeSignal | null;
   s2s: S2sSignal | null;
   provision: ProvisionSignal | null;
@@ -241,9 +246,9 @@ export interface IntegrationSignalsRecord {
   legacyAuth: LegacyAuthSignal;
 }
 
-/** 只用到 GET 与 HGETALL；ioredis 满足它，单测给假的。 */
+/** Redis read commands used by the integration checklist. */
 export interface SignalRedisReader {
-  get(key: string): Promise<string | null>;
+  mget(...keys: string[]): Promise<(string | null)[]>;
   hgetall(key: string): Promise<Record<string, string>>;
 }
 
@@ -377,6 +382,35 @@ export function parseEntitlementSignal(
   };
 }
 
+/** Prefer the newer observation for this source while older writers are still running. */
+function latestSourceEvidence(
+  raw: string | null,
+  key: string,
+  summary: EntitlementSignal | null,
+  reporter: "atlas" | null,
+): EntitlementSignal | null {
+  let stored: EntitlementSignal | null = null;
+  try {
+    stored = parseEntitlementSignal(raw, key);
+  } catch {
+    // Optional evidence must not invalidate the existing checklist summary.
+  }
+  const matches = (
+    signal: EntitlementSignal | null,
+  ): signal is EntitlementSignal =>
+    signal?.via === "s2s" &&
+    signal.reporter === reporter &&
+    Number.isFinite(Date.parse(signal.lastSeenAt));
+
+  if (!matches(stored)) return matches(summary) ? summary : null;
+  if (
+    matches(summary) &&
+    Date.parse(summary.lastSeenAt) > Date.parse(stored.lastSeenAt)
+  )
+    return summary;
+  return stored;
+}
+
 /**
  * UTC 月份，与 platform-api 的 `legacyAuthMonth` 同一算法（`toISOString().slice(0, 7)`）。
  *
@@ -453,10 +487,12 @@ export async function readIntegrationSignals(
   }
 
   const key = `${deps.keyPrefix}${C2_SIGNAL_KEY_INFIX}${productCode}`;
+  const directKey = `${deps.keyPrefix}${C2_SIGNAL_KEY_INFIX}direct:${productCode}`;
+  const atlasKey = `${deps.keyPrefix}${C2_SIGNAL_KEY_INFIX}atlas:${productCode}`;
   const month = legacyAuthMonth((deps.now ?? (() => new Date()))());
   const legacyKey = `${deps.keyPrefix}${LEGACY_AUTH_KEY_INFIX}${month}`;
   const [
-    raw,
+    [raw = null, rawDirect = null, rawAtlas = null],
     login,
     usage,
     s2s,
@@ -466,7 +502,7 @@ export async function readIntegrationSignals(
     subscription,
     legacyHash,
   ] = await Promise.all([
-    deps.redis.get(key),
+    deps.redis.mget(key, directKey, atlasKey),
     // Keep evidence scoped to the registered client and its identity realm.
     // These token stores are not partitioned; no arbitrary time cutoff is needed.
     deps.pool.query<LoginRow>(
@@ -609,6 +645,7 @@ export async function readIntegrationSignals(
   const delivered = delivery.rows[0];
   const published = plan.rows[0];
   const subscribed = subscription.rows[0];
+  const entitlement = parseEntitlementSignal(raw, key);
   return {
     clientLogins: login.rows.map((row) => ({
       clientId: row.client_id,
@@ -622,7 +659,11 @@ export async function readIntegrationSignals(
           clientId: loggedIn.client_id,
         }
       : null,
-    entitlement: parseEntitlementSignal(raw, key),
+    entitlement,
+    entitlementEvidence: {
+      direct: latestSourceEvidence(rawDirect, directKey, entitlement, null),
+      atlas: latestSourceEvidence(rawAtlas, atlasKey, entitlement, "atlas"),
+    },
     consume: latest
       ? {
           lastEventAt: toIso(latest.created_at),

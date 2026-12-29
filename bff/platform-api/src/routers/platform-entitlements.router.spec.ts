@@ -18,7 +18,11 @@
  * @date 2026-08-31
  */
 import { describe, expect, it, vi, type Mock } from "vitest";
-import type { IntegrationSignalService } from "../platform/integration-signal.service";
+import {
+  EntitlementSeenRecorder,
+  type EntitlementSeenInput,
+  type IntegrationSignalService,
+} from "../platform/integration-signal.service";
 import type { LegacyAuthUsageService } from "../platform/legacy-auth-usage.service";
 import type { PlatformEntitlementsService } from "../platform/platform-entitlements.service";
 import { PlatformEntitlementsRouter } from "./platform-entitlements.router";
@@ -188,6 +192,38 @@ describe("PlatformEntitlementsRouter — C2 last-seen signal", () => {
       router.resolve({ workspace_id: WS_DECLARED, product: "arda" }, undefined),
     ).rejects.toThrow("db down");
     expect(recordEntitlementRead).not.toHaveBeenCalled();
+  });
+
+  it("keeps successful reads available when Redis rejects and records no success for a failed read", async () => {
+    const { router, resolve, recordEntitlementRead } = makeRouter();
+    const set = vi.fn(async () => {
+      throw new Error("Redis unavailable");
+    });
+    const warn = vi.fn();
+    const recorder = new EntitlementSeenRecorder({
+      client: { set },
+      keyPrefix: "test:",
+      log: { warn, log: vi.fn() },
+    });
+    recordEntitlementRead.mockImplementation((input: EntitlementSeenInput) => {
+      recorder.record(input);
+    });
+    const query = { workspace_id: WS_DECLARED, product: "arda" };
+    await expect(router.resolve(query, DELEGATED_ATLAS)).resolves.toMatchObject(
+      {
+        workspace_id: WS_DECLARED,
+        product: "arda",
+      },
+    );
+    expect(set.mock.calls).toHaveLength(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    resolve.mockRejectedValueOnce(new Error("database unavailable"));
+    await expect(router.resolve(query, S2S_ARDA)).rejects.toThrow(
+      "database unavailable",
+    );
+    expect(recordEntitlementRead).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls).toHaveLength(2);
   });
 });
 
