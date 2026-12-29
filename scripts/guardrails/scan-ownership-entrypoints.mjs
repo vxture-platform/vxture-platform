@@ -133,6 +133,7 @@ const GATE_DECORATORS = new Set([
   "InternalRoute",
 ]);
 const NON_GATE_DECORATORS = new Set([
+  "ApiConsumeContract", // OpenAPI metadata only.
   "Controller",
   "Injectable",
   "Module",
