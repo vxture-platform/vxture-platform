@@ -20,17 +20,25 @@
 
 ### Commerce 域
 
-| 包                                        | 路径                              | 职责                           |
-| ----------------------------------------- | --------------------------------- | ------------------------------ |
-| [`billing.md`](./10-billing.md)           | `services/commerce/billing/`      | 独立账单及支付账本             |
-| [`subscription.md`](./70-subscription.md) | `services/commerce/subscription/` | 订阅、权益、订单与计量         |
-| [开通投递](./90-provisioning.md)          | `services/commerce/provisioning/` | 开通及失效事件队列、投递与重试 |
+| 包与代码入口                                                                            | 职责                           | 设计与验收                                                        |
+| --------------------------------------------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------- |
+| [@vxture/service-billing](../../../../services/commerce/billing/src/index.ts)           | 独立账单及支付账本             | [账单事务](./10-billing.md)                                       |
+| [@vxture/service-subscription](../../../../services/commerce/subscription/src/index.ts) | 订阅、权益、订单与计量         | [订阅权益](./70-subscription.md)                                  |
+| [@vxture/service-provisioning](../../../../services/commerce/provisioning/src/index.ts) | 开通及失效事件队列、投递与重试 | [开通投递](./90-provisioning.md)                                  |
+| [@vxture/service-promotion](../../../../services/commerce/promotion/src/index.ts)       | 券事实、预留和核销操作         | [优惠数据设计](../../../30-design/data_commerce_230_promotion.md) |
 
 ### Platform 域
 
-| 包                          | 路径                         | 职责                           |
-| --------------------------- | ---------------------------- | ------------------------------ |
-| [共享授权](./95-sharing.md) | `services/platform/sharing/` | 共享授权事实、可见集与撤销补投 |
+| 包与代码入口                                                                                  | 职责                                 | 设计与验收                                                                                                  |
+| --------------------------------------------------------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| [@vxture/service-sharing](../../../../services/platform/sharing/src/index.ts)                 | 共享授权事实、可见集与撤销补投       | [共享授权](./95-sharing.md)                                                                                 |
+| [@vxture/service-customer-portal](../../../../services/platform/customer-portal/src/index.ts) | 已发布配置、域名绑定与工作区成员访问 | [平台入口设计](../../../30-design/architecture/00-overview.md#4-platform-entrances-and-product-integration) |
+
+### Operations 域
+
+| 包与代码入口                                                             | 职责                                              | 设计与验收                                                        |
+| ------------------------------------------------------------------------ | ------------------------------------------------- | ----------------------------------------------------------------- |
+| [@vxture/service-ops-todos](../../../../services/ops/todos/src/index.ts) | 从业务状态派生待办，供 Admin 和 Platform API 复用 | [服务层设计](../../../30-design/architecture/04-service-layer.md) |
 
 ### Notification 域
 
