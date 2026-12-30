@@ -87,6 +87,8 @@ describe("minimal desktop backend", () => {
     return `${header}.${payload}.${sign("RSA-SHA256", Buffer.from(`${header}.${payload}`), rsa.privateKey).toString("base64url")}`;
   }
 
+  const prepared = new Map<string, URLSearchParams>();
+
   beforeAll(async () => {
     idp = createServer(async (req, res) => {
       seenRequests.push(req.url ?? "");
@@ -106,6 +108,19 @@ describe("minimal desktop backend", () => {
         `Basic ${Buffer.from("ruyin-desktop:synthetic-only").toString("base64")}`
       ) {
         json({}, 401);
+        return;
+      }
+      if (req.url === "/oidc/authorize/prepare") {
+        const params = new URLSearchParams(text);
+        const id = params.get("state")!;
+        prepared.set(id, params);
+        json(
+          {
+            authorization_url: `${issuer}/oidc/authorize?client_id=ruyin-desktop&request_id=${id}`,
+            callback_ttl_seconds: 1500,
+          },
+          201,
+        );
         return;
       }
       if (req.url === "/oidc/session/status") {
@@ -268,6 +283,10 @@ describe("minimal desktop backend", () => {
     expect(login.status).toBe(302);
     expect(login.headers.get("set-cookie")).toBeNull();
     const authorize = new URL(login.headers.get("location")!);
+    const preparedParams = prepared.get(
+      authorize.searchParams.get("request_id") ?? "",
+    );
+    if (preparedParams) authorize.search = preparedParams.toString();
     expect(authorize.searchParams.get("client_id")).toBe("ruyin-desktop");
     expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
     expect(authorize.href).not.toContain(secret);
@@ -405,13 +424,14 @@ describe("minimal desktop backend", () => {
     ).toBe(409);
   });
 
-  it("expires unclaimed approval and its RP session with the original login deadline", async () => {
+  it("retains a late Auth callback and starts the shorter claim window on approval", async () => {
     const p = await approval();
+    redis.offset = 1_200_000;
     expect((await request(p.callback)).status).toBe(302);
     expect([...redis.values.keys()].some((key) => key.includes(":sess:"))).toBe(
       false,
     );
-    redis.offset = 301000;
+    redis.offset = 1_501_000;
     expect(
       (await post("/auth/native/claim", { deviceSecret: p.secret })).status,
     ).toBe(404);

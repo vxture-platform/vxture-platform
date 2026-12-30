@@ -28,6 +28,7 @@ export async function runLoginTests() {
     "login-retry",
     "captcha-expired",
     "mfa-expired",
+    "success-after-deadline",
   ]) {
     const closeFirst = scenario === "close-first";
     const f = await fixture();
@@ -37,6 +38,11 @@ export async function runLoginTests() {
     const submissions: { captchaToken?: string }[] = [];
     window.p7Login = async (input) => {
       submissions.push(input);
+      if (scenario === "success-after-deadline") {
+        now += 60_001;
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        return { redirectTo: "#completed-sign-in" };
+      }
       if (scenario === "login-retry" && submissions.length === 1)
         throw new Error("human_verification_failed");
       return {
@@ -105,6 +111,21 @@ export async function runLoginTests() {
       await f.respond();
       await verification;
       await flush();
+      if (scenario === "success-after-deadline") {
+        assert(
+          submissions.length === 1,
+          "login was submitted once before expiry",
+        );
+        assert(
+          window.location.hash === "#completed-sign-in",
+          "a successful Auth response must still navigate",
+        );
+        window.history.replaceState(null, "", window.location.pathname);
+        results.push(
+          "a successful response delivered after the deadline still redirects",
+        );
+        continue;
+      }
       if (scenario === "login-retry") {
         assert(
           f.host.textContent?.includes("human_verification_failed"),

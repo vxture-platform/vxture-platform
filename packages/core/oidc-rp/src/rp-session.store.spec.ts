@@ -160,6 +160,10 @@ suite("RP atomic session lifecycle", () => {
   function client(refresh: OidcRpClient["refresh"]): OidcRpClient {
     return {
       buildAuthorizeUrl: () => "",
+      startAuthorization: async () => ({
+        authorizationUrl: "",
+        callbackTtlSeconds: 1500,
+      }),
       buildEndSessionUrl: () => "",
       exchangeCode: async () => session(),
       refresh,

@@ -137,11 +137,6 @@ const client = {
       url.searchParams.set("state", input.state);
       url.searchParams.set("nonce", input.nonce);
       url.searchParams.set("code_challenge", input.codeChallenge);
-      if (input.loginDeadlineMs !== undefined)
-        url.searchParams.set(
-          "vxture_login_deadline",
-          String(input.loginDeadlineMs),
-        );
       if (input.prompt) url.searchParams.set("prompt", input.prompt);
       if (input.tenantHint)
         url.searchParams.set("tenant_hint", input.tenantHint);
@@ -149,6 +144,14 @@ const client = {
         url.searchParams.set("workspace_hint", input.workspaceHint);
       return url.toString();
     },
+  ),
+  startAuthorization: vi.fn(
+    async (
+      input: Parameters<OidcRpClient["buildAuthorizeUrl"]>[0],
+    ): ReturnType<OidcRpClient["startAuthorization"]> => ({
+      authorizationUrl: client.buildAuthorizeUrl(input),
+      callbackTtlSeconds: input.prompt === "none" ? 600 : 1500,
+    }),
   ),
   exchangeCode: vi.fn(async () => tokens),
   verifyIdToken: vi.fn(async () => ({
@@ -281,12 +284,10 @@ describe("Console browser scope after desktop retirement", () => {
     );
     expect(redis.setex).toHaveBeenCalledWith(
       consoleAuthReqKey(PREFIX, url.searchParams.get("state")!),
-      20 * 60,
+      1500,
       JSON.stringify(raw),
     );
-    expect(raw.loginDeadlineMs).toBe(
-      Number(url.searchParams.get("vxture_login_deadline")),
-    );
+    expect(raw).not.toHaveProperty("loginDeadlineMs");
     expect(raw).not.toHaveProperty("surface");
     expect(raw).not.toHaveProperty("handle");
     const done = await callback(url);
@@ -361,13 +362,7 @@ describe("Console browser scope after desktop retirement", () => {
   it("offers a fresh sign-in from an expired browser callback without exchanging the old code", async () => {
     const url = await begin();
     const key = consoleAuthReqKey(PREFIX, url.searchParams.get("state")!);
-    values.set(
-      key,
-      JSON.stringify({
-        ...JSON.parse(values.get(key)!),
-        loginDeadlineMs: Date.now() - 1,
-      }),
-    );
+    values.delete(key);
 
     const browser = await callback(url, "text/html,application/xhtml+xml,*/*");
     expect(browser.status).toBe(303);

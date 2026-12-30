@@ -32,7 +32,6 @@ import {
   randomToken,
   safeReturnTo,
   rpSessionCookieName,
-  HttpOidcRpClient,
   type OidcRpClient,
   type RpAuthService,
   type RpSession,
@@ -59,7 +58,6 @@ interface AuthReq {
   codeVerifier: string;
   nonce: string;
   returnTo: string;
-  loginDeadlineMs?: number;
   prompt?: string;
 }
 
@@ -150,29 +148,25 @@ export class OidcAuthRouter {
       this.rt.allowedReturnOrigins,
       this.rt.defaultReturnTo,
     );
-    const { ttlSeconds, loginDeadlineMs } =
-      HttpOidcRpClient.loginWindow(prompt);
     const payload: AuthReq = {
-      loginDeadlineMs,
       codeVerifier: verifier,
       nonce,
       returnTo: dest,
       ...(prompt && { prompt }),
     };
-    await this.redis.setex(
-      this.authReqKey(state),
-      ttlSeconds,
-      JSON.stringify(payload),
-    );
-    res.redirect(
-      this.client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await this.client.startAuthorization({
         state,
         nonce,
         codeChallenge: challenge,
-        ...(prompt !== "none" && { loginDeadlineMs }),
         ...(prompt !== undefined && { prompt }),
-      }),
+      });
+    await this.redis.setex(
+      this.authReqKey(state),
+      callbackTtlSeconds,
+      JSON.stringify(payload),
     );
+    res.redirect(authorizationUrl);
   }
 
   /** OIDC callback: exchange the code, verify, establish the RP session, set cookie. */
@@ -211,11 +205,7 @@ export class OidcAuthRouter {
     }
     const raw = await this.redis.getdel(this.authReqKey(state));
     const authReq = raw ? (JSON.parse(raw) as AuthReq) : null;
-    if (
-      !authReq ||
-      (authReq.loginDeadlineMs !== undefined &&
-        authReq.loginDeadlineMs <= Date.now())
-    ) {
+    if (!authReq) {
       res.status(400).json({ code: "INVALID_STATE" });
       return;
     }

@@ -23,7 +23,6 @@ import {
   IdentityEventVerificationError,
   IdentityChangeConflict,
   generatePkce,
-  HttpOidcRpClient,
   mapAccessClaims,
   randomToken,
 } from "@vxture/core-oidc-rp"; // ⚠️ 跨层引用: reuse verified identity mapping and browser-binding primitives.
@@ -33,7 +32,6 @@ import { validateBinding } from "./oidc-client";
 import { failure } from "../errors";
 
 interface PendingLogin {
-  loginDeadlineMs?: number;
   silent?: boolean;
   nonce: string;
   verifier: string;
@@ -191,10 +189,7 @@ export class AuthRouter {
       binding = randomToken(),
       nonce = randomToken(),
       pkce = generatePkce();
-    const { ttlSeconds, loginDeadlineMs } =
-      HttpOidcRpClient.loginWindow(prompt);
     const pending: PendingLogin = {
-      loginDeadlineMs,
       silent: prompt === "none",
       nonce,
       verifier: pkce.verifier,
@@ -202,27 +197,26 @@ export class AuthRouter {
       tenantId: runtime.binding.tenantId,
       workspaceId: runtime.binding.workspaceId,
     };
-    await store.redis.setex(
-      `${store.prefix}authreq:${state}`,
-      ttlSeconds,
-      JSON.stringify(pending),
-    );
-    res.cookie(stateCookie(state), binding, {
-      ...cookieOptions(),
-      maxAge: ttlSeconds * 1000,
-    });
-    res.redirect(
-      client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await client.startAuthorization({
         state,
-        ...(prompt !== "none" && { loginDeadlineMs }),
         nonce,
         codeChallenge: pkce.challenge,
         tenantHint: pending.tenantId,
         workspaceHint: pending.workspaceId,
         uiLocales: "zh-CN",
         ...(prompt ? { prompt } : {}),
-      }),
+      });
+    await store.redis.setex(
+      `${store.prefix}authreq:${state}`,
+      callbackTtlSeconds,
+      JSON.stringify(pending),
     );
+    res.cookie(stateCookie(state), binding, {
+      ...cookieOptions(),
+      maxAge: callbackTtlSeconds * 1000,
+    });
+    res.redirect(authorizationUrl);
   }
 
   @Get("callback")
@@ -250,8 +244,6 @@ export class AuthRouter {
     const pending = JSON.parse(raw) as PendingLogin;
     const actual = digest(cookie);
     if (
-      (pending.loginDeadlineMs !== undefined &&
-        pending.loginDeadlineMs <= Date.now()) ||
       actual.length !== pending.binding.length ||
       !timingSafeEqual(Buffer.from(actual), Buffer.from(pending.binding)) ||
       (await store.redis.getdel(key)) !== raw

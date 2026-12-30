@@ -93,6 +93,14 @@ beforeEach(async () => {
       return assertMember(portal, user);
     return { name: "Researcher", workspaceName: "Default" };
   });
+  vi.spyOn(PortalOidcClient.prototype, "startAuthorization").mockImplementation(
+    async function (this: PortalOidcClient, input) {
+      return {
+        authorizationUrl: this.buildAuthorizeUrl(input),
+        callbackTtlSeconds: input.prompt === "none" ? 600 : 1500,
+      };
+    },
+  );
   vi.spyOn(PortalOidcClient.prototype, "exchangeCode").mockResolvedValue({
     idToken: "id",
     accessToken: "access",
@@ -213,13 +221,10 @@ async function begin(prompt?: "none") {
   const key = [...states.keys()].find((entry) =>
     entry.endsWith(`authreq:${state}`),
   )!;
-  const stored = JSON.parse(states.get(key)!);
   expect(response.headers.get("set-cookie")).toContain(
-    `Max-Age=${prompt === "none" ? 600 : 1200}`,
+    `Max-Age=${prompt === "none" ? 600 : 1500}`,
   );
-  expect(auth.searchParams.get("vxture_login_deadline")).toBe(
-    prompt === "none" ? null : String(stored.loginDeadlineMs),
-  );
+  expect(JSON.parse(states.get(key)!)).not.toHaveProperty("loginDeadlineMs");
   return {
     path: `/auth/callback?state=${auth.searchParams.get("state")}&code=ok`,
     cookie: cookie(response),
@@ -228,15 +233,9 @@ async function begin(prompt?: "none") {
 }
 
 describe("customer portal private access", () => {
-  it("rejects the same expired request even if the browser and Redis still hold it", async () => {
+  it("rejects an expired Redis request even if the browser still presents a binding", async () => {
     const start = await begin();
-    states.set(
-      start.key,
-      JSON.stringify({
-        ...JSON.parse(states.get(start.key)!),
-        loginDeadlineMs: Date.now() - 1,
-      }),
-    );
+    states.delete(start.key);
     expect((await request(start.path, start.cookie)).status).toBe(400);
     expect(PortalOidcClient.prototype.exchangeCode).not.toHaveBeenCalled();
   });

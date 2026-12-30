@@ -30,7 +30,6 @@ import {
   IdentityEventVerificationError,
   IdentityChangeConflict,
   generatePkce,
-  HttpOidcRpClient,
   randomToken,
   mapAccessClaims,
 } from "@vxture/core-oidc-rp"; // ⚠️ 跨层引用: use platform PKCE and cryptographic randomness.
@@ -43,7 +42,6 @@ import { SessionService } from "./session-service";
 import { CONFIG } from "../tokens";
 
 interface AuthRequest {
-  loginDeadlineMs?: number;
   silent?: boolean;
   nonce: string;
   verifier: string;
@@ -229,10 +227,7 @@ export class AuthRouter {
     const binding = randomToken();
     const nonce = randomToken();
     const pkce = generatePkce();
-    const { ttlSeconds, loginDeadlineMs } =
-      HttpOidcRpClient.loginWindow(prompt);
     const payload: AuthRequest = {
-      loginDeadlineMs,
       nonce,
       verifier: pkce.verifier,
       binding: digest(binding),
@@ -240,19 +235,9 @@ export class AuthRouter {
       ...(prompt === "none" && !hints.tenantId && { silent: true }),
       ...hints,
     };
-    await this.store.redis.setex(
-      `${this.store.prefix}authreq:${state}`,
-      ttlSeconds,
-      JSON.stringify(payload),
-    );
-    res.cookie(this.stateCookie(state), binding, {
-      ...this.options(),
-      maxAge: ttlSeconds * 1000,
-    });
-    res.redirect(
-      this.client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await this.client.startAuthorization({
         state,
-        ...(prompt !== "none" && { loginDeadlineMs }),
         nonce,
         codeChallenge: pkce.challenge,
         uiLocales: (() => {
@@ -267,8 +252,17 @@ export class AuthRouter {
         ...(prompt ? { prompt } : {}),
         ...(hints.tenantId ? { tenantHint: hints.tenantId } : {}),
         ...(hints.workspaceId ? { workspaceHint: hints.workspaceId } : {}),
-      }),
+      });
+    await this.store.redis.setex(
+      `${this.store.prefix}authreq:${state}`,
+      callbackTtlSeconds,
+      JSON.stringify(payload),
     );
+    res.cookie(this.stateCookie(state), binding, {
+      ...this.options(),
+      maxAge: callbackTtlSeconds * 1000,
+    });
+    res.redirect(authorizationUrl);
   }
 
   private async assertPortalAccount(
@@ -355,8 +349,6 @@ export class AuthRouter {
     const pending = JSON.parse(raw) as AuthRequest;
     const actual = digest(cookie);
     if (
-      (pending.loginDeadlineMs !== undefined &&
-        pending.loginDeadlineMs <= Date.now()) ||
       actual.length !== pending.binding.length ||
       !timingSafeEqual(Buffer.from(actual), Buffer.from(pending.binding))
     )

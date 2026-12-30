@@ -36,6 +36,10 @@ function fixture(expires = now() + 3600) {
   } satisfies RpAuthStore;
   const client = {
     buildAuthorizeUrl: () => "",
+    startAuthorization: async () => ({
+      authorizationUrl: "",
+      callbackTtlSeconds: 1500,
+    }),
     buildEndSessionUrl: () => "",
     exchangeCode: vi.fn(async () => session),
     refresh: vi.fn(async () => ({

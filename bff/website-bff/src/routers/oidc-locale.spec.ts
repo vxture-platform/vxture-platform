@@ -18,11 +18,12 @@ it.each([
 ])(
   "forwards a supported interface preference to Accounts",
   async (query, cookies, expected) => {
-    const buildAuthorizeUrl = vi.fn(
-      () => "https://accounts.example/oidc/authorize",
-    );
+    const startAuthorization = vi.fn(async () => ({
+      authorizationUrl: "https://accounts.example/oidc/authorize",
+      callbackTtlSeconds: 1500,
+    }));
     const router = new OidcAuthRouter(
-      { buildAuthorizeUrl } as never,
+      { startAuthorization } as never,
       {} as never,
       {} as never,
       { setex: vi.fn() } as never,
@@ -40,7 +41,7 @@ it.each([
       { query, cookies } as unknown as Request,
       { redirect } as unknown as Response,
     );
-    expect(buildAuthorizeUrl).toHaveBeenCalledWith(
+    expect(startAuthorization).toHaveBeenCalledWith(
       expect.objectContaining({ uiLocales: expected }),
     );
     expect(redirect).toHaveBeenCalledWith(

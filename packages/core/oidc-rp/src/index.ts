@@ -13,6 +13,7 @@ export type {
   RpUser,
   OidcIdClaims,
   OidcAuthRequest,
+  OidcAuthorizeParameters,
   OidcRpClient,
 } from "./types";
 

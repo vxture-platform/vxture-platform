@@ -23,7 +23,7 @@ import {
 } from "@nestjs/common";
 import { buildAccessTokenBlacklistKey } from "@vxture/core-auth";
 import { VxConfigService } from "@vxture/core-config";
-import { AUTH_CONSTANTS } from "@vxture-platform/shared";
+import type { OidcAuthorizeRequest } from "../oidc/oidc.service";
 import Redis from "ioredis";
 import { createHash, randomUUID } from "node:crypto";
 import type { OidcSessionStatus } from "../oidc/session-status";
@@ -100,7 +100,7 @@ export interface PendingProfileCompletion {
 }
 
 export interface OidcLoginChallenge {
-  /** The RP's interactive deadline, which can only shorten this request. */
+  /** Absolute deadline issued by Auth for this authorization. */
   loginDeadlineMs?: number;
   /** A focus/resume probe must never bypass an explicit interactive prompt. */
   requiresReauthentication?: boolean;
@@ -1060,23 +1060,50 @@ return 0`,
 
   // ─── OIDC: login challenge (parked authorize request) ─────────────────────
 
+  /** Persist an authenticated authorization request until the browser arrives. */
+  async storeOidcAuthorizationRequest(
+    id: string,
+    prepared: { request: OidcAuthorizeRequest; deadline: number },
+  ): Promise<void> {
+    const key = this.oidcAuthorizationKey(prepared.request.clientId, id);
+    const stored = await this.requireReadyClient().set(
+      key,
+      JSON.stringify(prepared),
+      "PXAT",
+      prepared.deadline,
+      "NX",
+    );
+    if (stored !== "OK")
+      throw new ServiceUnavailableException(
+        "authorization_request_store_failed",
+      );
+  }
+
+  /** The client namespace prevents one RP from consuming another RP's request. */
+  async consumeOidcAuthorizationRequest(
+    clientId: string,
+    id: string,
+  ): Promise<{ request: OidcAuthorizeRequest; deadline: number } | null> {
+    const key = this.oidcAuthorizationKey(clientId, id);
+    const raw = await this.requireReadyClient().getdel(key);
+    return raw === null ? null : JSON.parse(raw);
+  }
+
+  private oidcAuthorizationKey(clientId: string, id: string): string {
+    return `${this.prefix}oidc:authorize:${encodeURIComponent(clientId)}:${id}`;
+  }
+
   async storeOidcLoginChallenge(
     challenge: string,
     payload: OidcLoginChallenge,
   ): Promise<void> {
     const client = this.requireReadyClient();
     const key = `${this.prefix}oidc:login:${challenge}`;
-    const now = Date.now();
-    const cap = now + AUTH_CONSTANTS.INTERACTIVE_LOGIN_TTL_SECONDS * 1000;
-    const expiresAt = Math.min(cap, payload.loginDeadlineMs ?? cap);
-    if (expiresAt <= now)
+    const expiresAt = payload.loginDeadlineMs;
+    if (expiresAt === undefined || expiresAt <= Date.now())
       throw new BadRequestException("invalid_login_challenge");
-    const stored =
-      payload.loginDeadlineMs === undefined
-        ? payload
-        : { ...payload, loginDeadlineMs: expiresAt };
     try {
-      await client.set(key, JSON.stringify(stored), "PXAT", expiresAt);
+      await client.set(key, JSON.stringify(payload), "PXAT", expiresAt);
     } catch (err) {
       this.logger.error(`storeOidcLoginChallenge failed: ${String(err)}`);
       throw new ServiceUnavailableException(
@@ -1197,8 +1224,19 @@ return 0`,
   ): Promise<void> {
     const client = this.requireReadyClient();
     const key = `${this.prefix}oauth:state:${state}`;
+    const challenge = payload.loginChallenge
+      ? await this.readOidcLoginChallenge(payload.loginChallenge)
+      : null;
+    const deadline = challenge?.loginDeadlineMs;
+    if (
+      payload.loginChallenge &&
+      (!challenge || (deadline ?? Infinity) <= Date.now())
+    )
+      throw new BadRequestException("login_session_expired");
     try {
-      await client.setex(key, ttlSeconds, JSON.stringify(payload));
+      if (deadline === undefined)
+        await client.setex(key, ttlSeconds, JSON.stringify(payload));
+      else await client.set(key, JSON.stringify(payload), "PXAT", deadline);
     } catch (err) {
       this.logger.error(`storeOauthState failed: ${String(err)}`);
       throw new ServiceUnavailableException("OAuth state persistence failed");

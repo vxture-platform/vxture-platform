@@ -21,6 +21,8 @@ Accounts 提供登录与个人资料界面。Auth BFF 持有 OIDC 签发、中�
 
 `IdentityRecoveryRepository` 在 AuthnModule 提供并导出，`IdentityRecoveryRouter` 在 AppModule 注册 `POST /oidc/identity/snapshot` 与 `/events`。仅对显式启用、精确 customer/env/client/地址登记的机密客户端开放 logout-v1；默认无客户端可用。状态和流头同一数据库快照，事件位置在退出原事务内行锁分配；数据库失败为503，不能报告inactive。依赖 DDL25 / 第二份恢复迁移。
 
+网页登录时限由 Auth 在发起请求时确定。平台门户和 FW 使用返回的回跳保留时长，在原授权码有效期内完成校验和换码。配置和流程见 [IdP 授权发起](../../../30-design/identity/070-idp.md#511-发起交互登录及回跳保留时间)。
+
 本地测试不等于发布完成。[接口文档](../../../30-design/identity/150-event-sync-api.md) §2.2–§2.6 和配套 OpenAPI 描述已实现的退出/变化恢复与 Console SSE 子集，完整跨产品目标仍为候选。下文 `/auth`、共享 token cookie 与 source 段落是历史接口资料，不能替代当前 OIDC `/oidc/*`、中央 sid 与 RP 本地会话接入。
 
 ### changes-v1 事实与恢复（2026-11-24 编写时为本地候选）

@@ -45,6 +45,7 @@ import type {
 import {
   OidcService,
   pickSessionForRealm,
+  type OidcAuthorizeRequest,
   type OidcClientCredentials,
   type OidcMfaChallenge,
   type OidcTokenResponse,
@@ -105,6 +106,28 @@ export class OidcRouter {
     return this.oidc.buildDiscoveryDocument();
   }
 
+  /** Register the authorization before navigating to the identity surface. */
+  @Post("oidc/authorize/prepare")
+  @HttpCode(HttpStatus.CREATED)
+  @Header("Cache-Control", "no-store")
+  async prepareAuthorization(
+    @Body() body: Record<string, unknown> | undefined,
+    @Headers("authorization") authorization?: string,
+  ) {
+    if (!body) throw new BadRequestException("invalid_request");
+    const request = parseAuthorizeRequest(body);
+    let credentials: OidcClientCredentials;
+    try {
+      credentials = resolveClientCredentials(
+        { client_id: request.clientId },
+        authorization,
+      );
+    } catch {
+      throw new UnauthorizedException("invalid_client");
+    }
+    return this.oidc.prepareAuthorization(request, credentials);
+  }
+
   /**
    * Authorization endpoint. Validates the request, then either 302s to the
    * client's redirect_uri (success code / OIDC error) or 302s to the IdP login
@@ -116,9 +139,28 @@ export class OidcRouter {
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
-    if (!q.client_id || !q.redirect_uri || !q.scope || !q.code_challenge) {
-      throw new BadRequestException("invalid_request");
+    const presentedId = q.request_id;
+    const clientId = q.client_id;
+    let prepared:
+      | Awaited<ReturnType<OidcService["consumePreparedAuthorization"]>>
+      | undefined;
+    if (presentedId !== undefined) {
+      if (
+        typeof clientId !== "string" ||
+        clientId.length > 256 ||
+        typeof presentedId !== "string" ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(presentedId) ||
+        Object.keys(q).some(
+          (key) => key !== "request_id" && key !== "client_id",
+        )
+      )
+        throw new BadRequestException("invalid_request");
+      prepared = await this.oidc.consumePreparedAuthorization(
+        clientId,
+        presentedId,
+      );
     }
+    const authorization = prepared?.request ?? parseAuthorizeRequest(q);
     // The realm of the requested client decides which session cookie to read.
     // The router cannot know that realm without a client lookup, so it hands
     // BOTH candidates to the service and the service — which has the client —
@@ -138,30 +180,14 @@ export class OidcRouter {
     };
 
     const result = await this.oidc.authorize(
-      {
-        responseType: q.response_type ?? "",
-        clientId: q.client_id,
-        redirectUri: q.redirect_uri,
-        scope: q.scope,
-        state: q.state,
-        codeChallenge: q.code_challenge,
-        codeChallengeMethod: q.code_challenge_method ?? "",
-        nonce: q.nonce,
-        prompt: q.prompt,
-        tenantHint: q.tenant_hint,
-        workspaceHint: q.workspace_hint,
-        loginDeadlineMs:
-          typeof q.vxture_login_deadline === "string" &&
-          /^[0-9]{13}$/.test(q.vxture_login_deadline)
-            ? Number(q.vxture_login_deadline)
-            : undefined,
-      },
+      authorization,
       sids,
+      prepared?.deadline,
     );
 
     const locale =
-      typeof q.ui_locales === "string"
-        ? q.ui_locales
+      typeof authorization.uiLocales === "string"
+        ? authorization.uiLocales
             .split(/\s+/)
             .find((value) => SUPPORTED_LOCALES.includes(value as Locale))
         : undefined;
@@ -944,6 +970,41 @@ export class OidcRouter {
 function resolveUserAgent(req: Request): string | undefined {
   const ua = req.headers["user-agent"];
   return typeof ua === "string" && ua ? ua.slice(0, 512) : undefined;
+}
+
+/** Decode OAuth form or query fields without accepting duplicate arrays. */
+function parseAuthorizeRequest(
+  params: Record<string, unknown>,
+): OidcAuthorizeRequest {
+  const field = (name: string, maximum = 512) => {
+    const value = params[name];
+    if (
+      value !== undefined &&
+      (typeof value !== "string" || value.length > maximum)
+    )
+      throw new BadRequestException("invalid_request");
+    return value;
+  };
+  const clientId = field("client_id", 256);
+  const redirectUri = field("redirect_uri", 2048);
+  const scope = field("scope");
+  const codeChallenge = field("code_challenge", 128);
+  if (!clientId || !redirectUri || !scope || !codeChallenge)
+    throw new BadRequestException("invalid_request");
+  return {
+    clientId,
+    redirectUri,
+    scope,
+    codeChallenge,
+    responseType: field("response_type") ?? "",
+    codeChallengeMethod: field("code_challenge_method") ?? "",
+    state: field("state"),
+    nonce: field("nonce"),
+    prompt: field("prompt"),
+    tenantHint: field("tenant_hint"),
+    workspaceHint: field("workspace_hint"),
+    uiLocales: field("ui_locales"),
+  };
 }
 
 /**

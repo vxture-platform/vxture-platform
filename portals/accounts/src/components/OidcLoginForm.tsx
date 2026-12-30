@@ -338,7 +338,7 @@ export function OidcLoginForm({
         if (!isExpired()) enterMfa(result, startedAt);
         return;
       }
-      if (!isExpired()) window.location.assign(result.redirectTo);
+      window.location.assign(result.redirectTo);
     } catch (error) {
       if (error instanceof SessionExpiredError) {
         expire();
@@ -457,7 +457,7 @@ export function OidcLoginForm({
         if (!isExpired()) enterMfa(result, startedAt);
         return;
       }
-      if (!isExpired()) window.location.assign(result.redirectTo);
+      window.location.assign(result.redirectTo);
     } catch (error) {
       if (error instanceof SessionExpiredError) {
         expire();

@@ -31,6 +31,7 @@ function build(
       expiresInMs: 30_000,
     })),
     storeOidcLoginChallenge: vi.fn(),
+    storeOidcAuthorizationRequest: vi.fn(),
     consumeOidcLoginChallenge: vi.fn(async () => challenge),
     getOidcSession: vi.fn(async (sid: string) => ({
       authMethod: "password+totp",
@@ -51,6 +52,7 @@ function build(
     webauthnRequired: false,
   };
   Object.assign(service, {
+    config: { auth: { OIDC_INTERACTIVE_LOGIN_TTL: 1200 } },
     operators: { findById: vi.fn(async () => operator) },
     customerMfa: { enabled: async () => false },
     redis,
@@ -154,7 +156,7 @@ describe("login metadata and authorization code boundaries", () => {
     });
   });
 
-  it("does not park an expired RP authorization", async () => {
+  it("does not park an expired prepared authorization", async () => {
     const { service, client, redis } = build("customer");
     Object.assign(client, {
       redirectUris: ["https://app.example/callback"],
@@ -169,9 +171,9 @@ describe("login metadata and authorization code boundaries", () => {
         state: "request",
         codeChallenge: "pkce",
         codeChallengeMethod: "S256",
-        loginDeadlineMs: Date.now() - 1,
       },
       {},
+      Date.now() - 1,
     );
     expect(result).toEqual({
       kind: "redirect",
@@ -182,7 +184,7 @@ describe("login metadata and authorization code boundaries", () => {
     expect(redis.getOidcSession).not.toHaveBeenCalled();
   });
 
-  it("retains the RP deadline on a live parked authorization", async () => {
+  it("retains the Auth-issued deadline on a live parked authorization", async () => {
     const { service, client, redis } = build("customer");
     Object.assign(client, {
       redirectUris: ["https://app.example/callback"],
@@ -198,9 +200,9 @@ describe("login metadata and authorization code boundaries", () => {
           scope: "openid",
           codeChallenge: "pkce",
           codeChallengeMethod: "S256",
-          loginDeadlineMs,
         },
         {},
+        loginDeadlineMs,
       ),
     ).resolves.toMatchObject({ kind: "login", realm: "customer" });
     expect(redis.storeOidcLoginChallenge).toHaveBeenCalledWith(

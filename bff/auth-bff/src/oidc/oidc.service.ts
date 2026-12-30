@@ -21,11 +21,7 @@ import {
 } from "@nestjs/common";
 import { ProductIdentityReadService } from "./product-identity-read.service";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import {
-  AUTH_CONSTANTS,
-  SUPPORTED_LOCALES,
-  type Locale,
-} from "@vxture-platform/shared";
+import { SUPPORTED_LOCALES, type Locale } from "@vxture-platform/shared";
 import { VxConfigService } from "@vxture/core-config";
 import {
   AccountService,
@@ -194,7 +190,7 @@ export interface OidcAuthorizeRequest {
   codeChallengeMethod: string;
   nonce?: string | undefined;
   prompt?: string | undefined;
-  loginDeadlineMs?: number | undefined;
+  uiLocales?: string | undefined;
   /** active-org hint (legacy param name tenant_hint maps here). */
   tenantHint?: string | undefined;
   /**
@@ -341,6 +337,7 @@ export class OidcService {
     return {
       issuer,
       authorization_endpoint: `${issuer}/oidc/authorize`,
+      vxture_login_start_endpoint: `${issuer}/oidc/authorize/prepare`,
       token_endpoint: `${issuer}/oidc/token`,
       userinfo_endpoint: `${issuer}/oidc/userinfo`,
       tenant_context_options_endpoint: `${issuer}/oidc/tenant-context/options`,
@@ -1032,6 +1029,81 @@ export class OidcService {
 
   // ─── /authorize ─────────────────────────────────────────────────────────
 
+  /** Prepare a login using the registered client's server credentials. */
+  async prepareAuthorization(
+    req: OidcAuthorizeRequest,
+    credentials: OidcClientCredentials,
+  ): Promise<{ authorization_url: string; callback_ttl_seconds: number }> {
+    const client = await this.authClient(credentials);
+    if (client.clientId !== req.clientId)
+      throw new UnauthorizedException("invalid_client");
+    this.validateAuthorizationClient(client, req);
+    const error = this.authorizationRequestError(client, req);
+    if (error) throw new BadRequestException(error);
+    if (
+      !/^[A-Za-z0-9_-]{43}$/.test(req.codeChallenge) ||
+      !req.state ||
+      !req.nonce ||
+      req.prompt === "none"
+    )
+      throw new BadRequestException("invalid_request");
+
+    const deadline = this.loginDeadline();
+    const id = randomUUID();
+    await this.redis.storeOidcAuthorizationRequest(id, {
+      request: req,
+      deadline,
+    });
+    const authorizationUrl = new URL(
+      "/oidc/authorize",
+      this.config.auth.OIDC_ISSUER,
+    );
+    authorizationUrl.searchParams.set("client_id", client.clientId);
+    authorizationUrl.searchParams.set("request_id", id);
+    return {
+      authorization_url: authorizationUrl.toString(),
+      callback_ttl_seconds:
+        Math.ceil((deadline - Date.now()) / 1000) + OIDC_AUTH_CODE_TTL_SECONDS,
+    };
+  }
+
+  /** Redeem a previously prepared browser request exactly once. */
+  async consumePreparedAuthorization(clientId: string, id: string) {
+    const prepared = await this.redis.consumeOidcAuthorizationRequest(
+      clientId,
+      id,
+    );
+    if (!prepared) throw new BadRequestException("invalid_request");
+    return prepared;
+  }
+
+  private loginDeadline(): number {
+    return Date.now() + this.config.auth.OIDC_INTERACTIVE_LOGIN_TTL * 1000;
+  }
+
+  private validateAuthorizationClient(
+    client: OidcClientConfig,
+    req: OidcAuthorizeRequest,
+  ) {
+    if (client.realm !== "customer" && client.realm !== "workforce")
+      throw new BadRequestException("unsupported_realm");
+    if (!redirectUriAllowed(client.redirectUris, req.redirectUri))
+      throw new BadRequestException("invalid_redirect_uri");
+  }
+
+  private authorizationRequestError(
+    client: OidcClientConfig,
+    req: OidcAuthorizeRequest,
+  ) {
+    if (req.responseType !== "code") return "unsupported_response_type";
+    if (req.codeChallengeMethod !== "S256" || !req.codeChallenge)
+      return "invalid_request";
+    const requested = req.scope.split(/\s+/).filter(Boolean);
+    return requested.every((scope) => client.allowedScopes.includes(scope))
+      ? null
+      : "invalid_scope";
+  }
+
   async authorize(
     req: OidcAuthorizeRequest,
     /**
@@ -1039,29 +1111,15 @@ export class OidcService {
      * 不知道 realm，所以它把两个都交上来。
      */
     sids: RealmSids,
+    preparedDeadline?: number,
   ): Promise<OidcAuthorizeResult> {
     const client = await this.clients.findEnabledByClientId(req.clientId);
-    if (!client) {
-      throw new BadRequestException("invalid_client");
-    }
-    if (client.realm !== "customer" && client.realm !== "workforce") {
-      throw new BadRequestException("unsupported_realm");
-    }
+    if (!client) throw new BadRequestException("invalid_client");
+    this.validateAuthorizationClient(client, req);
+    const error = this.authorizationRequestError(client, req);
+    if (error) return this.errorRedirect(req, error);
     const sid = pickSessionForRealm(client.realm, sids);
-    if (!redirectUriAllowed(client.redirectUris, req.redirectUri)) {
-      throw new BadRequestException("invalid_redirect_uri");
-    }
-    if (req.responseType !== "code") {
-      return this.errorRedirect(req, "unsupported_response_type");
-    }
-    if (req.codeChallengeMethod !== "S256" || !req.codeChallenge) {
-      return this.errorRedirect(req, "invalid_request");
-    }
-    const requested = req.scope.split(/\s+/).filter(Boolean);
-    if (!requested.every((s) => client.allowedScopes.includes(s))) {
-      return this.errorRedirect(req, "invalid_scope");
-    }
-    if (req.loginDeadlineMs !== undefined && req.loginDeadlineMs <= Date.now())
+    if (preparedDeadline !== undefined && preparedDeadline <= Date.now())
       return this.errorRedirect(req, "login_required");
 
     let session = sid ? await this.redis.getOidcSession(sid) : null;
@@ -1125,9 +1183,7 @@ export class OidcService {
       const challenge = randomUUID();
       await this.redis.storeOidcLoginChallenge(challenge, {
         clientId: client.clientId,
-        ...(req.loginDeadlineMs !== undefined && {
-          loginDeadlineMs: req.loginDeadlineMs,
-        }),
+        loginDeadlineMs: preparedDeadline ?? this.loginDeadline(),
         realm: client.realm,
         requiresReauthentication: forcesInteraction,
         redirectUri: req.redirectUri,
@@ -1158,6 +1214,8 @@ export class OidcService {
       activeOrg,
       req.workspaceHint,
     );
+    if (preparedDeadline !== undefined && preparedDeadline <= Date.now())
+      return this.errorRedirect(req, "login_required");
     const code = await this.issueAuthCode({
       client,
       sub: session!.sub,
@@ -1339,8 +1397,7 @@ export class OidcService {
     const loginChallenge = randomUUID();
     await this.redis.storeOidcLoginChallenge(loginChallenge, {
       clientId: `accounts-self:${realm}`,
-      loginDeadlineMs:
-        Date.now() + AUTH_CONSTANTS.INTERACTIVE_LOGIN_TTL_SECONDS * 1000,
+      loginDeadlineMs: this.loginDeadline(),
       realm,
       redirectUri: realm === "customer" ? "/account" : "/workforce/account",
       scope: "openid",
@@ -1692,6 +1749,9 @@ export class OidcService {
         nonce: challenge.nonce,
         sub: session.sub,
         activeOrg: null,
+        ...(challenge.loginDeadlineMs !== undefined && {
+          loginDeadlineMs: challenge.loginDeadlineMs,
+        }),
       });
       return this.onboardingUrl();
     }
@@ -3906,7 +3966,7 @@ export function verifyPkceS256(verifier: string, challenge: string): boolean {
   return computed === challenge;
 }
 
-/** Parse a URL, returning null instead of throwing on malformed input. */
+/** Limit second-factor verification to the remaining login window. */
 function loginMfaTtlSeconds(loginDeadlineMs: number | undefined): number {
   const ttlSeconds = Math.min(
     LOGIN_MFA_TTL_SECONDS,
@@ -3916,6 +3976,7 @@ function loginMfaTtlSeconds(loginDeadlineMs: number | undefined): number {
   return ttlSeconds;
 }
 
+/** Parse a URL, returning null instead of throwing on malformed input. */
 function parseUrlOrNull(u: string): URL | null {
   try {
     return new URL(u);

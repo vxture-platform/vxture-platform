@@ -137,6 +137,7 @@ export class Fixture {
   };
   statusCode = 200;
   tokenCalls = 0;
+  readonly prepared = new Map<string, URLSearchParams>();
   statusCalls = 0;
   statusBody: unknown;
   statusAuthorization: string | undefined;
@@ -180,7 +181,19 @@ export class Fixture {
   async start(): Promise<void> {
     this.idp = createServer(async (req, res) => {
       res.setHeader("content-type", "application/json");
-      if (req.url === "/oidc/jwks") {
+      if (req.url === "/oidc/authorize/prepare") {
+        let body = "";
+        for await (const chunk of req) body += String(chunk);
+        const params = new URLSearchParams(body);
+        const id = params.get("state")!;
+        this.prepared.set(id, params);
+        res.writeHead(201).end(
+          JSON.stringify({
+            authorization_url: `${this.issuer}/oidc/authorize?client_id=workbench&request_id=${id}`,
+            callback_ttl_seconds: 1500,
+          }),
+        );
+      } else if (req.url === "/oidc/jwks") {
         res.end(
           JSON.stringify({
             keys: [
@@ -348,6 +361,9 @@ export class Fixture {
   async begin(path = "/auth/login") {
     const response = await this.request(path);
     const location = new URL(response.headers.get("location")!);
+    const id = location.searchParams.get("request_id");
+    const prepared = id ? this.prepared.get(id) : undefined;
+    if (prepared) location.search = prepared.toString();
     this.nonce = location.searchParams.get("nonce")!;
     return {
       response,
