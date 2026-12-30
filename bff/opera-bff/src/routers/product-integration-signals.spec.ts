@@ -33,8 +33,7 @@ const PRODUCT_ID = "3d9f0c1e-0000-4000-8000-000000000001";
 const NOW = new Date("2026-10-04T12:00:00.000Z");
 const MONTH = "2026-10";
 const LEGACY_KEY = `vx:${LEGACY_AUTH_KEY_INFIX}${MONTH}`;
-/** 没有任何旧凭据调用时的那一段：永远在场，`byRoute` 为空。 */
-const NO_LEGACY = { month: MONTH, byRoute: {} };
+const NO_LEGACY = { month: MONTH, monthlyDataAvailable: false, byRoute: {} };
 
 beforeAll(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
@@ -231,7 +230,7 @@ describe("GET /api/products/:id/integration-signals", () => {
     expect(usageSql).toMatch(/LIMIT 1/);
   });
 
-  it("都没有：九段都是 null，legacyAuth 是空计数（不是 404，产品在，只是没接通）", async () => {
+  it("returns no monthly legacy data when the Redis hash is missing", async () => {
     const { router, hgetall } = makeRouter({ productCode: "karda" });
     await expect(router.get(makeReq(), PRODUCT_ID)).resolves.toEqual({
       clientLogins: [],
@@ -264,7 +263,24 @@ describe("GET /api/products/:id/integration-signals", () => {
     const out = await router.get(makeReq(), PRODUCT_ID);
     expect(out.legacyAuth).toEqual({
       month: MONTH,
+      monthlyDataAvailable: true,
       byRoute: { entitlements: 12, "usage.consume": 3 },
+    });
+  });
+
+  it("reports a present summary without returning other products' counts", async () => {
+    const { router } = makeRouter({
+      productCode: "arda",
+      legacyAuthHash: {
+        "entitlements|karda": "5",
+        "usage.consume|__other__": "2",
+      },
+    });
+    const result = await router.get(makeReq(), PRODUCT_ID);
+    expect(result.legacyAuth).toEqual({
+      month: MONTH,
+      monthlyDataAvailable: true,
+      byRoute: {},
     });
   });
 
@@ -728,9 +744,10 @@ describe("E6 · legacyAuthMonth / parseLegacyAuthSignal", () => {
     );
   });
 
-  it("空 hash = 本月零次：byRoute 是空对象，month 照给", () => {
+  it("uses the requested UTC month even when there are no aggregate fields", () => {
     expect(parseLegacyAuthSignal({}, "arda", "2026-10", "k")).toEqual({
       month: "2026-10",
+      monthlyDataAvailable: false,
       byRoute: {},
     });
   });

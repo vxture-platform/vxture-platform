@@ -57,6 +57,7 @@ import { api, OperaApiError } from "@/lib/api";
 import { isStepUpCancelled, useStepUp } from "@/features/stepup/StepUpProvider";
 import {
   allPassed,
+  legacyAuthDescription,
   runLaunchChecks,
   signalFacts,
   type CheckResult,
@@ -741,11 +742,8 @@ export function LaunchDrawer({
           <p className="text-body-small text-foreground">{row.detail}</p>
         ) : null}
         {row.legacyAuthThisMonth !== undefined ? (
-          /* E6：一句事实，不是控件、不进判定。E3a（产品面停收旧头）那天看这个数。 */
           <p className="text-body-small text-muted-foreground">
-            {tShared("integrationSignals.legacyAuthThisMonth", {
-              count: row.legacyAuthThisMonth,
-            })}
+            {legacyAuthDescription(row.legacyAuthThisMonth, tShared)}
           </p>
         ) : null}
         {row.delegatedReporter !== undefined ? (

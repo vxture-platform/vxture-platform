@@ -18,6 +18,7 @@ import { api } from "@/lib/api";
 import {
   allPassed,
   applyIntegrationApplicability,
+  legacyAuthDescription,
   legacyAuthThisMonth,
   runLaunchChecks,
   signalFacts,
@@ -144,7 +145,7 @@ describe("allPassed —— 只数参与判定的那些", () => {
   });
 });
 
-describe("legacyAuthThisMonth —— E6 那句话里的 n", () => {
+describe("monthly legacy credential evidence", () => {
   it("按路由的计数合成一个总数", () => {
     expect(
       legacyAuthThisMonth({
@@ -153,8 +154,34 @@ describe("legacyAuthThisMonth —— E6 那句话里的 n", () => {
     ).toBe(15);
   });
 
-  it("空 byRoute 是 0——0 要上屏（E3a 那天看的就是 0），不是「没有」", () => {
-    expect(legacyAuthThisMonth({ byRoute: {} })).toBe(0);
+  it("distinguishes a missing summary from one without records for this product", () => {
+    expect(
+      legacyAuthThisMonth({ byRoute: {}, monthlyDataAvailable: false }),
+    ).toBe("no-data");
+    expect(
+      legacyAuthThisMonth({ byRoute: {}, monthlyDataAvailable: true }),
+    ).toBe("no-product-records");
+  });
+
+  it("treats an older BFF's empty map as missing evidence", () => {
+    expect(legacyAuthThisMonth({ byRoute: {} })).toBe("no-data");
+  });
+
+  it("translates each observation without inventing a count for missing records", () => {
+    const translate = vi.fn(() => "message");
+    legacyAuthDescription("no-data", translate);
+    expect(translate).toHaveBeenLastCalledWith(
+      "integrationSignals.legacyAuthNoData",
+    );
+    legacyAuthDescription("no-product-records", translate);
+    expect(translate).toHaveBeenLastCalledWith(
+      "integrationSignals.legacyAuthNoProductRecords",
+    );
+    legacyAuthDescription(15, translate);
+    expect(translate).toHaveBeenLastCalledWith(
+      "integrationSignals.legacyAuthThisMonth",
+      { count: 15 },
+    );
   });
 
   it("BFF 没给这一段：undefined，那句话不上屏；不把「读不到」画成 0", () => {
@@ -171,9 +198,15 @@ describe("signalFacts —— 抽屉的行从实测结果整段抄的那几句事
     ).toEqual({ legacyAuthThisMonth: 3, delegatedReporter: "atlas" });
   });
 
-  it("只有 reporter 也到——atlas 代发、本月零次旧凭据是 E3a 之后的常态", () => {
+  it("keeps Atlas attribution independent of legacy credential evidence", () => {
     expect(signalFacts(check({ delegatedReporter: "atlas" }))).toEqual({
       delegatedReporter: "atlas",
+    });
+  });
+
+  it("carries missing monthly evidence into the launch checklist", () => {
+    expect(signalFacts(check({ legacyAuthThisMonth: "no-data" }))).toEqual({
+      legacyAuthThisMonth: "no-data",
     });
   });
 

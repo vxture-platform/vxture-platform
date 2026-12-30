@@ -46,6 +46,7 @@ import { formatDateTime } from "@vxture-platform/shared";
 import { OperaApiError } from "@/lib/api";
 import {
   healthVerdict,
+  legacyAuthDescription,
   runLaunchChecks,
   type CheckResult,
   type HealthVerdict,
@@ -224,11 +225,8 @@ export function HealthDrawer({
                   {c.detail}
                 </p>
                 {c.legacyAuthThisMonth !== undefined ? (
-                  /* E6：一句事实，不进三态判定。 */
                   <p className="text-body-small text-muted-foreground">
-                    {tShared("integrationSignals.legacyAuthThisMonth", {
-                      count: c.legacyAuthThisMonth,
-                    })}
+                    {legacyAuthDescription(c.legacyAuthThisMonth, tShared)}
                   </p>
                 ) : null}
                 {c.delegatedReporter !== undefined ? (

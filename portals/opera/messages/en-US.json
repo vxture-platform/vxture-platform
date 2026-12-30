@@ -475,7 +475,9 @@
     }
   },
   "integrationSignals": {
-    "legacyAuthThisMonth": "{count, plural, =0 {No calls this month used the legacy shared credential.} one {# call this month still used the legacy shared credential.} other {# calls this month still used the legacy shared credential.}}",
+    "legacyAuthThisMonth": "{count, plural, one {This month's summary recorded # call using the legacy shared credential.} other {This month's summary recorded # calls using the legacy shared credential.}}",
+    "legacyAuthNoData": "No legacy shared credential summary is available for this month.",
+    "legacyAuthNoProductRecords": "This month's summary has no legacy shared credential records for this product.",
     "delegatedReporter": "The latest entitlement read was made by {reporter} on this product's behalf, not by the product with a token of its own."
   },
   "productGrants": {
