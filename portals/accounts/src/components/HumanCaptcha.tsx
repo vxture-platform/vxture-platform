@@ -19,6 +19,8 @@ type Failure = "unavailable" | "network" | "expired" | "incomplete";
 type Status = "loading" | "challenge" | "verified" | "disabled" | "error";
 interface CaptchaInstance {
   destroyCaptcha: () => void;
+  config?: { CaptchaType?: string };
+  startTracelessVerification?: () => void | Promise<void>;
 }
 interface CaptchaOptions {
   SceneId: string;
@@ -97,6 +99,7 @@ export function useHumanCaptcha(realm: Realm, onDemand = false) {
   const [status, setStatus] = useState<Status>("loading");
   const [generation, setGeneration] = useState(0);
   const [verifying, setVerifying] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
   const generationRef = useRef(0);
   const trigger = useRef<(() => void) | null>(null);
   const pending = useRef<{
@@ -116,6 +119,7 @@ export function useHumanCaptcha(realm: Realm, onDemand = false) {
     proofRef.current = "";
     setToken("");
     setStatus("loading");
+    setTimedOut(false);
     generationRef.current += 1;
     trigger.current = null;
     setGeneration(generationRef.current);
@@ -174,11 +178,15 @@ export function useHumanCaptcha(realm: Realm, onDemand = false) {
     }
     if (status !== "challenge" || !trigger.current)
       return Promise.resolve(null);
+    setTimedOut(false);
     setVerifying(true);
     return new Promise((resolve) => {
       pending.current = {
         resolve,
-        timer: setTimeout(reset, 120000),
+        timer: setTimeout(() => {
+          reset();
+          setTimedOut(true);
+        }, 120000),
       };
       trigger.current?.();
     });
@@ -199,6 +207,7 @@ export function useHumanCaptcha(realm: Realm, onDemand = false) {
         onStatus={update}
         onRetry={reset}
         onDemand={onDemand}
+        timedOut={timedOut}
         onTrigger={registerTrigger}
         onCancel={cancel}
       />
@@ -216,6 +225,7 @@ function HumanCaptcha({
   onStatus,
   onRetry,
   onDemand,
+  timedOut,
   onTrigger,
   onCancel,
 }: {
@@ -224,6 +234,7 @@ function HumanCaptcha({
   onStatus: (status: Status, token?: string) => void;
   onRetry: () => void;
   onDemand: boolean;
+  timedOut: boolean;
   onTrigger: (start: (() => void) | null) => void;
   onCancel: () => void;
 }) {
@@ -306,7 +317,23 @@ function HumanCaptcha({
             else {
               clearTimeout(initialization);
               instance = value;
-              onTrigger(() => button.current?.click());
+              if (onDemand && value.config?.CaptchaType === "TRACELESS") {
+                // A traceless scene has no popup to open until verification starts.
+                const start = value.startTracelessVerification?.bind(value);
+                if (!start) {
+                  fail("unavailable");
+                  return;
+                }
+                onTrigger(async () => {
+                  try {
+                    await start();
+                  } catch {
+                    if (!completed) fail("unavailable");
+                  }
+                });
+              } else {
+                onTrigger(() => button.current?.click());
+              }
               update("challenge");
             }
           },
@@ -393,11 +420,13 @@ function HumanCaptcha({
       host?.replaceChildren();
     };
   }, [realm, language, id, onStatus, onDemand, onTrigger, onCancel]);
+  const showFailure = status === "error" || timedOut;
+  const failureReason = status === "error" ? failure : "expired";
   return (
     <div
       className="accounts-captcha"
       data-testid="human-captcha"
-      data-state={status}
+      data-state={showFailure ? "error" : status}
       data-trigger={onDemand ? "action" : "standalone"}
     >
       <div id={id} ref={container} />
@@ -414,12 +443,12 @@ function HumanCaptcha({
       >
         {formText("complete_human_verification")}
       </Button>
-      {status === "error" ? (
+      {showFailure ? (
         <Banner
           className="accounts-recovery-feedback"
-          tone={failure === "network" ? "danger" : "warning"}
-          title={formText(`captcha_${failure}_title`)}
-          description={formText(`captcha_${failure}_detail`)}
+          tone={failureReason === "network" ? "danger" : "warning"}
+          title={formText(`captcha_${failureReason}_title`)}
+          description={formText(`captcha_${failureReason}_detail`)}
           action={
             <Button
               type="button"
