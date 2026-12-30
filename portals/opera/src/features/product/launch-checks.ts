@@ -107,12 +107,8 @@ export interface CheckResult {
    * 其它值是别的页面，抽屉里以新标签页打开。
    */
   href?: string;
-  /**
-   * E6：本月仍走旧共享凭据的调用次数（只挂在 C2 那一条上）。**数据不是文案**：句子由
-   * 抽屉经 next-intl 拼（`integrationSignals.legacyAuthThisMonth`），不参与任何判定。
-   * `undefined` = BFF 没给这一段，不上屏。
-   */
-  legacyAuthThisMonth?: number;
+  /** Monthly legacy credential evidence displayed alongside the C2 result. */
+  legacyAuthThisMonth?: LegacyAuthObservation;
   /**
    * 代上报（决策 3 PR C，2026-10-04）：最近一次 C2 读是 L1 上报者（如 `atlas`）持代上报票
    * 替这个产品发起的，不是产品自己换票。只挂在 C2 那一条上；同样**数据不是文案**，句子由抽屉
@@ -242,25 +238,43 @@ interface IntegrationSignalsLite {
     status: string;
     startAt: string;
   } | null;
-  /**
-   * E6（2026-10-04）：本月（UTC）仍走旧共享凭据的调用次数，按路由分。opera-bff 永远给
-   * 这一段（空 `byRoute` = 本月零次）；这里仍写成可选，老一版 BFF 不给时那句话就不上屏，
-   * 而不是把「读不到」画成 0。
-   */
-  legacyAuth?: { month: string; byRoute: Record<string, number> };
+  legacyAuth?: LegacyAuthSignal;
 }
 
-/**
- * E6：把按路由的计数合成一个数。`undefined` = BFF 没给这一段（不显示），不是 0。
- *
- * @param legacyAuth - opera-bff `legacyAuth` 段
- * @returns 本月走旧凭据的总次数；没有这一段时 undefined
- */
+interface LegacyAuthSignal {
+  month: string;
+  monthlyDataAvailable?: boolean;
+  byRoute: Record<string, number>;
+}
+
+type LegacyAuthObservation = number | "no-data" | "no-product-records";
+
+/** An older BFF's empty map carries no evidence that the monthly hash exists. */
 export function legacyAuthThisMonth(
-  legacyAuth: { byRoute: Record<string, number> } | undefined,
-): number | undefined {
+  legacyAuth: Omit<LegacyAuthSignal, "month"> | undefined,
+): LegacyAuthObservation | undefined {
   if (!legacyAuth) return undefined;
-  return Object.values(legacyAuth.byRoute).reduce((sum, n) => sum + n, 0);
+  const counts = Object.values(legacyAuth.byRoute);
+  if (counts.length > 0) return counts.reduce((sum, count) => sum + count, 0);
+  return legacyAuth.monthlyDataAvailable ? "no-product-records" : "no-data";
+}
+
+type LegacyAuthMessage =
+  | "integrationSignals.legacyAuthThisMonth"
+  | "integrationSignals.legacyAuthNoData"
+  | "integrationSignals.legacyAuthNoProductRecords";
+
+export function legacyAuthDescription(
+  observation: LegacyAuthObservation,
+  translate: (key: LegacyAuthMessage, values?: { count: number }) => string,
+): string {
+  if (observation === "no-data")
+    return translate("integrationSignals.legacyAuthNoData");
+  if (observation === "no-product-records")
+    return translate("integrationSignals.legacyAuthNoProductRecords");
+  return translate("integrationSignals.legacyAuthThisMonth", {
+    count: observation,
+  });
 }
 
 /**
@@ -680,10 +694,12 @@ export async function runLaunchChecks(
       subscription,
       legacyAuth,
     } = signals;
-    /* E6：挂在 C2 那条上的一个数。exactOptionalPropertyTypes：没有就不给键。 */
-    const legacyCount = legacyAuthThisMonth(legacyAuth);
+    // Display the observation on the C2 row without changing its verdict.
+    const legacyObservation = legacyAuthThisMonth(legacyAuth);
     const legacyAuthField =
-      legacyCount === undefined ? {} : { legacyAuthThisMonth: legacyCount };
+      legacyObservation === undefined
+        ? {}
+        : { legacyAuthThisMonth: legacyObservation };
     /* 端到端链路 —— **呈现型，不写回检查单**（没有 itemCode）。
      *
      * `acceptance` 的判据是 `login → provision → gate → consume → invalidate` 五段。

@@ -475,7 +475,9 @@
     }
   },
   "integrationSignals": {
-    "legacyAuthThisMonth": "{count, plural, =0 {本月没有调用走旧的共享凭据。} other {本月仍有 # 次调用走旧的共享凭据。}}",
+    "legacyAuthThisMonth": "本月汇总记录了 {count, number} 次旧共享凭据调用。",
+    "legacyAuthNoData": "本月暂无旧共享凭据汇总数据。",
+    "legacyAuthNoProductRecords": "本月汇总中没有该产品的旧共享凭据记录。",
     "delegatedReporter": "最近一次权益拉取由 {reporter} 代为发起，不是这个产品自己换票调的。"
   },
   "productGrants": {

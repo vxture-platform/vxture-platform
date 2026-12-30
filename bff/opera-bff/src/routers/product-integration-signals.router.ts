@@ -61,10 +61,9 @@
  *   S2S 票（E3a）。那天 owner 要的是一张「谁还在走」的表，C2 的「最近一次」键答不了
  *   （只存最后一笔）。platform-api 现在按 **UTC 月**写一个 hash
  *   `<REDIS_KEY_PREFIX>integration:legacy-auth:<YYYY-MM>`，field `<route>|<product>`，
- *   HINCRBY、90 天过期（`legacy-auth-usage.service.ts`）；这里 HGETALL 本月那把、只取本
- *   产品的 field，回 `legacyAuth: { month, byRoute }`。**永远在场、不是 null**：`byRoute`
- *   为空就是「本月零次」——E3a 那天要看的恰恰是 0。它不进任何判定，门户在 C2 那格旁
- *   显示一句话。
+ *   HINCRBY、90 天过期（`legacy-auth-usage.service.ts`）。
+ *   HGETALL supplies the month's recorded counters. Opera reports whether the
+ *   aggregate is present alongside this product's counters.
  *
  * @author AI-Generated
  * @date 2026-08-31
@@ -207,13 +206,15 @@ export interface LoginSignal {
  * E6：本月（UTC）仍走旧共享凭据的调用次数，按路由分。
  *
  * platform-api 按月写 hash（field `<route>|<product>`，HINCRBY，90 天过期）；这里只取
- * 本产品的 field。**永远在场**（不是 null）：`byRoute` 为空对象就是「本月零次」。
+ * 本产品的 field。
  * `route` 是 platform-api 的字面量（`entitlements` / `usage.consume` / `usage.gauge` /
  * `sharing.visible-set` / `provisioning.ack`），原样回显，不做词表映射。
  */
 export interface LegacyAuthSignal {
   /** `YYYY-MM`（UTC）——读的是哪个月的 hash。 */
   month: string;
+  /** Whether Redis returned any aggregate fields for the UTC month. */
+  monthlyDataAvailable: boolean;
   /** route → 次数。 */
   byRoute: Record<string, number>;
 }
@@ -436,8 +437,9 @@ export function parseLegacyAuthSignal(
   month: string,
   key: string,
 ): LegacyAuthSignal {
+  const entries = Object.entries(hash);
   const byRoute: Record<string, number> = {};
-  for (const [field, raw] of Object.entries(hash)) {
+  for (const [field, raw] of entries) {
     const at = field.indexOf("|");
     if (at < 0) {
       throw internalError(
@@ -455,7 +457,7 @@ export function parseLegacyAuthSignal(
     }
     byRoute[field.slice(0, at)] = Number(raw);
   }
-  return { month, byRoute };
+  return { month, monthlyDataAvailable: entries.length > 0, byRoute };
 }
 
 /**
@@ -630,8 +632,7 @@ export async function readIntegrationSignals(
           LIMIT 1`,
       [productId],
     ),
-    /* E6：本月的 legacy-auth hash 整把取回，下面只留本产品的 field。
-         键不存在时 HGETALL 回空对象，不是 null——所以这一段永远有值。 */
+    // Redis returns an empty object when the monthly hash is absent.
     deps.redis.hgetall(legacyKey),
   ]);
 
