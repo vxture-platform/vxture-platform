@@ -150,6 +150,11 @@ export class OidcRouter {
         prompt: q.prompt,
         tenantHint: q.tenant_hint,
         workspaceHint: q.workspace_hint,
+        loginDeadlineMs:
+          typeof q.vxture_login_deadline === "string" &&
+          /^[0-9]{13}$/.test(q.vxture_login_deadline)
+            ? Number(q.vxture_login_deadline)
+            : undefined,
       },
       sids,
     );
@@ -229,7 +234,7 @@ export class OidcRouter {
   async loginContext(
     @Query("login_challenge") challenge: string | undefined,
     @Res({ passthrough: true }) res: Response,
-  ): Promise<{ realm: "customer" | "workforce" }> {
+  ): Promise<{ realm: "customer" | "workforce"; expiresInMs: number }> {
     res.setHeader("Cache-Control", "no-store");
     if (!challenge) throw new BadRequestException("invalid_request");
     return this.oidc.loginContext(challenge);

@@ -511,6 +511,8 @@
     "phone_number": "手机号",
     "sending": "发送中...",
     "security_verifying": "安全验证中…",
+    "login_request_expired_title": "本次登录已超时",
+    "login_request_expired_detail": "请从原应用重新发起登录。",
     "checking_code": "验证中...",
     "back_to_sign_in": "返回登录",
     "enter_your_email_to_receive_a_reset_link": "输入注册邮箱，获取重置链接",

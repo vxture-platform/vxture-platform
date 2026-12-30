@@ -67,6 +67,20 @@ function makeClient(): HttpOidcRpClient {
 const now = Math.floor(Date.now() / 1000);
 
 describe("HttpOidcRpClient.buildAuthorizeUrl", () => {
+  it("sets one interactive deadline and retains the separate silent probe window", () => {
+    const before = Date.now();
+    const interactive = HttpOidcRpClient.loginWindow();
+    const silent = HttpOidcRpClient.loginWindow("none");
+    expect(interactive.ttlSeconds).toBe(1200);
+    expect(interactive.loginDeadlineMs).toBeGreaterThanOrEqual(
+      before + 1200000,
+    );
+    expect(interactive.loginDeadlineMs).toBeLessThanOrEqual(
+      Date.now() + 1200000,
+    );
+    expect(silent.ttlSeconds).toBe(600);
+  });
+
   it("builds a PKCE S256 authorize URL with the configured client/scopes", () => {
     const url = new URL(
       makeClient().buildAuthorizeUrl({
@@ -118,6 +132,19 @@ describe("HttpOidcRpClient.buildAuthorizeUrl", () => {
       }),
     );
     expect(url.searchParams.has("workspace_hint")).toBe(false);
+    expect(url.searchParams.has("vxture_login_deadline")).toBe(false);
+  });
+
+  it("passes the RP's interactive deadline as a millisecond timestamp", () => {
+    const url = new URL(
+      makeClient().buildAuthorizeUrl({
+        state: "st",
+        nonce: "nc",
+        codeChallenge: "ch",
+        loginDeadlineMs: 1800000000000,
+      }),
+    );
+    expect(url.searchParams.get("vxture_login_deadline")).toBe("1800000000000");
   });
 });
 

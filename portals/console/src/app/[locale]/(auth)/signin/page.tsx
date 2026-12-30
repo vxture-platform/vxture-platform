@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
+import { buttonVariants } from "@vxture/design-system";
 import { buildRpLoginUrl } from "@/api/console-bff";
 
 /**
@@ -16,12 +17,33 @@ import { buildRpLoginUrl } from "@/api/console-bff";
 export default function SignInPage() {
   const params = useSearchParams();
   const t = useTranslations("login");
+  const expired = params.get("reason") === "authorization_expired";
 
   useEffect(() => {
+    if (expired) return;
     const next = params.get("next") || "/";
     const returnTo = new URL(next, window.location.origin).toString();
     window.location.assign(buildRpLoginUrl(returnTo));
-  }, [params]);
+  }, [expired, params]);
+
+  if (expired) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-md p-lg text-center">
+        <h1 className="text-heading-small">
+          {t("authorization_expired_title")}
+        </h1>
+        <p className="text-body-small text-muted-foreground">
+          {t("authorization_expired_detail")}
+        </p>
+        <a
+          href={buildRpLoginUrl()}
+          className={buttonVariants({ size: "action" })}
+        >
+          {t("restart_sign_in")}
+        </a>
+      </main>
+    );
+  }
 
   return (
     <main className="flex min-h-screen items-center justify-center">

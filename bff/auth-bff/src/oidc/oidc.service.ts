@@ -21,7 +21,11 @@ import {
 } from "@nestjs/common";
 import { ProductIdentityReadService } from "./product-identity-read.service";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { SUPPORTED_LOCALES, type Locale } from "@vxture-platform/shared";
+import {
+  AUTH_CONSTANTS,
+  SUPPORTED_LOCALES,
+  type Locale,
+} from "@vxture-platform/shared";
 import { VxConfigService } from "@vxture/core-config";
 import {
   AccountService,
@@ -89,7 +93,7 @@ import type {
 } from "@simplewebauthn/server";
 
 /** Operator two-step login: pending MFA challenge TTL + failed-attempt cap. */
-const OPERATOR_MFA_PENDING_TTL_SECONDS = 300;
+const LOGIN_MFA_TTL_SECONDS = 300;
 const OPERATOR_MFA_MAX_ATTEMPTS = 5;
 /**
  * Single-use authorization code lifetime. Was 60s, which is fine for normal
@@ -190,6 +194,7 @@ export interface OidcAuthorizeRequest {
   codeChallengeMethod: string;
   nonce?: string | undefined;
   prompt?: string | undefined;
+  loginDeadlineMs?: number | undefined;
   /** active-org hint (legacy param name tenant_hint maps here). */
   tenantHint?: string | undefined;
   /**
@@ -250,6 +255,7 @@ export interface OidcMfaChallenge {
   status: "mfa_required";
   realm?: "customer" | "workforce";
   mfaToken: string;
+  expiresInMs: number;
   /** Registered second factors usable now; empty when enrollment is required. */
   methods: string[];
   /** Required policy but nothing enrolled → run enroll-on-login before verify. */
@@ -271,6 +277,7 @@ export interface OidcEnrollCompletion extends OidcLoginCompletion {
 
 /** Snapshot fields needed to resume an authorize and issue the code. */
 interface OperatorAuthorizeSnapshot {
+  expiresAt?: number;
   credentialVersion?: string;
   authenticationVersion?: string;
   enrollRequired?: boolean;
@@ -1054,6 +1061,8 @@ export class OidcService {
     if (!requested.every((s) => client.allowedScopes.includes(s))) {
       return this.errorRedirect(req, "invalid_scope");
     }
+    if (req.loginDeadlineMs !== undefined && req.loginDeadlineMs <= Date.now())
+      return this.errorRedirect(req, "login_required");
 
     let session = sid ? await this.redis.getOidcSession(sid) : null;
     // 已被远程下线(持久镜像 status ≠ active)的中央会话不再可用于静默 SSO。
@@ -1116,6 +1125,9 @@ export class OidcService {
       const challenge = randomUUID();
       await this.redis.storeOidcLoginChallenge(challenge, {
         clientId: client.clientId,
+        ...(req.loginDeadlineMs !== undefined && {
+          loginDeadlineMs: req.loginDeadlineMs,
+        }),
         realm: client.realm,
         requiresReauthentication: forcesInteraction,
         redirectUri: req.redirectUri,
@@ -1327,6 +1339,8 @@ export class OidcService {
     const loginChallenge = randomUUID();
     await this.redis.storeOidcLoginChallenge(loginChallenge, {
       clientId: `accounts-self:${realm}`,
+      loginDeadlineMs:
+        Date.now() + AUTH_CONSTANTS.INTERACTIVE_LOGIN_TTL_SECONDS * 1000,
       realm,
       redirectUri: realm === "customer" ? "/account" : "/workforce/account",
       scope: "openid",
@@ -1604,9 +1618,10 @@ export class OidcService {
    */
   async loginContext(
     loginChallenge: string,
-  ): Promise<{ realm: IdentityRealm }> {
-    const challenge = await this.redis.readOidcLoginChallenge(loginChallenge);
-    if (!challenge) throw new BadRequestException("invalid_login_challenge");
+  ): Promise<{ realm: IdentityRealm; expiresInMs: number }> {
+    const context = await this.redis.oidcLoginContext(loginChallenge);
+    if (!context) throw new BadRequestException("invalid_login_challenge");
+    const { payload: challenge } = context;
     const client = await this.loginClient(challenge.clientId);
     if (!client || client.realm !== challenge.realm) {
       throw new BadRequestException("invalid_client_realm");
@@ -1614,7 +1629,7 @@ export class OidcService {
     if (challenge.realm !== "customer" && challenge.realm !== "workforce") {
       throw new BadRequestException("unsupported_realm");
     }
-    return { realm: challenge.realm };
+    return { realm: challenge.realm, expiresInMs: context.expiresInMs };
   }
 
   /**
@@ -1772,19 +1787,31 @@ export class OidcService {
     meta?: { ipAddress?: string | undefined; userAgent?: string | undefined },
     mfaVerified = false,
   ): Promise<OidcLoginResult> {
+    if (
+      challenge.loginDeadlineMs !== undefined &&
+      challenge.loginDeadlineMs <= Date.now()
+    ) {
+      throw new BadRequestException("invalid_login_challenge");
+    }
     if (!mfaVerified && (await this.customerMfa.enabled(userId))) {
       const mfaToken = randomUUID();
-      await this.redis.storeAccountsCeremony(mfaToken, {
-        kind: "customer-login",
-        userId,
-        challenge,
-        authMethod,
-        meta: meta ?? {},
-      });
+      const ttlSeconds = loginMfaTtlSeconds(challenge.loginDeadlineMs);
+      await this.redis.storeAccountsCeremony(
+        mfaToken,
+        {
+          kind: "customer-login",
+          userId,
+          challenge,
+          authMethod,
+          meta: meta ?? {},
+        },
+        ttlSeconds,
+      );
       return {
         status: "mfa_required",
         realm: "customer",
         mfaToken,
+        expiresInMs: ttlSeconds * 1000,
         methods: ["totp"],
         enrollRequired: false,
         enrollFactor: null,
@@ -1872,6 +1899,9 @@ export class OidcService {
           nonce: challenge.nonce,
           sub: `usr_${userId}`,
           activeOrg,
+          ...(challenge.loginDeadlineMs !== undefined && {
+            loginDeadlineMs: challenge.loginDeadlineMs,
+          }),
         });
         return {
           sid,
@@ -2175,6 +2205,7 @@ export class OidcService {
     });
     const mfaToken = randomUUID();
     const now = Math.floor(Date.now() / 1000);
+    const ttlSeconds = loginMfaTtlSeconds(challenge.loginDeadlineMs);
     await this.redis.storeOperatorMfaPending(
       mfaToken,
       {
@@ -2191,13 +2222,14 @@ export class OidcService {
         attempts: 0,
         enrollRequired: decision.enrollRequired,
         webauthnRequired: decision.webauthnRequired,
-        expiresAt: now + OPERATOR_MFA_PENDING_TTL_SECONDS,
+        expiresAt: now + ttlSeconds,
       },
-      OPERATOR_MFA_PENDING_TTL_SECONDS,
+      ttlSeconds,
     );
     return {
       status: "mfa_required",
       mfaToken,
+      expiresInMs: ttlSeconds * 1000,
       methods,
       enrollRequired: decision.enrollRequired,
       enrollFactor: decision.enrollFactor,
@@ -2726,6 +2758,7 @@ export class OidcService {
   ): Promise<OidcLoginCompletion> {
     const fresh = await this.operators.findById(operator.id);
     if (
+      (snap.expiresAt !== undefined && snap.expiresAt <= Date.now() / 1000) ||
       !snap.credentialVersion ||
       fresh?.credentialVersion !== snap.credentialVersion ||
       (!snap.enrollRequired &&
@@ -3874,6 +3907,15 @@ export function verifyPkceS256(verifier: string, challenge: string): boolean {
 }
 
 /** Parse a URL, returning null instead of throwing on malformed input. */
+function loginMfaTtlSeconds(loginDeadlineMs: number | undefined): number {
+  const ttlSeconds = Math.min(
+    LOGIN_MFA_TTL_SECONDS,
+    Math.floor(((loginDeadlineMs ?? Infinity) - Date.now()) / 1000),
+  );
+  if (ttlSeconds <= 0) throw new BadRequestException("invalid_login_challenge");
+  return ttlSeconds;
+}
+
 function parseUrlOrNull(u: string): URL | null {
   try {
     return new URL(u);

@@ -31,6 +31,7 @@ import {
   randomToken,
   safeReturnTo,
   rpSessionCookieName,
+  HttpOidcRpClient,
   type OidcRpClient,
   type RpAuthService,
   type RpSession,
@@ -58,6 +59,7 @@ interface AuthReq {
   codeVerifier: string;
   nonce: string;
   returnTo: string;
+  loginDeadlineMs?: number;
   prompt?: string;
 }
 
@@ -143,7 +145,10 @@ export class OidcAuthRouter {
       this.rt.allowedReturnOrigins,
       this.rt.defaultReturnTo,
     );
+    const { ttlSeconds, loginDeadlineMs } =
+      HttpOidcRpClient.loginWindow(prompt);
     const payload: AuthReq = {
+      loginDeadlineMs,
       codeVerifier: verifier,
       nonce,
       returnTo: dest,
@@ -151,7 +156,7 @@ export class OidcAuthRouter {
     };
     await this.redis.setex(
       this.authReqKey(state),
-      600,
+      ttlSeconds,
       JSON.stringify(payload),
     );
     res.redirect(
@@ -159,6 +164,7 @@ export class OidcAuthRouter {
         state,
         nonce,
         codeChallenge: challenge,
+        ...(prompt !== "none" && { loginDeadlineMs }),
         ...(prompt !== undefined && { prompt }),
       }),
     );
@@ -211,7 +217,12 @@ export class OidcAuthRouter {
       return;
     }
     const raw = await this.redis.getdel(this.authReqKey(state));
-    if (!raw) {
+    const authReq = raw ? (JSON.parse(raw) as AuthReq) : null;
+    if (
+      !authReq ||
+      (authReq.loginDeadlineMs !== undefined &&
+        authReq.loginDeadlineMs <= Date.now())
+    ) {
       /* state 在 Redis 里找不到——过期或已被用掉。重新发起登录就好，所以这是
          少数几个真的可重试的 4xx。 */
       res.status(400).json({
@@ -222,8 +233,6 @@ export class OidcAuthRouter {
       });
       return;
     }
-    const authReq = JSON.parse(raw) as AuthReq;
-
     const tokens = await this.client.exchangeCode({
       code,
       codeVerifier: authReq.codeVerifier,

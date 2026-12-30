@@ -137,6 +137,11 @@ const client = {
       url.searchParams.set("state", input.state);
       url.searchParams.set("nonce", input.nonce);
       url.searchParams.set("code_challenge", input.codeChallenge);
+      if (input.loginDeadlineMs !== undefined)
+        url.searchParams.set(
+          "vxture_login_deadline",
+          String(input.loginDeadlineMs),
+        );
       if (input.prompt) url.searchParams.set("prompt", input.prompt);
       if (input.tenantHint)
         url.searchParams.set("tenant_hint", input.tenantHint);
@@ -255,10 +260,13 @@ async function begin(query = "") {
   expect(response.status).toBe(302);
   return new URL(response.headers.get("location")!);
 }
-async function callback(url: URL) {
+async function callback(url: URL, accept = "application/json") {
   return fetch(
     `${base}/auth/callback?code=code&state=${url.searchParams.get("state")}`,
-    { redirect: "manual", headers: { Cookie: `${COOKIE}=browser` } },
+    {
+      redirect: "manual",
+      headers: { Cookie: `${COOKIE}=browser`, Accept: accept },
+    },
   );
 }
 // ============================================================================
@@ -270,6 +278,14 @@ describe("Console browser scope after desktop retirement", () => {
     const url = await begin();
     const raw = JSON.parse(
       values.get(consoleAuthReqKey(PREFIX, url.searchParams.get("state")!))!,
+    );
+    expect(redis.setex).toHaveBeenCalledWith(
+      consoleAuthReqKey(PREFIX, url.searchParams.get("state")!),
+      20 * 60,
+      JSON.stringify(raw),
+    );
+    expect(raw.loginDeadlineMs).toBe(
+      Number(url.searchParams.get("vxture_login_deadline")),
     );
     expect(raw).not.toHaveProperty("surface");
     expect(raw).not.toHaveProperty("handle");
@@ -328,6 +344,11 @@ describe("Console browser scope after desktop retirement", () => {
 
   it("preserves browser silent-login failure handling", async () => {
     const url = await begin("?prompt=none");
+    expect(redis.setex).toHaveBeenCalledWith(
+      consoleAuthReqKey(PREFIX, url.searchParams.get("state")!),
+      600,
+      expect.any(String),
+    );
     const response = await fetch(
       `${base}/auth/callback?error=login_required&state=${url.searchParams.get("state")}`,
       { redirect: "manual" },
@@ -335,6 +356,31 @@ describe("Console browser scope after desktop retirement", () => {
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toContain(rt.defaultReturnTo);
     expect(response.headers.get("set-cookie")).toBeTruthy();
+  });
+
+  it("offers a fresh sign-in from an expired browser callback without exchanging the old code", async () => {
+    const url = await begin();
+    const key = consoleAuthReqKey(PREFIX, url.searchParams.get("state")!);
+    values.set(
+      key,
+      JSON.stringify({
+        ...JSON.parse(values.get(key)!),
+        loginDeadlineMs: Date.now() - 1,
+      }),
+    );
+
+    const browser = await callback(url, "text/html,application/xhtml+xml,*/*");
+    expect(browser.status).toBe(303);
+    expect(browser.headers.get("location")).toBe(
+      "/signin?reason=authorization_expired",
+    );
+    expect(browser.headers.get("set-cookie")).toBeNull();
+
+    const api = await callback(url);
+    expect(api.status).toBe(400);
+    expect(await api.json()).toEqual({ code: "INVALID_STATE" });
+    expect(client.exchangeCode).not.toHaveBeenCalled();
+    expect(await store.get("browser")).toEqual(oldSession);
   });
 
   it.each([{ surface: "native" }, { handle: HANDLE }])(

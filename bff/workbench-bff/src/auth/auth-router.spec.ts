@@ -210,6 +210,10 @@ describe("authorization", () => {
     expect(start.location.searchParams.get("code_challenge")).toHaveLength(43);
     expect(start.state).toHaveLength(43);
     expect(start.response.headers.get("set-cookie")).toContain("HttpOnly");
+    expect(start.response.headers.get("set-cookie")).toContain("Max-Age=1200");
+    expect(
+      Number(start.location.searchParams.get("vxture_login_deadline")),
+    ).toBeGreaterThan(Date.now());
     const response = await fixture.request(
       `/auth/callback?state=${start.state}&code=ok`,
       start.cookie,

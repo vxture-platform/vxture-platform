@@ -124,6 +124,8 @@ export interface OidcRpClient {
     state: string;
     nonce: string;
     codeChallenge: string;
+    /** End of the RP's interactive window in Unix milliseconds. */
+    loginDeadlineMs?: number;
     /** optional prompt (e.g. "none" for silent re-auth) */
     prompt?: string;
     /** Preferred interface language, carried using the standard OIDC parameter. */

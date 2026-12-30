@@ -30,6 +30,7 @@ import {
   IdentityEventVerificationError,
   IdentityChangeConflict,
   generatePkce,
+  HttpOidcRpClient,
   randomToken,
   mapAccessClaims,
 } from "@vxture/core-oidc-rp"; // ⚠️ 跨层引用: use platform PKCE and cryptographic randomness.
@@ -42,6 +43,7 @@ import { SessionService } from "./session-service";
 import { CONFIG } from "../tokens";
 
 interface AuthRequest {
+  loginDeadlineMs?: number;
   silent?: boolean;
   nonce: string;
   verifier: string;
@@ -227,7 +229,10 @@ export class AuthRouter {
     const binding = randomToken();
     const nonce = randomToken();
     const pkce = generatePkce();
+    const { ttlSeconds, loginDeadlineMs } =
+      HttpOidcRpClient.loginWindow(prompt);
     const payload: AuthRequest = {
+      loginDeadlineMs,
       nonce,
       verifier: pkce.verifier,
       binding: digest(binding),
@@ -237,16 +242,17 @@ export class AuthRouter {
     };
     await this.store.redis.setex(
       `${this.store.prefix}authreq:${state}`,
-      600,
+      ttlSeconds,
       JSON.stringify(payload),
     );
     res.cookie(this.stateCookie(state), binding, {
       ...this.options(),
-      maxAge: 600000,
+      maxAge: ttlSeconds * 1000,
     });
     res.redirect(
       this.client.buildAuthorizeUrl({
         state,
+        ...(prompt !== "none" && { loginDeadlineMs }),
         nonce,
         codeChallenge: pkce.challenge,
         uiLocales: (() => {
@@ -349,6 +355,8 @@ export class AuthRouter {
     const pending = JSON.parse(raw) as AuthRequest;
     const actual = digest(cookie);
     if (
+      (pending.loginDeadlineMs !== undefined &&
+        pending.loginDeadlineMs <= Date.now()) ||
       actual.length !== pending.binding.length ||
       !timingSafeEqual(Buffer.from(actual), Buffer.from(pending.binding))
     )

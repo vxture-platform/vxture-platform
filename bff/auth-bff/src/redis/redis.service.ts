@@ -8,11 +8,12 @@
  * not Redis. Redis key namespace:
  *   {prefix}blacklist:{jti}            → revoked access token (jti)
  *   {prefix}oidc:code:{code}           → OIDC authorization code (TTL set by caller, single-use)
- *   {prefix}oidc:login:{challenge}     → parked authorize request (TTL 10min)
+ *   {prefix}oidc:login:{challenge}     → parked authorize request (TTL up to 20 min)
  *   {prefix}sess:{sid} (+ :org)        → OIDC central session + per-client active_org
  */
 
 import {
+  BadRequestException,
   Inject,
   Injectable,
   Logger,
@@ -22,6 +23,7 @@ import {
 } from "@nestjs/common";
 import { buildAccessTokenBlacklistKey } from "@vxture/core-auth";
 import { VxConfigService } from "@vxture/core-config";
+import { AUTH_CONSTANTS } from "@vxture-platform/shared";
 import Redis from "ioredis";
 import { createHash, randomUUID } from "node:crypto";
 import type { OidcSessionStatus } from "../oidc/session-status";
@@ -74,10 +76,6 @@ export interface OidcAuthCodePayload {
   authTime: number;
 }
 
-/** Base TTL for a parked authorize request (login_challenge). Generous so a user
- *  filling the login page doesn't lose it; the social round-trip re-anchors it
- *  separately (extendOidcLoginChallenge) since provider login+consent is slower. */
-const LOGIN_CHALLENGE_TTL_SECONDS = 1200;
 /**
  * 挂起补齐的时效（30 分钟）。比授权码的 300 秒宽得多——这段时间是**人在填表**，
  * 不是机器在换码；卡在这一步超过半小时，让他从应用重新发起登录更干净。
@@ -90,6 +88,7 @@ const PENDING_PROFILE_TTL_SECONDS = 1800;
  * 补齐完成后据此发授权码、拼回跳 URL——字段就是 issueAuthCode + appendParams 要的那些。
  */
 export interface PendingProfileCompletion {
+  loginDeadlineMs?: number;
   clientId: string;
   redirectUri: string;
   scope: string;
@@ -101,6 +100,8 @@ export interface PendingProfileCompletion {
 }
 
 export interface OidcLoginChallenge {
+  /** The RP's interactive deadline, which can only shorten this request. */
+  loginDeadlineMs?: number;
   /** A focus/resume probe must never bypass an explicit interactive prompt. */
   requiresReauthentication?: boolean;
   clientId: string;
@@ -306,12 +307,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   async storeAccountsCeremony(
     token: string,
     data: Record<string, unknown>,
+    ttlSeconds = 300,
   ): Promise<void> {
     await this.requireReadyClient().set(
       `${this.prefix}accounts:ceremony:${token}`,
       JSON.stringify({ ...data, attempts: 0 }),
       "EX",
-      300,
+      ttlSeconds,
       "NX",
     );
   }
@@ -1026,12 +1028,13 @@ return 0`,
   ): Promise<void> {
     const client = this.requireReadyClient();
     const key = `${this.prefix}oidc:pending-profile:${sid}`;
+    const ttlMs = Math.min(
+      PENDING_PROFILE_TTL_SECONDS * 1000,
+      (payload.loginDeadlineMs ?? Infinity) - Date.now(),
+    );
+    if (ttlMs <= 0) throw new BadRequestException("invalid_login_challenge");
     try {
-      await client.setex(
-        key,
-        PENDING_PROFILE_TTL_SECONDS,
-        JSON.stringify(payload),
-      );
+      await client.psetex(key, ttlMs, JSON.stringify(payload));
     } catch (err) {
       this.logger.error(`storePendingProfileCompletion failed: ${String(err)}`);
       throw new ServiceUnavailableException("pending_profile_store_failed");
@@ -1063,12 +1066,17 @@ return 0`,
   ): Promise<void> {
     const client = this.requireReadyClient();
     const key = `${this.prefix}oidc:login:${challenge}`;
+    const now = Date.now();
+    const cap = now + AUTH_CONSTANTS.INTERACTIVE_LOGIN_TTL_SECONDS * 1000;
+    const expiresAt = Math.min(cap, payload.loginDeadlineMs ?? cap);
+    if (expiresAt <= now)
+      throw new BadRequestException("invalid_login_challenge");
+    const stored =
+      payload.loginDeadlineMs === undefined
+        ? payload
+        : { ...payload, loginDeadlineMs: expiresAt };
     try {
-      await client.setex(
-        key,
-        LOGIN_CHALLENGE_TTL_SECONDS,
-        JSON.stringify(payload),
-      );
+      await client.set(key, JSON.stringify(stored), "PXAT", expiresAt);
     } catch (err) {
       this.logger.error(`storeOidcLoginChallenge failed: ${String(err)}`);
       throw new ServiceUnavailableException(
@@ -1078,11 +1086,8 @@ return 0`,
   }
 
   /**
-   * Refresh a parked login challenge's TTL (best-effort). Used by the social
-   * round-trip to re-anchor the challenge to the (slower) provider login+consent
-   * window so it doesn't expire before the callback. Returns false when the
-   * challenge has already expired/been consumed, so the caller can surface a
-   * clean "re-login" prompt instead of a confusing post-callback failure.
+   * Keep the shared deadline when entering social login. Older clients without
+   * a shared deadline retain their existing provider round-trip behavior.
    */
   async extendOidcLoginChallenge(
     challenge: string,
@@ -1091,10 +1096,43 @@ return 0`,
     const client = this.requireReadyClient();
     const key = `${this.prefix}oidc:login:${challenge}`;
     try {
+      const raw = await client.get(key);
+      if (!raw) return false;
+      const payload = JSON.parse(raw) as OidcLoginChallenge;
+      if (payload.loginDeadlineMs !== undefined)
+        return payload.loginDeadlineMs > Date.now();
       return (await client.expire(key, ttlSeconds)) === 1;
     } catch (err) {
       this.logger.error(`extendOidcLoginChallenge failed: ${String(err)}`);
       return false;
+    }
+  }
+
+  /** Read the challenge and remaining lifetime together for the login page. */
+  async oidcLoginContext(
+    challenge: string,
+  ): Promise<{ payload: OidcLoginChallenge; expiresInMs: number } | null> {
+    const client = this.requireReadyClient();
+    const key = `${this.prefix}oidc:login:${challenge}`;
+    try {
+      const replies = await client.multi().get(key).pttl(key).exec();
+      const [read, ttl] = replies ?? [];
+      if (!read || !ttl || read[0] || ttl[0])
+        throw new Error("OIDC login context could not be read");
+      const raw = read[1];
+      const expiresInMs = ttl[1];
+      if (
+        typeof raw !== "string" ||
+        typeof expiresInMs !== "number" ||
+        expiresInMs <= 0
+      )
+        return null;
+      return { payload: JSON.parse(raw) as OidcLoginChallenge, expiresInMs };
+    } catch (err) {
+      this.logger.error(`oidcLoginContext failed: ${String(err)}`);
+      throw new ServiceUnavailableException(
+        "OIDC login challenge verification failed",
+      );
     }
   }
 

@@ -674,7 +674,10 @@
       "privacy": "隐私政策",
       "cookies": "Cookie 使用政策"
     },
-    "redirecting": "正在跳转到登录…"
+    "redirecting": "正在跳转到登录…",
+    "authorization_expired_title": "登录请求已失效",
+    "authorization_expired_detail": "请重新发起登录，刚才的登录请求无法继续。",
+    "restart_sign_in": "重新登录"
   },
   "manageSubscription": {
     "title": "管理订阅",

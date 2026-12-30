@@ -14,6 +14,7 @@ import {
   type JsonWebKey,
   type KeyObject,
 } from "node:crypto";
+import { AUTH_CONSTANTS } from "@vxture-platform/shared";
 import type {
   OidcIdClaims,
   OidcRpClient,
@@ -42,6 +43,13 @@ interface TokenResponse {
 const CLOCK_SKEW = 60;
 
 export class HttpOidcRpClient implements OidcRpClient {
+  /** Start one deadline for the RP state, browser binding and IdP challenge. */
+  static loginWindow(prompt?: string) {
+    const ttlSeconds =
+      prompt === "none" ? 600 : AUTH_CONSTANTS.INTERACTIVE_LOGIN_TTL_SECONDS;
+    return { ttlSeconds, loginDeadlineMs: Date.now() + ttlSeconds * 1000 };
+  }
+
   private readonly fetchImpl: FetchImpl;
   private keysByKid = new Map<string, KeyObject>();
 
@@ -100,6 +108,7 @@ export class HttpOidcRpClient implements OidcRpClient {
     state: string;
     nonce: string;
     codeChallenge: string;
+    loginDeadlineMs?: number;
     prompt?: string;
     /** Preferred interface language, carried using the standard OIDC parameter. */
     uiLocales?: string;
@@ -118,6 +127,11 @@ export class HttpOidcRpClient implements OidcRpClient {
     u.searchParams.set("nonce", input.nonce);
     u.searchParams.set("code_challenge", input.codeChallenge);
     u.searchParams.set("code_challenge_method", "S256");
+    if (input.loginDeadlineMs !== undefined)
+      u.searchParams.set(
+        "vxture_login_deadline",
+        String(input.loginDeadlineMs),
+      );
     if (input.uiLocales) u.searchParams.set("ui_locales", input.uiLocales);
     if (input.prompt) u.searchParams.set("prompt", input.prompt);
     if (input.tenantHint) u.searchParams.set("tenant_hint", input.tenantHint);

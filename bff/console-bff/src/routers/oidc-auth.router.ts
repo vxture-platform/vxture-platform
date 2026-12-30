@@ -42,6 +42,7 @@ import {
   randomToken,
   safeReturnTo,
   rpSessionCookieName,
+  HttpOidcRpClient,
   type OidcRpClient,
   type RpAuthService,
   type RpSession,
@@ -72,6 +73,7 @@ export interface AuthReq {
   codeVerifier: string;
   nonce: string;
   returnTo: string;
+  loginDeadlineMs?: number;
   prompt?: string;
   /** Portal entry retains its one-time browser binding. */
   surface?: "portal";
@@ -170,7 +172,9 @@ export class OidcAuthRouter {
     // Requests created by the retired desktop flow must never become browser sessions.
     if (
       (pending.surface !== undefined && pending.surface !== "portal") ||
-      "handle" in pending
+      "handle" in pending ||
+      (pending.loginDeadlineMs !== undefined &&
+        pending.loginDeadlineMs <= Date.now())
     )
       return null;
     if (pending.surface === "portal") {
@@ -273,7 +277,10 @@ export class OidcAuthRouter {
       this.rt.defaultReturnTo,
     );
     // Explicit entry surfaces must never degrade into an unscoped browser login.
+    const { ttlSeconds, loginDeadlineMs } =
+      HttpOidcRpClient.loginWindow(prompt);
     const payload: AuthReq = {
+      loginDeadlineMs,
       codeVerifier: verifier,
       nonce,
       returnTo: dest,
@@ -290,7 +297,7 @@ export class OidcAuthRouter {
     };
     await this.redis.setex(
       this.authReqKey(state),
-      600,
+      ttlSeconds,
       JSON.stringify(payload),
     );
     if (binding)
@@ -299,13 +306,14 @@ export class OidcAuthRouter {
         secure: this.rt.cookieSecure,
         sameSite: "lax",
         path: "/",
-        maxAge: 600000,
+        maxAge: ttlSeconds * 1000,
       });
     res.redirect(
       this.client.buildAuthorizeUrl({
         state,
         nonce,
         codeChallenge: challenge,
+        ...(prompt !== "none" && { loginDeadlineMs }),
         uiLocales: (() => {
           const queryLocale: unknown = req.query.ui_locales;
           const cookieLocale: unknown =
@@ -370,6 +378,10 @@ export class OidcAuthRouter {
     }
     const authReq = await this.consumeRequest(state, req, res);
     if (!authReq) {
+      if (req.accepts(["json", "html"]) === "html") {
+        res.redirect(303, "/signin?reason=authorization_expired");
+        return;
+      }
       res.status(400).json({ code: "INVALID_STATE" });
       return;
     }

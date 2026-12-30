@@ -9,6 +9,9 @@
  * @description Global configuration constants for authentication
  */
 export const AUTH_CONSTANTS = {
+  /** Maximum duration of a first-party interactive OIDC sign-in. */
+  INTERACTIVE_LOGIN_TTL_SECONDS: 20 * 60,
+
   /** localStorage key */
   STORAGE_KEY: "auth-storage",
 

@@ -674,7 +674,10 @@
       "privacy": "Privacy Policy",
       "cookies": "Cookie Policy"
     },
-    "redirecting": "Redirecting to sign in…"
+    "redirecting": "Redirecting to sign in…",
+    "authorization_expired_title": "Sign-in request is no longer valid",
+    "authorization_expired_detail": "Start a new sign-in request to continue.",
+    "restart_sign_in": "Sign in again"
   },
   "manageSubscription": {
     "title": "Manage subscription",

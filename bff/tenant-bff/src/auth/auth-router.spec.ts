@@ -209,13 +209,38 @@ async function begin(prompt?: "none") {
   expect(auth.searchParams.get("redirect_uri")).toBe(
     "https://a.ruyin.work/auth/callback",
   );
+  const state = auth.searchParams.get("state")!;
+  const key = [...states.keys()].find((entry) =>
+    entry.endsWith(`authreq:${state}`),
+  )!;
+  const stored = JSON.parse(states.get(key)!);
+  expect(response.headers.get("set-cookie")).toContain(
+    `Max-Age=${prompt === "none" ? 600 : 1200}`,
+  );
+  expect(auth.searchParams.get("vxture_login_deadline")).toBe(
+    prompt === "none" ? null : String(stored.loginDeadlineMs),
+  );
   return {
     path: `/auth/callback?state=${auth.searchParams.get("state")}&code=ok`,
     cookie: cookie(response),
+    key,
   };
 }
 
 describe("customer portal private access", () => {
+  it("rejects the same expired request even if the browser and Redis still hold it", async () => {
+    const start = await begin();
+    states.set(
+      start.key,
+      JSON.stringify({
+        ...JSON.parse(states.get(start.key)!),
+        loginDeadlineMs: Date.now() - 1,
+      }),
+    );
+    expect((await request(start.path, start.cookie)).status).toBe(400);
+    expect(PortalOidcClient.prototype.exchangeCode).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, "none"] as const)(
     "lands in the verified workspace with prompt=%s and blocks cross-host replay",
     async (prompt) => {
