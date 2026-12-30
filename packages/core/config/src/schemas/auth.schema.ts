@@ -135,6 +135,14 @@ export const authSchema = z.object({
   /** OIDC issuer — the public-facing auth origin used as the `iss` claim */
   OIDC_ISSUER: z.string().default("http://localhost:3081"),
 
+  /** Absolute interactive authorization lifetime (seconds), enforced by Auth. */
+  OIDC_INTERACTIVE_LOGIN_TTL: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(3600)
+    .default(1200),
+
   /** Asymmetric signing algorithm for OIDC assets (id_token / access_token) */
   OIDC_ALGORITHM: z.enum(["RS256", "ES256"]).default("RS256"),
 

@@ -235,17 +235,8 @@ export class AuthRouter {
       ...(prompt === "none" && !hints.tenantId && { silent: true }),
       ...hints,
     };
-    await this.store.redis.setex(
-      `${this.store.prefix}authreq:${state}`,
-      600,
-      JSON.stringify(payload),
-    );
-    res.cookie(this.stateCookie(state), binding, {
-      ...this.options(),
-      maxAge: 600000,
-    });
-    res.redirect(
-      this.client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await this.client.startAuthorization({
         state,
         nonce,
         codeChallenge: pkce.challenge,
@@ -261,8 +252,17 @@ export class AuthRouter {
         ...(prompt ? { prompt } : {}),
         ...(hints.tenantId ? { tenantHint: hints.tenantId } : {}),
         ...(hints.workspaceId ? { workspaceHint: hints.workspaceId } : {}),
-      }),
+      });
+    await this.store.redis.setex(
+      `${this.store.prefix}authreq:${state}`,
+      callbackTtlSeconds,
+      JSON.stringify(payload),
     );
+    res.cookie(this.stateCookie(state), binding, {
+      ...this.options(),
+      maxAge: callbackTtlSeconds * 1000,
+    });
+    res.redirect(authorizationUrl);
   }
 
   private async assertPortalAccount(

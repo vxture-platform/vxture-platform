@@ -288,21 +288,8 @@ export class OidcAuthRouter {
       ...(targetTenant ? { tenantId: targetTenant } : {}),
       ...(targetWorkspace ? { workspaceId: targetWorkspace } : {}),
     };
-    await this.redis.setex(
-      this.authReqKey(state),
-      600,
-      JSON.stringify(payload),
-    );
-    if (binding)
-      res.cookie(this.bindingCookie(state), binding, {
-        httpOnly: true,
-        secure: this.rt.cookieSecure,
-        sameSite: "lax",
-        path: "/",
-        maxAge: 600000,
-      });
-    res.redirect(
-      this.client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await this.client.startAuthorization({
         state,
         nonce,
         codeChallenge: challenge,
@@ -318,8 +305,21 @@ export class OidcAuthRouter {
         ...(prompt !== undefined && { prompt }),
         ...(targetTenant ? { tenantHint: targetTenant } : {}),
         ...(targetWorkspace ? { workspaceHint: targetWorkspace } : {}),
-      }),
+      });
+    await this.redis.setex(
+      this.authReqKey(state),
+      callbackTtlSeconds,
+      JSON.stringify(payload),
     );
+    if (binding)
+      res.cookie(this.bindingCookie(state), binding, {
+        httpOnly: true,
+        secure: this.rt.cookieSecure,
+        sameSite: "lax",
+        path: "/",
+        maxAge: callbackTtlSeconds * 1000,
+      });
+    res.redirect(authorizationUrl);
   }
 
   /** OIDC callback: exchange the code, verify, establish the RP session, set cookie. */
@@ -370,6 +370,10 @@ export class OidcAuthRouter {
     }
     const authReq = await this.consumeRequest(state, req, res);
     if (!authReq) {
+      if (req.accepts(["json", "html"]) === "html") {
+        res.redirect(303, "/signin?reason=authorization_expired");
+        return;
+      }
       res.status(400).json({ code: "INVALID_STATE" });
       return;
     }

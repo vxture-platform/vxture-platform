@@ -261,6 +261,47 @@ describe("workforce durable login commit", () => {
   });
 });
 
+it("limits a new workforce MFA continuation to the RP deadline", async () => {
+  const f = fixture();
+  const storeOperatorMfaPending = vi.fn();
+  const loginDeadlineMs = Date.now() + 35_000;
+  Object.assign(f.redis, {
+    storeOperatorMfaPending,
+    readOidcLoginChallenge: vi.fn(async () => ({
+      realm: "workforce",
+      clientId: f.pending.clientId,
+      loginDeadlineMs,
+    })),
+    consumeOidcLoginChallenge: vi.fn(async () => ({})),
+  });
+  Object.assign(f.service, {
+    operators: {
+      findByVerifiedPhone: vi.fn(async () => f.operator),
+      findById: vi.fn(async () => f.operator),
+    },
+    workforcePhone: { verifyCode: vi.fn(async () => true) },
+    operatorGuard: {
+      assertWithinRateLimit: vi.fn(),
+      recordSuccess: vi.fn(),
+    },
+  });
+  const result = await f.service.completeWorkforcePhone({
+    loginChallenge: "challenge",
+    phone: "13800000000",
+    code: "123456",
+  });
+  expect(result).toMatchObject({ status: "mfa_required" });
+  if (!("status" in result)) throw new Error("Expected MFA");
+  expect(result.expiresInMs).toBeLessThanOrEqual(35_000);
+  expect(result.expiresInMs).toBeGreaterThan(0);
+  expect(storeOperatorMfaPending).toHaveBeenCalledWith(
+    result.mfaToken,
+    expect.objectContaining({ expiresAt: expect.any(Number) }),
+    result.expiresInMs / 1000,
+  );
+  expect(f.redis.createOidcSession).not.toHaveBeenCalled();
+});
+
 // ============================================================================
 // Redis cleanup is not the authority for credential freshness.
 // ============================================================================

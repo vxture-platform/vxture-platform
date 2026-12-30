@@ -19,7 +19,7 @@ import { OidcLoginForm } from "./OidcLoginForm";
 type Realm = "customer" | "workforce";
 type State =
   | { kind: "loading" }
-  | { kind: "ready"; realm: Realm }
+  | { kind: "ready"; realm: Realm; expiresAt?: number }
   | { kind: "error"; message: string; retryable: boolean };
 
 // ============================================================================
@@ -57,11 +57,11 @@ export function LoginEntry({
           body: JSON.stringify({ realm: entryRealm }),
         },
       );
-      if (!active) return { realm: entryRealm };
+      if (!active) return { realm: entryRealm, expiresAt: undefined };
       setChallenge(intent.loginChallenge);
       return fetchLoginContext(intent.loginChallenge);
     })()
-      .then(({ realm }) => {
+      .then(({ realm, expiresAt }) => {
         if (!active) return;
         if (realm !== entryRealm) {
           const path = realm === "workforce" ? "/workforce/login" : "/login";
@@ -70,7 +70,11 @@ export function LoginEntry({
           );
           return;
         }
-        setState({ kind: "ready", realm });
+        setState({
+          kind: "ready",
+          realm,
+          ...(expiresAt !== undefined && { expiresAt }),
+        });
       })
       .catch((error: unknown) => {
         if (!active) return;
@@ -92,8 +96,10 @@ export function LoginEntry({
   if (state.kind === "ready") {
     return (
       <OidcLoginForm
+        key={challenge}
         loginChallenge={challenge}
         realm={state.realm}
+        expiresAt={state.expiresAt}
         standalone={!loginChallenge}
       />
     );
@@ -101,8 +107,14 @@ export function LoginEntry({
   if (state.kind === "error") {
     return (
       <AccountsNotice
-        title={formText("unable_to_sign_in")}
-        description={state.message}
+        title={formText(
+          state.retryable ? "unable_to_sign_in" : "login_request_expired_title",
+        )}
+        description={
+          state.retryable
+            ? state.message
+            : formText("login_request_expired_detail")
+        }
         action={
           state.retryable ? (
             <Button

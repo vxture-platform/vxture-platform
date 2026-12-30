@@ -93,6 +93,14 @@ beforeEach(async () => {
       return assertMember(portal, user);
     return { name: "Researcher", workspaceName: "Default" };
   });
+  vi.spyOn(PortalOidcClient.prototype, "startAuthorization").mockImplementation(
+    async function (this: PortalOidcClient, input) {
+      return {
+        authorizationUrl: this.buildAuthorizeUrl(input),
+        callbackTtlSeconds: input.prompt === "none" ? 600 : 1500,
+      };
+    },
+  );
   vi.spyOn(PortalOidcClient.prototype, "exchangeCode").mockResolvedValue({
     idToken: "id",
     accessToken: "access",
@@ -209,13 +217,29 @@ async function begin(prompt?: "none") {
   expect(auth.searchParams.get("redirect_uri")).toBe(
     "https://a.ruyin.work/auth/callback",
   );
+  const state = auth.searchParams.get("state")!;
+  const key = [...states.keys()].find((entry) =>
+    entry.endsWith(`authreq:${state}`),
+  )!;
+  expect(response.headers.get("set-cookie")).toContain(
+    `Max-Age=${prompt === "none" ? 600 : 1500}`,
+  );
+  expect(JSON.parse(states.get(key)!)).not.toHaveProperty("loginDeadlineMs");
   return {
     path: `/auth/callback?state=${auth.searchParams.get("state")}&code=ok`,
     cookie: cookie(response),
+    key,
   };
 }
 
 describe("customer portal private access", () => {
+  it("rejects an expired Redis request even if the browser still presents a binding", async () => {
+    const start = await begin();
+    states.delete(start.key);
+    expect((await request(start.path, start.cookie)).status).toBe(400);
+    expect(PortalOidcClient.prototype.exchangeCode).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, "none"] as const)(
     "lands in the verified workspace with prompt=%s and blocks cross-host replay",
     async (prompt) => {

@@ -34,8 +34,9 @@ export class SessionExpiredError extends Error {
  */
 export async function fetchLoginContext(
   loginChallenge: string,
-): Promise<{ realm: "customer" | "workforce" }> {
+): Promise<{ realm: "customer" | "workforce"; expiresAt?: number }> {
   let res: Response;
+  const requestedAt = Date.now();
   try {
     res = await accountsFetch(
       `${OIDC_API_BASE}/oidc/authorize/login-context?login_challenge=${encodeURIComponent(loginChallenge)}`,
@@ -53,6 +54,12 @@ export async function fetchLoginContext(
     "realm" in data &&
     (data.realm === "customer" || data.realm === "workforce")
   ) {
+    const expiresInMs = "expiresInMs" in data ? data.expiresInMs : undefined;
+    if (typeof expiresInMs === "number" && Number.isFinite(expiresInMs)) {
+      const expiresAt = requestedAt + expiresInMs;
+      if (expiresAt <= Date.now()) throw new SessionExpiredError();
+      return { realm: data.realm, expiresAt };
+    }
     return { realm: data.realm };
   }
   throw new Error(apiMessage("error_4"));
@@ -70,6 +77,7 @@ export interface CompleteOidcLoginInput {
 export interface OidcMfaRequired {
   status: "mfa_required";
   mfaToken: string;
+  expiresInMs?: number;
   /** Registered factors usable now (e.g. ["totp"], ["webauthn"]); empty ⇒ enroll. */
   methods: string[];
   /** Required policy but nothing enrolled → run the enroll ceremony. */
@@ -122,6 +130,7 @@ export async function completeOidcLogin(
     redirectTo?: string;
     status?: string;
     mfaToken?: string;
+    expiresInMs?: number;
     methods?: string[];
     enrollRequired?: boolean;
     enrollFactor?: "totp" | "webauthn" | null;
@@ -130,6 +139,9 @@ export async function completeOidcLogin(
     return {
       status: "mfa_required",
       mfaToken: data.mfaToken,
+      ...(typeof data.expiresInMs === "number" && {
+        expiresInMs: data.expiresInMs,
+      }),
       methods: data.methods ?? [],
       enrollRequired: data.enrollRequired ?? false,
       enrollFactor: data.enrollFactor ?? null,

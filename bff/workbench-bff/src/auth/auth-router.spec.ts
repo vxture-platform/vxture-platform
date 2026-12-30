@@ -210,6 +210,10 @@ describe("authorization", () => {
     expect(start.location.searchParams.get("code_challenge")).toHaveLength(43);
     expect(start.state).toHaveLength(43);
     expect(start.response.headers.get("set-cookie")).toContain("HttpOnly");
+    expect(start.response.headers.get("set-cookie")).toContain("Max-Age=1500");
+    expect(start.location.searchParams.has("vxture_login_deadline")).toBe(
+      false,
+    );
     const response = await fixture.request(
       `/auth/callback?state=${start.state}&code=ok`,
       start.cookie,
@@ -543,7 +547,13 @@ describe("logout", () => {
     expect((await fixture.request(path)).status).toBe(400);
     const returned = await fixture.request(path, cookies(response));
     expect(
-      new URL(returned.headers.get("location")!).searchParams.get("prompt"),
+      fixture.prepared
+        .get(
+          new URL(returned.headers.get("location")!).searchParams.get(
+            "request_id",
+          )!,
+        )
+        ?.get("prompt"),
     ).toBe("login");
     expect((await fixture.request(path, cookies(response))).status).toBe(400);
   });

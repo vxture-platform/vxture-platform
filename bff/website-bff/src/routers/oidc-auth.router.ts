@@ -142,13 +142,8 @@ export class OidcAuthRouter {
       returnTo: dest,
       ...(prompt && { prompt }),
     };
-    await this.redis.setex(
-      this.authReqKey(state),
-      600,
-      JSON.stringify(payload),
-    );
-    res.redirect(
-      this.client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await this.client.startAuthorization({
         state,
         nonce,
         codeChallenge: challenge,
@@ -162,8 +157,13 @@ export class OidcAuthRouter {
             : DEFAULT_LOCALE;
         })(),
         ...(prompt !== undefined && { prompt }),
-      }),
+      });
+    await this.redis.setex(
+      this.authReqKey(state),
+      callbackTtlSeconds,
+      JSON.stringify(payload),
     );
+    res.redirect(authorizationUrl);
   }
 
   @Get("callback")
@@ -200,12 +200,11 @@ export class OidcAuthRouter {
       return;
     }
     const raw = await this.redis.getdel(this.authReqKey(state));
-    if (!raw) {
+    const authReq = raw ? (JSON.parse(raw) as AuthReq) : null;
+    if (!authReq) {
       res.status(400).json({ code: "INVALID_STATE" });
       return;
     }
-    const authReq = JSON.parse(raw) as AuthReq;
-
     const tokens = await this.client.exchangeCode({
       code,
       codeVerifier: authReq.codeVerifier,

@@ -52,7 +52,7 @@ const stubFetch = (async (url: string | URL | Request) => {
   return new Response("not found", { status: 404 });
 }) as unknown as typeof fetch;
 
-function makeClient(): HttpOidcRpClient {
+function makeClient(fetchImpl = stubFetch): HttpOidcRpClient {
   const config: OidcRpConfig = {
     issuer: ISSUER,
     clientId: "console",
@@ -61,12 +61,44 @@ function makeClient(): HttpOidcRpClient {
     scopes: ["openid", "profile", "console"],
     sessionTtlSec: 3600,
   };
-  return new HttpOidcRpClient(config, { fetchImpl: stubFetch });
+  return new HttpOidcRpClient(config, { fetchImpl });
 }
 
 const now = Math.floor(Date.now() / 1000);
 
 describe("HttpOidcRpClient.buildAuthorizeUrl", () => {
+  it("uses each server response without caching the interactive clock", async () => {
+    let calls = 0;
+    const client = makeClient(async (url, options) => {
+      expect(url).toBe(`${ISSUER}/oidc/authorize/prepare`);
+      expect(options?.headers).toMatchObject({
+        authorization: expect.stringMatching(/^Basic /),
+      });
+      const fields = new URLSearchParams(String(options?.body));
+      expect(fields.get("state")).toBe("st");
+      expect(fields.get("code_challenge")).toBe("ch");
+      return Response.json(
+        {
+          authorization_url: `${ISSUER}/oidc/authorize?client_id=console&request_id=req`,
+          callback_ttl_seconds: ++calls === 1 ? 1500 : 2100,
+        },
+        { status: 201 },
+      );
+    });
+    const input = { state: "st", nonce: "nc", codeChallenge: "ch" };
+    expect((await client.startAuthorization(input)).callbackTtlSeconds).toBe(
+      1500,
+    );
+    expect((await client.startAuthorization(input)).callbackTtlSeconds).toBe(
+      2100,
+    );
+    expect(
+      (await client.startAuthorization({ ...input, prompt: "none" }))
+        .callbackTtlSeconds,
+    ).toBe(600);
+    expect(calls).toBe(2);
+  });
+
   it("builds a PKCE S256 authorize URL with the configured client/scopes", () => {
     const url = new URL(
       makeClient().buildAuthorizeUrl({
@@ -118,6 +150,7 @@ describe("HttpOidcRpClient.buildAuthorizeUrl", () => {
       }),
     );
     expect(url.searchParams.has("workspace_hint")).toBe(false);
+    expect(url.searchParams.has("vxture_login_deadline")).toBe(false);
   });
 });
 

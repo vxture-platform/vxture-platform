@@ -511,6 +511,8 @@
     "phone_number": "Phone number",
     "sending": "Sending…",
     "security_verifying": "Security check…",
+    "login_request_expired_title": "Your sign-in request expired",
+    "login_request_expired_detail": "Start again from the app to continue signing in.",
     "checking_code": "Checking code…",
     "back_to_sign_in": "Back to sign in",
     "enter_your_email_to_receive_a_reset_link": "Enter your email to receive a reset link",

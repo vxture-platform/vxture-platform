@@ -67,6 +67,18 @@ const client = {
       return url.href;
     },
   ),
+  startAuthorization: vi.fn(
+    async (input: {
+      state: string;
+      nonce: string;
+      prompt?: string;
+      tenantHint?: string;
+      workspaceHint?: string;
+    }) => ({
+      authorizationUrl: client.buildAuthorizeUrl(input),
+      callbackTtlSeconds: input.prompt === "none" ? 600 : 1500,
+    }),
+  ),
   exchangeCode: vi.fn(async () => tokens),
   verifyIdToken: vi.fn(async () => ({
     sub: subject,

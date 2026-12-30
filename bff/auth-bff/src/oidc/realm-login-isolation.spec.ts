@@ -26,6 +26,12 @@ function build(
   const redis = {
     peekOidcLoginChallenge: vi.fn(async () => challenge),
     readOidcLoginChallenge: vi.fn(async () => challenge),
+    oidcLoginContext: vi.fn(async () => ({
+      payload: challenge,
+      expiresInMs: 30_000,
+    })),
+    storeOidcLoginChallenge: vi.fn(),
+    storeOidcAuthorizationRequest: vi.fn(),
     consumeOidcLoginChallenge: vi.fn(async () => challenge),
     getOidcSession: vi.fn(async (sid: string) => ({
       authMethod: "password+totp",
@@ -46,6 +52,7 @@ function build(
     webauthnRequired: false,
   };
   Object.assign(service, {
+    config: { auth: { OIDC_INTERACTIVE_LOGIN_TTL: 1200 } },
     operators: { findById: vi.fn(async () => operator) },
     customerMfa: { enabled: async () => false },
     redis,
@@ -145,7 +152,63 @@ describe("login metadata and authorization code boundaries", () => {
     const { service } = build("workforce");
     await expect(service.loginContext("challenge")).resolves.toEqual({
       realm: "workforce",
+      expiresInMs: 30_000,
     });
+  });
+
+  it("does not park an expired prepared authorization", async () => {
+    const { service, client, redis } = build("customer");
+    Object.assign(client, {
+      redirectUris: ["https://app.example/callback"],
+      allowedScopes: ["openid"],
+    });
+    const result = await service.authorize(
+      {
+        clientId: "app",
+        responseType: "code",
+        redirectUri: "https://app.example/callback",
+        scope: "openid",
+        state: "request",
+        codeChallenge: "pkce",
+        codeChallengeMethod: "S256",
+      },
+      {},
+      Date.now() - 1,
+    );
+    expect(result).toEqual({
+      kind: "redirect",
+      location:
+        "https://app.example/callback?error=login_required&state=request",
+    });
+    expect(redis.storeOidcLoginChallenge).not.toHaveBeenCalled();
+    expect(redis.getOidcSession).not.toHaveBeenCalled();
+  });
+
+  it("retains the Auth-issued deadline on a live parked authorization", async () => {
+    const { service, client, redis } = build("customer");
+    Object.assign(client, {
+      redirectUris: ["https://app.example/callback"],
+      allowedScopes: ["openid"],
+    });
+    const loginDeadlineMs = Date.now() + 45_000;
+    await expect(
+      service.authorize(
+        {
+          clientId: "app",
+          responseType: "code",
+          redirectUri: "https://app.example/callback",
+          scope: "openid",
+          codeChallenge: "pkce",
+          codeChallengeMethod: "S256",
+        },
+        {},
+        loginDeadlineMs,
+      ),
+    ).resolves.toMatchObject({ kind: "login", realm: "customer" });
+    expect(redis.storeOidcLoginChallenge).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ loginDeadlineMs }),
+    );
   });
 
   it("rejects realm mismatch before credential verification", async () => {

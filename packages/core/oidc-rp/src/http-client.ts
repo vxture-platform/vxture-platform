@@ -15,6 +15,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import type {
+  OidcAuthorizeParameters,
   OidcIdClaims,
   OidcRpClient,
   OidcRpConfig,
@@ -96,16 +97,7 @@ export class HttpOidcRpClient implements OidcRpClient {
 
   // ── authorize / token / refresh ───────────────────────────────────────────
 
-  buildAuthorizeUrl(input: {
-    state: string;
-    nonce: string;
-    codeChallenge: string;
-    prompt?: string;
-    /** Preferred interface language, carried using the standard OIDC parameter. */
-    uiLocales?: string;
-    tenantHint?: string;
-    workspaceHint?: string;
-  }): string {
+  buildAuthorizeUrl(input: OidcAuthorizeParameters): string {
     // Built synchronously from issuer + the standard path (avoids awaiting
     // discovery on the hot login path; our IdP path is stable).
     const base = `${this.config.issuer.replace(/\/$/, "")}/oidc/authorize`;
@@ -124,6 +116,62 @@ export class HttpOidcRpClient implements OidcRpClient {
     if (input.workspaceHint)
       u.searchParams.set("workspace_hint", input.workspaceHint);
     return u.toString();
+  }
+
+  async startAuthorization(input: OidcAuthorizeParameters) {
+    const url = new URL(this.buildAuthorizeUrl(input));
+    if (input.prompt === "none")
+      return { authorizationUrl: url.href, callbackTtlSeconds: 600 };
+
+    const { clientId, clientSecret } = this.config;
+    const basic = Buffer.from(
+      `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`,
+    ).toString("base64");
+    const response = await this.fetchImpl(
+      `${this.backchannelBase}/oidc/authorize/prepare`,
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/x-www-form-urlencoded",
+          ...(clientSecret && { authorization: `Basic ${basic}` }),
+        },
+        body: url.searchParams.toString(),
+        signal: AbortSignal.timeout(10000),
+        cache: "no-store",
+        redirect: "error",
+      },
+    );
+    if (!response.ok) throw new Error("OIDC authorization preparation failed");
+    const result = (await response.json()) as {
+      authorization_url?: unknown;
+      callback_ttl_seconds?: unknown;
+    };
+    const seconds = result?.callback_ttl_seconds;
+    if (
+      typeof result?.authorization_url !== "string" ||
+      typeof seconds !== "number" ||
+      !Number.isSafeInteger(seconds) ||
+      seconds <= 0
+    )
+      throw new Error("Invalid OIDC authorization preparation response");
+    const location = new URL(result.authorization_url);
+    if (
+      location.origin !== url.origin ||
+      location.pathname !== url.pathname ||
+      location.username ||
+      location.password ||
+      location.hash ||
+      location.searchParams.get("client_id") !== clientId ||
+      !location.searchParams.get("request_id") ||
+      [...location.searchParams.keys()].some(
+        (key) =>
+          !["client_id", "request_id"].includes(key) ||
+          location.searchParams.getAll(key).length !== 1,
+      )
+    )
+      throw new Error("Invalid OIDC authorization URL");
+    return { authorizationUrl: location.href, callbackTtlSeconds: seconds };
   }
 
   async exchangeCode(input: {

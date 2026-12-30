@@ -22,17 +22,33 @@ declare global {
 export async function runLoginTests() {
   const results: string[] = [];
   // Both ordering and duplicate submission are exercised against the real form.
-  for (const scenario of ["normal", "close-first", "login-retry"]) {
+  for (const scenario of [
+    "normal",
+    "close-first",
+    "login-retry",
+    "captcha-expired",
+    "mfa-expired",
+    "success-after-deadline",
+  ]) {
     const closeFirst = scenario === "close-first";
     const f = await fixture();
+    const originalNow = Date.now;
+    let now = originalNow();
+    Date.now = () => now;
     const submissions: { captchaToken?: string }[] = [];
     window.p7Login = async (input) => {
       submissions.push(input);
+      if (scenario === "success-after-deadline") {
+        now += 60_001;
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        return { redirectTo: "#completed-sign-in" };
+      }
       if (scenario === "login-retry" && submissions.length === 1)
         throw new Error("human_verification_failed");
       return {
         status: "mfa_required",
         mfaToken: "fixture",
+        expiresInMs: 30_000,
         methods: ["totp"],
         enrollRequired: false,
         enrollFactor: null,
@@ -40,7 +56,11 @@ export async function runLoginTests() {
     };
     try {
       await f.render(
-        <OidcLoginForm realm="workforce" loginChallenge="fixture-challenge" />,
+        <OidcLoginForm
+          realm="workforce"
+          loginChallenge="fixture-challenge"
+          expiresAt={now + 60_000}
+        />,
       );
       await act(async () =>
         f.host.querySelector<HTMLButtonElement>("[data-mode=login]")!.click(),
@@ -74,10 +94,38 @@ export async function runLoginTests() {
       });
       const widget = f.widgets.at(-1)!;
       const verification = widget.captchaVerifyCallback("provider-param");
+      if (scenario === "captcha-expired") {
+        now += 60_001;
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        await f.respond();
+        await verification;
+        assert(submissions.length === 0, "an expired proof cannot send login");
+        assert(
+          f.host.textContent?.includes("login_request_expired_title"),
+          "an expired in-flight challenge must show a restart",
+        );
+        results.push("expiry during captcha prevents password submission");
+        continue;
+      }
       if (closeFirst) await act(async () => widget.onClose?.());
       await f.respond();
       await verification;
       await flush();
+      if (scenario === "success-after-deadline") {
+        assert(
+          submissions.length === 1,
+          "login was submitted once before expiry",
+        );
+        assert(
+          window.location.hash === "#completed-sign-in",
+          "a successful Auth response must still navigate",
+        );
+        window.history.replaceState(null, "", window.location.pathname);
+        results.push(
+          "a successful response delivered after the deadline still redirects",
+        );
+        continue;
+      }
       if (scenario === "login-retry") {
         assert(
           f.host.textContent?.includes("human_verification_failed"),
@@ -111,6 +159,20 @@ export async function runLoginTests() {
         f.host.textContent?.includes("MFA continuation"),
         "workforce login must continue mandatory MFA",
       );
+      if (scenario === "mfa-expired") {
+        now += 30_001;
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        assert(
+          f.host.textContent?.includes("login_request_expired_title"),
+          "an expired MFA challenge must show a restart",
+        );
+        assert(
+          !f.host.textContent?.includes("MFA continuation"),
+          "expired MFA must no longer accept input",
+        );
+        results.push("refocus replaces expired MFA with restart");
+        continue;
+      }
       results.push(
         scenario === "login-retry"
           ? "failed login displays error and fresh verification reaches MFA"
@@ -119,6 +181,7 @@ export async function runLoginTests() {
             : "valid password login reaches MFA with one proof",
       );
     } finally {
+      Date.now = originalNow;
       delete window.p7Login;
       await f.close();
     }

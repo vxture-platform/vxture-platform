@@ -12,8 +12,8 @@ import { Module, type INestApplication } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { VxConfigService } from "@vxture/core-config";
 import type { AddressInfo } from "node:net";
-import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { RedisService } from "./redis.service";
 import { OidcService } from "../oidc/oidc.service";
 import { OidcRouter } from "../routers/oidc.router";
@@ -29,33 +29,50 @@ describe.runIf(run)("central session status (live Redis)", () => {
   } as unknown as ConstructorParameters<typeof RedisService>[0]);
   const raw = new Redis(url);
   const durable = new Map<string, { realm: string; userId: string }>();
-  const oidc = Object.assign(
-    Object.create(OidcService.prototype) as OidcService,
-    {
-      redis: service,
-      durableSession: { get: async (sid: string) => durable.get(sid) ?? null },
-      clients: {
-        findEnabledByClientId: async (clientId: string) => ({
-          clientId,
-          realm: "customer",
-          tokenEndpointAuthMethod: "client_secret_basic",
-        }),
-        authenticateClient: async (clientId: string, secret: string) =>
-          secret === "synthetic-secret"
-            ? {
-                clientId,
-                realm: "customer",
-                tokenEndpointAuthMethod: "client_secret_basic",
-              }
-            : null,
-      },
+  const config = {
+    auth: { OIDC_ISSUER: "", OIDC_INTERACTIVE_LOGIN_TTL: 1200 },
+    platform: { LOGIN_UI_BASE_URL: "" },
+  };
+  const redirectUri = "https://product.invalid/auth/callback";
+  const authorizationClient = (clientId: string) => ({
+    clientId,
+    realm: "customer",
+    tokenEndpointAuthMethod: "client_secret_basic",
+    allowedScopes: ["openid", "profile", "email", "phone"],
+    redirectUris: [redirectUri],
+    accessTokenTtl: 900,
+  });
+  const oidc = Object.create(OidcService.prototype) as OidcService;
+  Object.assign(oidc, {
+    config,
+    redis: service,
+    keys: { isReady: () => true },
+    durableSession: {
+      get: async (sid: string) => durable.get(sid) ?? null,
+      isRevoked: async () => false,
+      bindClient: async () => {},
     },
-  );
+    customerMfa: { enabled: async () => false },
+    resolveActiveOrg: async () => null,
+    rememberActiveWorkspace: async () => {},
+    requireTokenSession: async () => {},
+    issueAccessAndId: async () => ({
+      accessToken: "fixture-access",
+      idToken: "fixture-id",
+    }),
+    token: { issueRefreshToken: async () => "fixture-refresh" },
+    clients: {
+      findEnabledByClientId: async (clientId: string) =>
+        authorizationClient(clientId),
+      authenticateClient: async (clientId: string, secret: string) =>
+        secret === "synthetic-secret" ? authorizationClient(clientId) : null,
+    },
+  });
   @Module({
     controllers: [OidcRouter],
     providers: [
       { provide: OidcService, useValue: oidc },
-      { provide: VxConfigService, useValue: {} },
+      { provide: VxConfigService, useValue: config },
     ],
   })
   class LiveStatusModule {}
@@ -104,6 +121,8 @@ describe.runIf(run)("central session status (live Redis)", () => {
     app = await NestFactory.create(LiveStatusModule, { logger: false });
     await app.listen(0, "127.0.0.1");
     base = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
+    config.auth.OIDC_ISSUER = base;
+    config.platform.LOGIN_UI_BASE_URL = base;
   });
   afterAll(async () => {
     await app?.close();
@@ -111,6 +130,132 @@ describe.runIf(run)("central session status (live Redis)", () => {
     if (keys.length) await raw.del(...keys);
     await service.onModuleDestroy();
     await raw.quit();
+  });
+
+  // ── Prepared interactive authorization and the separate code window ──
+
+  const authorization = `Basic ${Buffer.from("yucer:synthetic-secret").toString("base64")}`;
+  const verifier = "v".repeat(43);
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  function prepare(
+    overrides: Record<string, string> = {},
+    credentials = authorization,
+  ) {
+    return fetch(base + "/oidc/authorize/prepare", {
+      method: "POST",
+      headers: {
+        authorization: credentials,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        client_id: "yucer",
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: "openid",
+        state: "rp-state",
+        nonce: "rp-nonce",
+        code_challenge_method: "S256",
+        code_challenge: challenge,
+        ui_locales: "en-US",
+        ...overrides,
+      }),
+    });
+  }
+
+  it("uses the current policy on each request and preserves an in-flight Auth deadline", async () => {
+    const first = await prepare();
+    expect(first.status).toBe(201);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const initial = (await first.json()) as Awaited<
+      ReturnType<OidcService["prepareAuthorization"]>
+    >;
+    const browser = new URL(initial.authorization_url);
+    const id = browser.searchParams.get("request_id");
+    const originalKey = `${prefix}oidc:authorize:yucer:${id}`;
+    const saved = JSON.parse((await raw.get(originalKey))!);
+    expect(initial.callback_ttl_seconds).toBe(1500);
+    expect(browser.searchParams.has("state")).toBe(false);
+
+    config.auth.OIDC_INTERACTIVE_LOGIN_TTL = 1800;
+    try {
+      const updated = (await (await prepare()).json()) as Awaited<
+        ReturnType<OidcService["prepareAuthorization"]>
+      >;
+      expect(updated.callback_ttl_seconds).toBe(2100);
+      expect(JSON.parse((await raw.get(originalKey))!).deadline).toBe(
+        saved.deadline,
+      );
+      const other = new URL(browser);
+      other.searchParams.set("client_id", "other");
+      expect((await fetch(other, { redirect: "manual" })).status).toBe(400);
+      const altered = new URL(browser);
+      altered.searchParams.set("redirect_uri", "https://other.invalid/");
+      expect((await fetch(altered, { redirect: "manual" })).status).toBe(400);
+
+      const response = await fetch(browser, { redirect: "manual" });
+      expect(response.status).toBe(302);
+      const login = new URL(response.headers.get("location")!);
+      const loginChallenge = login.searchParams.get("login_challenge")!;
+      const context = await service.oidcLoginContext(loginChallenge);
+      expect(context?.payload.loginDeadlineMs).toBe(saved.deadline);
+      expect(context?.expiresInMs).toBeLessThanOrEqual(1_200_000);
+      expect((await fetch(browser, { redirect: "manual" })).status).toBe(400);
+
+      const sid = await seed();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(saved.deadline - 1);
+      try {
+        const callback = await oidc.resumeWithExistingSession(loginChallenge, {
+          tenant: sid,
+          operator: undefined,
+        });
+        const code = new URL(callback!).searchParams.get("code")!;
+        clock.mockReturnValue(saved.deadline + 1_000);
+        const token = () =>
+          fetch(base + "/oidc/token", {
+            method: "POST",
+            headers: {
+              authorization,
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({
+              grant_type: "authorization_code",
+              code,
+              code_verifier: verifier,
+              redirect_uri: redirectUri,
+            }),
+          });
+        expect((await token()).status).toBe(200);
+        expect((await token()).status).toBe(400);
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      config.auth.OIDC_INTERACTIVE_LOGIN_TTL = 1200;
+    }
+  });
+
+  it("rejects expired, unregistered, or unauthenticated authorization starts", async () => {
+    expect(
+      (
+        await prepare(
+          {},
+          "Basic " + Buffer.from("yucer:wrong").toString("base64"),
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (await prepare({ redirect_uri: "https://other.invalid/" })).status,
+    ).toBe(400);
+    const started = (await (await prepare()).json()) as Awaited<
+      ReturnType<OidcService["prepareAuthorization"]>
+    >;
+    const id = new URL(started.authorization_url).searchParams.get(
+      "request_id",
+    );
+    await raw.pexpireat(`${prefix}oidc:authorize:yucer:${id}`, Date.now() - 1);
+    expect(
+      (await fetch(started.authorization_url, { redirect: "manual" })).status,
+    ).toBe(400);
   });
 
   // ── Client/realm binding and deadline semantics ──

@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import type { Request } from "express";
 import {
   DESKTOP_RUNTIME,
-  PENDING_TTL_SEC,
+  NATIVE_CLAIM_TTL_SEC,
   type DesktopRuntime,
 } from "./runtime";
 
@@ -212,11 +212,21 @@ export class DesktopSessionService {
     const state = randomToken(),
       nonce = randomToken(),
       pkce = generatePkce();
+    const { authorizationUrl, callbackTtlSeconds } =
+      await this.rt.client.startAuthorization({
+        state,
+        nonce,
+        codeChallenge: pkce.challenge,
+        ...(prompt ? { prompt } : {}),
+        ...(locale ? { uiLocales: locale } : {}),
+        ...(tenantId ? { tenantHint: tenantId.toLowerCase() } : {}),
+        ...(workspaceId ? { workspaceHint: workspaceId.toLowerCase() } : {}),
+      });
     const reservation = await this.rt.redis.set(
       this.key("handle", handle),
       state,
       "EX",
-      PENDING_TTL_SEC,
+      callbackTtlSeconds,
       "NX",
     );
     if (reservation !== "OK")
@@ -228,24 +238,16 @@ export class DesktopSessionService {
       verifier: pkce.verifier,
       nonce,
       handle,
-      deadline: Date.now() + PENDING_TTL_SEC * 1000,
+      deadline: Date.now() + callbackTtlSeconds * 1000,
       ...(tenantId ? { tenantId: tenantId.toLowerCase() } : {}),
       ...(workspaceId ? { workspaceId: workspaceId.toLowerCase() } : {}),
     };
     await this.rt.redis.setex(
       this.key("request", state),
-      PENDING_TTL_SEC,
+      callbackTtlSeconds,
       JSON.stringify(pending),
     );
-    return this.rt.client.buildAuthorizeUrl({
-      state,
-      nonce,
-      codeChallenge: pkce.challenge,
-      ...(prompt ? { prompt } : {}),
-      ...(locale ? { uiLocales: locale } : {}),
-      ...(pending.tenantId ? { tenantHint: pending.tenantId } : {}),
-      ...(pending.workspaceId ? { workspaceHint: pending.workspaceId } : {}),
-    });
+    return authorizationUrl;
   }
 
   async callback(url: URL): Promise<void> {
@@ -311,15 +313,13 @@ export class DesktopSessionService {
         message: "Desktop login could not be verified",
       });
     }
-    const ttl = Math.floor((pending.deadline - Date.now()) / 1000);
-    if (ttl <= 0) badRequest();
     // Tokens stay in a short-lived, server-only approval until native claim.
     // Creating RP sessions only on claim keeps their shared sid index TTL uniform.
     const bound = await this.rt.redis.set(
       this.key("pending", pending.handle),
       JSON.stringify(session),
       "EX",
-      ttl,
+      NATIVE_CLAIM_TTL_SEC,
       "NX",
     );
     if (bound !== "OK")

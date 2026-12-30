@@ -113,31 +113,40 @@ export interface OidcAuthRequest {
   returnTo: string;
 }
 
+/** OIDC parameters bound to the RP's pending login. */
+export interface OidcAuthorizeParameters {
+  state: string;
+  nonce: string;
+  codeChallenge: string;
+  /** optional prompt (e.g. "none" for silent re-auth) */
+  prompt?: string;
+  /** Preferred interface language, carried using the standard OIDC parameter. */
+  uiLocales?: string;
+  /** optional tenant_hint for tenant switching */
+  tenantHint?: string;
+  /**
+   * optional workspace_hint for workspace switching(owner 2026-09-09)。
+   *
+   * 与 tenantHint 形状对称、作用域独立:在 console 切工作空间不该动别的应用。
+   * IdP 侧站不住会静默退回默认——提示过期是常态,不该让登录失败。
+   */
+  workspaceHint?: string | undefined;
+}
+
 /**
  * Pluggable OIDC client. The RP session/middleware layer depends only on this;
  * the concrete implementation (hand-rolled fetch+JWKS or openid-client) is
  * chosen separately and injected. All token material stays server-side.
  */
 export interface OidcRpClient {
-  /** Build the IdP /authorize URL for a login (PKCE S256 + state + nonce). */
-  buildAuthorizeUrl(input: {
-    state: string;
-    nonce: string;
-    codeChallenge: string;
-    /** optional prompt (e.g. "none" for silent re-auth) */
-    prompt?: string;
-    /** Preferred interface language, carried using the standard OIDC parameter. */
-    uiLocales?: string;
-    /** optional tenant_hint for tenant switching */
-    tenantHint?: string;
-    /**
-     * optional workspace_hint for workspace switching(owner 2026-09-09)。
-     *
-     * 与 tenantHint 形状对称、作用域独立:在 console 切工作空间不该动别的应用。
-     * IdP 侧站不住会静默退回默认——提示过期是常态,不该让登录失败。
-     */
-    workspaceHint?: string | undefined;
-  }): string;
+  /** Build the standard OIDC authorize URL. */
+  buildAuthorizeUrl(input: OidcAuthorizeParameters): string;
+
+  /** Obtain a server-owned authorization window and the matching RP retention. */
+  startAuthorization(input: OidcAuthorizeParameters): Promise<{
+    authorizationUrl: string;
+    callbackTtlSeconds: number;
+  }>;
 
   /** Exchange an authorization code (+ PKCE verifier) for a token set. */
   exchangeCode(input: {

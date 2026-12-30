@@ -15,7 +15,10 @@ describe("first-party Accounts intents", () => {
     async (realm) => {
       const storeOidcLoginChallenge = vi.fn();
       const service = Object.create(OidcService.prototype) as OidcService;
-      Object.assign(service, { redis: { storeOidcLoginChallenge } });
+      Object.assign(service, {
+        redis: { storeOidcLoginChallenge },
+        config: { auth: { OIDC_INTERACTIVE_LOGIN_TTL: 1200 } },
+      });
       const result = await service.beginAccountsLogin(realm);
       expect(result.loginChallenge).toMatch(/^[\da-f-]{36}$/);
       expect(storeOidcLoginChallenge).toHaveBeenCalledWith(

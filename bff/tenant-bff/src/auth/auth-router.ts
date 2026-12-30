@@ -197,17 +197,8 @@ export class AuthRouter {
       tenantId: runtime.binding.tenantId,
       workspaceId: runtime.binding.workspaceId,
     };
-    await store.redis.setex(
-      `${store.prefix}authreq:${state}`,
-      600,
-      JSON.stringify(pending),
-    );
-    res.cookie(stateCookie(state), binding, {
-      ...cookieOptions(),
-      maxAge: 600000,
-    });
-    res.redirect(
-      client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await client.startAuthorization({
         state,
         nonce,
         codeChallenge: pkce.challenge,
@@ -215,8 +206,17 @@ export class AuthRouter {
         workspaceHint: pending.workspaceId,
         uiLocales: "zh-CN",
         ...(prompt ? { prompt } : {}),
-      }),
+      });
+    await store.redis.setex(
+      `${store.prefix}authreq:${state}`,
+      callbackTtlSeconds,
+      JSON.stringify(pending),
     );
+    res.cookie(stateCookie(state), binding, {
+      ...cookieOptions(),
+      maxAge: callbackTtlSeconds * 1000,
+    });
+    res.redirect(authorizationUrl);
   }
 
   @Get("callback")

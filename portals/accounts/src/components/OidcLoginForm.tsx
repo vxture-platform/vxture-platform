@@ -13,7 +13,14 @@
 import { useTranslations } from "next-intl";
 import { Button } from "@vxture/design-system";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type SyntheticEvent,
+} from "react";
 import {
   AuthLoginTemplate,
   AuthPasswordLoginPanel,
@@ -59,6 +66,7 @@ type ResumeState =
 interface OidcLoginFormProps {
   readonly loginChallenge: string;
   readonly realm: Realm;
+  readonly expiresAt?: number | undefined;
   readonly standalone?: boolean;
 }
 
@@ -76,6 +84,7 @@ function detectCodeChannel(value: string): "phone" | "email" | null {
 export function OidcLoginForm({
   loginChallenge,
   realm,
+  expiresAt,
   standalone,
 }: OidcLoginFormProps) {
   const formText = useTranslations("accountsForms");
@@ -99,7 +108,7 @@ export function OidcLoginForm({
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
-  const passwordAttempt = useRef(false);
+  const loginAttempt = useRef(false);
   const [sending, setSending] = useState(false);
   const [countdown, setCountdown] = useState(0);
   // Whether a code has actually been sent this session — gates the code-login
@@ -109,6 +118,48 @@ export function OidcLoginForm({
   const [mfaChallenge, setMfaChallenge] = useState<OidcMfaRequired | null>(
     null,
   );
+  const [mfaExpiresAt, setMfaExpiresAt] = useState<number>();
+  const [expired, setExpired] = useState(false);
+  const deadline = mfaChallenge ? mfaExpiresAt : expiresAt;
+  const resetCaptcha = captcha.reset;
+  const expire = useCallback(() => {
+    setExpired(true);
+    setPassword("");
+    setCode("");
+    resetCaptcha();
+  }, [resetCaptcha]);
+  const isExpired = () => {
+    if (expired) return true;
+    if (deadline === undefined || Date.now() < deadline) return false;
+    expire();
+    return true;
+  };
+  useEffect(() => {
+    if (expired || deadline === undefined) return;
+    const check = () => {
+      if (Date.now() >= deadline) expire();
+    };
+    const timer = setTimeout(check, Math.max(0, deadline - Date.now()));
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [deadline, expire, expired]);
+
+  const enterMfa = (result: OidcMfaRequired, startedAt: number) => {
+    setMfaExpiresAt(
+      typeof result.expiresInMs === "number" &&
+        Number.isFinite(result.expiresInMs)
+        ? startedAt + result.expiresInMs
+        : expiresAt,
+    );
+    setMfaChallenge(result);
+  };
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -137,7 +188,7 @@ export function OidcLoginForm({
   }, [loading, sending, captcha.verifying, mfaChallenge]);
 
   useEffect(() => {
-    if (mfaChallenge) return;
+    if (mfaChallenge || expired) return;
     let cancelled = false;
     let inFlight = false;
     let lastProbeAt = 0;
@@ -149,7 +200,8 @@ export function OidcLoginForm({
         cancelled ||
         inFlight ||
         document.visibilityState !== "visible" ||
-        Date.now() - lastProbeAt < 1500
+        Date.now() - lastProbeAt < 1500 ||
+        (expiresAt !== undefined && Date.now() >= expiresAt)
       )
         return;
       inFlight = true;
@@ -208,7 +260,14 @@ export function OidcLoginForm({
       window.removeEventListener("pageshow", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [loginChallenge, resumeKey, mfaChallenge, resumeRetry]);
+  }, [
+    loginChallenge,
+    resumeKey,
+    mfaChallenge,
+    resumeRetry,
+    expiresAt,
+    expired,
+  ]);
 
   const switchMode = (m: AuthLoginTab) => {
     setMode(m);
@@ -238,8 +297,7 @@ export function OidcLoginForm({
         window.location.assign(origin);
         return;
       }
-      setErrors({ form: new SessionExpiredError().message });
-      setLoading(false);
+      window.location.assign("/workforce/login");
       return;
     }
     window.location.assign(resolveReturnUrl(WEBSITE_HOME_URL));
@@ -248,7 +306,7 @@ export function OidcLoginForm({
   const handlePasswordSubmit = async (event: FormEvent) => {
     event.preventDefault();
     // A synchronous lock also covers Enter/repeated submit before React paints.
-    if (passwordAttempt.current || loading || mfaChallenge) return;
+    if (loginAttempt.current || loading || mfaChallenge || isExpired()) return;
     const next: Record<string, string> = {};
     if (!identifier.trim()) next.identifier = formText("enter_your_account");
     if (!password) next.password = formText("enter_your_password");
@@ -257,16 +315,17 @@ export function OidcLoginForm({
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
-    passwordAttempt.current = true;
+    loginAttempt.current = true;
     loadingRef.current = true;
     setLoading(true);
     let handedOff = false;
     try {
       const proof = await captcha.verify();
-      if (proof === null) {
+      if (proof === null || isExpired()) {
         setLoading(false);
         return;
       }
+      const startedAt = Date.now();
       const result = await completeOidcLogin({
         loginChallenge,
         identifier: identifier.trim(),
@@ -276,13 +335,13 @@ export function OidcLoginForm({
       handedOff = true;
       if ("status" in result) {
         // Operator owes a second factor → hand off to the MFA continuation.
-        setMfaChallenge(result);
+        if (!isExpired()) enterMfa(result, startedAt);
         return;
       }
       window.location.assign(result.redirectTo);
     } catch (error) {
       if (error instanceof SessionExpiredError) {
-        redirectToReturnUrl();
+        expire();
         return;
       }
       setErrors({
@@ -294,7 +353,7 @@ export function OidcLoginForm({
       captcha.reset();
       setLoading(false);
     } finally {
-      passwordAttempt.current = false;
+      loginAttempt.current = false;
       if (!handedOff) loadingRef.current = false;
     }
   };
@@ -334,7 +393,7 @@ export function OidcLoginForm({
   };
 
   const handleSendCode = async () => {
-    if (sending || countdown > 0 || captcha.verifying) return;
+    if (sending || countdown > 0 || captcha.verifying || isExpired()) return;
     const next: Record<string, string> = {};
     const channel = detectCodeChannel(codeId);
     if (!channel || (isOperator && channel !== "phone"))
@@ -345,12 +404,13 @@ export function OidcLoginForm({
     if (Object.keys(next).length > 0) return;
 
     const proof = await captcha.verify();
-    if (proof === null) return;
+    if (proof === null || isExpired()) return;
     await doSendCode(proof);
   };
 
   const handleCodeSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (loginAttempt.current || loading || mfaChallenge || isExpired()) return;
     const next: Record<string, string> = {};
     const channel = detectCodeChannel(codeId);
     if (!channel || (isOperator && channel !== "phone"))
@@ -366,8 +426,10 @@ export function OidcLoginForm({
     setErrors(next);
     if (Object.keys(next).length > 0 || !channel) return;
 
+    loginAttempt.current = true;
     setLoading(true);
     try {
+      const startedAt = Date.now();
       const result = isOperator
         ? await accountsRequest<OidcLoginResult>(
             "/oidc/authorize/login/workforce-phone",
@@ -392,13 +454,13 @@ export function OidcLoginForm({
               code: code.trim(),
             });
       if ("status" in result) {
-        setMfaChallenge(result);
+        if (!isExpired()) enterMfa(result, startedAt);
         return;
       }
       window.location.assign(result.redirectTo);
     } catch (error) {
       if (error instanceof SessionExpiredError) {
-        redirectToReturnUrl();
+        expire();
         return;
       }
       setErrors({
@@ -408,20 +470,49 @@ export function OidcLoginForm({
             : formText("unable_to_sign_in_please_try_again"),
       });
       setLoading(false);
+    } finally {
+      loginAttempt.current = false;
     }
   };
 
-  // Operator second-factor continuation replaces the login form entirely.
-  if (mfaChallenge) {
-    if (!isOperator)
-      return <CustomerMfaChallenge token={mfaChallenge.mfaToken} />;
+  if (expired || (deadline !== undefined && Date.now() >= deadline)) {
     return (
-      <OperatorMfaFlow
-        mfaToken={mfaChallenge.mfaToken}
-        methods={mfaChallenge.methods}
-        enrollRequired={mfaChallenge.enrollRequired}
-        enrollFactor={mfaChallenge.enrollFactor}
+      <AccountsNotice
+        title={formText("login_request_expired_title")}
+        description={formText("login_request_expired_detail")}
+        action={
+          <Button onClick={redirectToReturnUrl} size="action">
+            {formText("sign_in_again")}
+          </Button>
+        }
       />
+    );
+  }
+
+  // The second factor replaces the login form entirely.
+  if (mfaChallenge) {
+    const blockExpiredMfa = (event: SyntheticEvent) => {
+      if (!isExpired()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    return (
+      <div
+        className="contents"
+        onClickCapture={blockExpiredMfa}
+        onSubmitCapture={blockExpiredMfa}
+      >
+        {isOperator ? (
+          <OperatorMfaFlow
+            mfaToken={mfaChallenge.mfaToken}
+            methods={mfaChallenge.methods}
+            enrollRequired={mfaChallenge.enrollRequired}
+            enrollFactor={mfaChallenge.enrollFactor}
+          />
+        ) : (
+          <CustomerMfaChallenge token={mfaChallenge.mfaToken} />
+        )}
+      </div>
     );
   }
 

@@ -21,7 +21,8 @@ import type { ResourceReader } from "./resource-reader";
 import type { EntitlementReader } from "./entitlement-reader";
 
 export const DESKTOP_RUNTIME = Symbol("DESKTOP_RUNTIME");
-export const PENDING_TTL_SEC = 300;
+/** Native redemption starts after the verified OIDC callback. */
+export const NATIVE_CLAIM_TTL_SEC = 300;
 
 export interface DesktopRedis extends RpRedis {
   getdel(key: string): Promise<string | null>;
@@ -80,7 +81,7 @@ export function desktopConfig(env: NodeJS.ProcessEnv): DesktopConfig {
   const sessionTtlSec = Number(env.RUYIN_DESKTOP_SESSION_TTL ?? 86400);
   if (
     !Number.isInteger(sessionTtlSec) ||
-    sessionTtlSec < PENDING_TTL_SEC ||
+    sessionTtlSec < 300 ||
     sessionTtlSec > 86400
   )
     throw new Error(

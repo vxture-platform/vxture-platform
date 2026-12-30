@@ -179,19 +179,19 @@ export class OidcAuthRouter {
       returnTo: dest,
       ...(prompt && { prompt }),
     };
-    await this.redis.setex(
-      this.authReqKey(state),
-      600,
-      JSON.stringify(payload),
-    );
-    res.redirect(
-      this.client.buildAuthorizeUrl({
+    const { authorizationUrl, callbackTtlSeconds } =
+      await this.client.startAuthorization({
         state,
         nonce,
         codeChallenge: challenge,
         ...(prompt !== undefined && { prompt }),
-      }),
+      });
+    await this.redis.setex(
+      this.authReqKey(state),
+      callbackTtlSeconds,
+      JSON.stringify(payload),
     );
+    res.redirect(authorizationUrl);
   }
 
   /** OIDC callback: exchange the code, verify, establish the RP session, set cookie. */
@@ -241,7 +241,8 @@ export class OidcAuthRouter {
       return;
     }
     const raw = await this.redis.getdel(this.authReqKey(state));
-    if (!raw) {
+    const authReq = raw ? (JSON.parse(raw) as AuthReq) : null;
+    if (!authReq) {
       /* state 在 Redis 里找不到——过期或已被用掉。重新发起登录就好，所以这是
          少数几个真的可重试的 4xx。 */
       res.status(400).json({
@@ -252,8 +253,6 @@ export class OidcAuthRouter {
       });
       return;
     }
-    const authReq = JSON.parse(raw) as AuthReq;
-
     const tokens = await this.client.exchangeCode({
       code,
       codeVerifier: authReq.codeVerifier,
