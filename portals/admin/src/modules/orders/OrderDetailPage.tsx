@@ -58,6 +58,7 @@ import {
   formatPrincipalNoOr,
 } from "@vxture-platform/shared";
 import {
+  AdminBffError,
   auditOrderRefund,
   confirmOrderOfflinePayment,
   createOrderRefund,
@@ -1767,24 +1768,27 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
       const updated = await runWithStepUp(() => {
         if (refundDialog === "create")
           return createOrderRefund(order.id, refundRemark);
-        if (refundDialog === "approve" || refundDialog === "reject")
-          return auditOrderRefund(
-            order.id,
-            refundDialog === "approve" ? "approved" : "rejected",
-            refundRemark,
-          );
-
         const refund = order.refund;
         if (!refund || refund.refundStatus === "success")
           throw new Error(tPage("feedback.refundChanged"));
-        const { recipient, ...evidence } = refundTransfer;
-        const confirmation = {
+        const reviewed = {
           reason: refundRemark,
           refundNo: refund.refundNo,
           amount: refund.amount.toFixed(2),
           currency: refund.currency,
           refundStatus: refund.refundStatus,
           transferAttempt: refund.transferAttempt,
+        };
+        if (refundDialog === "approve" || refundDialog === "reject")
+          return auditOrderRefund(
+            order.id,
+            refundDialog === "approve" ? "approved" : "rejected",
+            reviewed,
+          );
+
+        const { recipient, ...evidence } = refundTransfer;
+        const confirmation = {
+          ...reviewed,
           ...(needsTransferEvidence
             ? {
                 transfer: {
@@ -1824,6 +1828,17 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
       setOperationError(
         error instanceof Error ? error.message : tPage("feedback.refundFailed"),
       );
+      if (
+        error instanceof AdminBffError &&
+        error.status === 409 &&
+        (refundDialog === "approve" || refundDialog === "reject")
+      ) {
+        setRefundDialog(null);
+        setRefundRemark("");
+        const fresh = await fetchOrderOperation(order.id);
+        if (fresh)
+          setOrder((current) => (current?.id === fresh.id ? fresh : current));
+      }
     } finally {
       setSubmittingRefund(false);
     }

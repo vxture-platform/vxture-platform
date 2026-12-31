@@ -774,23 +774,24 @@ export class OrdersRouter {
   async auditRefund(
     @Req() req: Request & RequestContext,
     @Param("orderId") orderId: string,
-    @Body() body: { decision?: string; remark?: string },
+    @Body() body: RefundAuditBody,
   ): Promise<OrderOperationDetailRecord> {
     assertCanSettleOrderPayment(req);
+    assertCanReadOrders(req);
     const actorId = requireOperatorId(req.user?.id);
-    const orderEntityId = await this.resolveOrderId(orderId);
     const decision = body?.decision;
     if (decision !== "approved" && decision !== "rejected") {
       throw new BadRequestException("decision must be approved or rejected");
     }
     const remark = normalizeVoidReason({ reason: body?.remark ?? "" });
-    const refund = await this.orders.getRefundForOrder(orderEntityId);
-    if (!refund) throw new BadRequestException("该订单没有退款申请");
-    await this.orders.auditRefund(refund.id, {
+    const { orderEntityId, refundId, expected } =
+      await this.resolveRefundTarget(orderId, body);
+    await this.orders.auditRefund(refundId, {
       decision,
       remark,
       operatorId: actorId,
       clientIp: extractClientIp(req),
+      expected,
     });
     const detail = await this.getOrder(req, orderEntityId);
     if (!detail) throw new NotFoundException("Order not found after audit");
@@ -861,7 +862,7 @@ export class OrdersRouter {
   /** Scope stale requests to the exact refund shown in the order detail. */
   private async resolveRefundTarget(
     orderId: string,
-    body: RefundOperationBody,
+    body: RefundExpectationBody,
   ) {
     const expected = parseRefundExpectation(body);
     const orderEntityId = await this.resolveOrderId(orderId);
@@ -1084,16 +1085,26 @@ interface VoidOrderBody {
   reason: string;
 }
 
-interface RefundOperationBody extends VoidOrderBody {
+interface RefundExpectationBody {
   refundNo?: unknown;
   amount?: unknown;
   currency?: unknown;
   transferAttempt?: unknown;
   refundStatus?: unknown;
+}
+
+interface RefundAuditBody extends RefundExpectationBody {
+  decision?: string;
+  remark?: string;
+}
+
+interface RefundOperationBody extends VoidOrderBody, RefundExpectationBody {
   transfer?: unknown;
 }
 
-function parseRefundExpectation(body: RefundOperationBody): RefundExpectation {
+function parseRefundExpectation(
+  body: RefundExpectationBody,
+): RefundExpectation {
   const { refundNo, amount, currency, transferAttempt, refundStatus } = body;
   if (
     typeof refundNo !== "string" ||

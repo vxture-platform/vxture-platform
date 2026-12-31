@@ -1651,7 +1651,7 @@ export class PgOrderRepository {
     }
   }
 
-  /** 运营审核：approved / rejected + order_events。 */
+  /** Record a review only while the selected refund is still pending. */
   async auditRefund(input: {
     refund: RefundRecordView;
     order: OrderRecord;
@@ -1659,6 +1659,7 @@ export class PgOrderRepository {
     remark: string;
     operatorId: string;
     clientIp?: string | null;
+    expected?: RefundExpectation;
   }): Promise<RefundRecordView> {
     const client = await this.pool.connect();
     try {
@@ -1667,6 +1668,16 @@ export class PgOrderRepository {
         "select id from billing.orders where id=$1 for update",
         [input.order.id],
       );
+      const {
+        rows: [current],
+      } = await client.query<RefundRow>(
+        `select * from billing.refunds
+          where id = $1 and order_id = $2 and audit_status = 'pending'
+          for update`,
+        [input.refund.id, input.order.id],
+      );
+      if (!current) throw new ConflictException("退款申请不是待审核状态");
+      if (input.expected) assertRefundExpectation(current, input.expected);
       if (input.decision === "approved")
         await validateRefundAllocations(
           client,
