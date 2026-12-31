@@ -96,7 +96,7 @@ CHECK ((status = 'revoked') = (revoked_at IS NOT NULL))
 
 ### 2.3 维护语义
 
-- **读（解析 API）**：锚行存在且 `refreshed_at > now() - TTL`（TTL 服务端配置，默认 30s）→ 读 `visible_set_current`（过滤 `expires_at IS NULL OR expires_at > now()`）；否则从 `grants` 重算（三条命中路径 UNION + 就高合成）→ 单事务 DELETE 旧行 + INSERT 新行 + UPSERT 锚 → 返回。重算幂等，并发重复重算可接受（行为收敛，不加 advisory lock，量级不支持前置优化）；
+- **读（解析 API）**：在同一条 SQL 中读取刷新锚和物化行。刷新锚仍在 TTL 内时返回尚未到期的物化行，空结果也可命中缓存。未命中时，事务先取得租户级锁，再查一次缓存。仍需重算时，在同一事务内读取当前授权、合成结果、替换物化行并写入刷新锚。授权创建、撤销和重算使用同一把事务锁。不同租户独立处理，缓存命中直接读取。
 - **写失效（同步，与 grant 写同事务）**：按 grantee 维度删锚（删锚即失效，行可留待重算清理）——`workspace` → 删 `(grantee_workspace_id, *)` 锚；`product` → 删 `(tenant 内 *, grantee_product_id)` 锚；`org_all` → 删该 `tenant_id` 全部锚；
 - 两表可整体 TRUNCATE 重建，不做备份/迁移对象。
 
@@ -123,6 +123,8 @@ FK 只能保证行存在，保不住"org 内机制"三角一致。对齐既有 o
 | 产品端义务        | 验签 + 幂等 + 清缓存；Karda/Arda 另按派生边 re-scope（§8.6，产品侧实现）                                                                                                                                        | 清 C2 缓存重拉                                                                                                                                                             |
 
 授权撤销在同一事务更新授权事实并删除可见集刷新锚点，随后由 Sharing 尝试入队 `grant.invalidated`。当入队失败或进程中断时，授权已撤销，可见集在下一次读取时按当前授权重算。Platform API 的 `sharing-expiry` 作业各用一个有上限的批次检查到期和撤销。撤销补扫从已提交授权派生事件，只选择当前有 Webhook URL 且原事件键尚未入队的记录，并以 `revoked_at` 作为事件发生时间。
+
+撤销提交后的可见集读取以撤销后的授权事实为准。撤销前已取得结果的产品请求仍由资产提供方在返回前复核权限。生产验收用同一事件键确认 Sharing 撤销、Provisioning 投递与产品接收，分别检查接收回执、缓存清理和在途结果。
 
 Provisioning 的唯一事件键保护跨实例重叠。已有投递记录的发送、重试、终态和人工恢复由 Provisioning 负责。撤销补扫会继续处理本批其他候选，并在有失败时记录作业失败。上线前核对现有撤销欠投范围与消费者。归档授权或清除投递账本前，须核对去重依据与历史补投范围。
 
