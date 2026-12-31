@@ -80,7 +80,7 @@ jobs:
             . /srv/vxture/runtime/.env
             set +a
             test -n "${VX_WORKER02_TAILNET_IP:-}"
-            sudo bash -seu -- "$EDGE_RUN_ID" "$EDGE_SHA" "$VX_WORKER02_TAILNET_IP" <<'EDGE_SCRIPT'
+            sudo bash -ceu "$(cat <<'EDGE_SCRIPT'
             EDGE_RUN_ID="$1"
             EDGE_SHA="$2"
             export VX_WORKER02_TAILNET_IP="$3"
@@ -129,3 +129,5 @@ jobs:
             # Keep the reviewed candidate and backup for an explicit rollback.
             printf 'Saved edge source revision %s; runtime reconciliation is a separate observation.\n' "$EDGE_SHA"
             EDGE_SCRIPT
+            )" sync-product-edge "$EDGE_RUN_ID" "$EDGE_SHA" "$VX_WORKER02_TAILNET_IP" </dev/null
+            test "$(sudo cat /srv/vxture/runtime/product-edge-revision)" = "$EDGE_SHA"

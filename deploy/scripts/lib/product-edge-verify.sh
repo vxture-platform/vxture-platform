@@ -52,7 +52,8 @@ product_edge_verify_release() (
   fi
   unset PRODUCT_EDGE_CONTROLLER_IMAGE PRODUCT_EDGE_NODE_IMAGE PRODUCT_EDGE_TRAEFIK_IMAGE
   unset PRODUCT_EDGE_DATABASE_URL PRODUCT_EDGE_NODE_ID PRODUCT_EDGE_TRUSTED_PROXIES COMPOSE_PROFILES
+  # Compose uses stdin even without a TTY unless interactive input is disabled.
   docker compose --project-name vx-product-edge --env-file "$runtime/product-edge.env" \
     --env-file "$release/images.env" -f "$release/compose.yml" --profile verify \
-    run -T --rm --no-deps --pull never product-edge-verifier
+    run -T --interactive=false --rm --no-deps --pull never product-edge-verifier
 )

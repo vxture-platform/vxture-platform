@@ -36,9 +36,12 @@ docker() {
     printf '%s\n' "${EDGE_RUNNING_IMAGE:-$FIXTURE_EDGE_IMAGE}"
     return
   fi
-  if [ "$1" != compose ] || [[ "$*" != *'--profile verify run -T --rm --no-deps --pull never product-edge-verifier' ]]; then
-    echo UNEXPECTED_DOCKER_CALL; return 1
-  fi
+  case "$*" in
+    compose*'--profile verify run -T --interactive=false --rm --no-deps --pull never product-edge-verifier') ;;
+    # Model the previous invocation: Compose reads the rest of the caller's script.
+    compose*'--profile verify run -T --rm --no-deps --pull never product-edge-verifier') cat >/dev/null ;;
+    *) echo UNEXPECTED_DOCKER_CALL; return 1 ;;
+  esac
   [ "${EDGE_VERIFY_FAIL:-0}" != 1 ] || { echo EDGE_VERIFY_REJECTED; return 1; }
   echo EDGE_VERIFY_ACCEPTED
 }
@@ -47,6 +50,15 @@ export RUNTIME_DIR="$fixture/runtime"
 export NGINX_CONFIG_DIR="$fixture/nginxconf"
 export CUSTOMER_PORTAL_ENV_FILE="$fixture/runtime/.env.tenant-bff"
 export VX_WORKER01_TAILNET_IP=127.0.0.1 VX_WORKER02_TAILNET_IP=127.0.0.2
+
+# Run the actual release helper under a script being read from stdin.
+VERIFY_HELPER="$fixture/scripts/lib/product-edge-verify.sh" bash -se <<'EDGE_RELEASE'
+. "$VERIFY_HELPER"
+product_edge_verify_current "$RUNTIME_DIR"
+printf 'completed\n' > "$RUNTIME_DIR/fixture-edge-release"
+EDGE_RELEASE
+grep -Fxq 'completed' "$RUNTIME_DIR/fixture-edge-release"
+echo 'PASS: the gateway check leaves subsequent release commands intact'
 
 run_check() {
   local expected="$1" label="$2" result
