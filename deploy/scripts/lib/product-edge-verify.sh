@@ -16,7 +16,8 @@ product_edge_release_lock() {
 
 product_edge_verify_current() {
   local release
-  if [ "$EUID" -ne 0 ]; then
+  if [ "$EUID" -ne 0 ] &&
+     { [ ! -r "$1/product-edge.env" ] || [ ! -r "$1/product-edge-current/images.env" ]; }; then
     sudo -n bash -euc '. "$1"; product_edge_verify_current "$2"' \
       product-edge-verify "${BASH_SOURCE[0]}" "$1"
     return
