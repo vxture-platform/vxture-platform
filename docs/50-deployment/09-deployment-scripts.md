@@ -189,6 +189,7 @@ VXTURE_DEPLOY_HOST     # 服务器 Linux hostname / Tailscale hostname，用于 
 
 负责 Nginx 配置同步：
 
+- 写入前用 [共用发布门禁](#product-edge-发布门禁)核对本机代理实际应用的路由
 - 从部署包 `nginx/` 同步到 `/srv/vxture/data/nginx/conf`
 - 将 `compose.nginx.yml` 落为 `/srv/vxture/data/nginx/compose.yml`——**不是裸 cp**：仓内文件是终态（nginx 发布 tailnet :8081 作 IdP 换票别名，那一行带 `# @vx-idp-alias-8081` 标记）；按 `docker inspect` 的端口绑定（`NetworkSettings.Ports`，**不是** `docker ps` 的 PORTS 列——那一列把 nginx 的 `8080:8080` + `8081:8081` 折成 `8080-8081->8080-8081/tcp` 一个区间，按子串找 `:8081->` 会把已交接的主机判成没人发布）判现场：auth-bff 还直接发布着 :8081 → 去掉那一行落盘，交接留给 30；没人占 / vxture-nginx 已占 → 原样落；别的容器或宿主进程（`ss`）占着 → 报错退出。理由：31 紧接着就 `compose up -d` nginx，带着 :8081 发布去重建一个口还被占着的 nginx，compose 先停旧再起新，新的起不来 → 全站下线。见 `lib/nginx-idp-port.sh` 头注
 - 容器运行中时执行 `nginx -t`
@@ -199,6 +200,14 @@ VXTURE_DEPLOY_HOST     # 服务器 Linux hostname / Tailscale hostname，用于 
 - 修改平台 `.env*`
 - 重启平台业务容器
 - 自动申请或替换证书
+
+### Product Edge 发布门禁
+
+主栈的 20 步、`sync-product-edge` 和 `product-edge-deploy` 共用宿主机发布锁。前两者从 `product-edge-current` 读取当前部署，网关工作流从本次候选读取。校验先核对常驻控制器正在运行且镜像摘要匹配，再以相同镜像启动一次性 `product-edge-verifier`。校验容器使用独立的 96 MiB 和 0.25 CPU 限额，无状态卷、无对外端口、使用只读数据库会话。Compose 使用已拉取的镜像，校验完成后移除容器。
+
+校验日志包含数据库连接、路由快照、编译、节点心跳和代理配置的耗时，失败输出阶段及错误码。快照版本、摘要、30 秒内的节点心跳和 Traefik 实际配置都通过后，入口同步才能写盘。网关候选失败时走原有恢复路径。控制器的产品 `/api/ready` 探针继续独立记录上游就绪结果。应用的公开入口、登录与业务流程使用各自的发布验收。
+
+上线时先运行 `product-edge-build`，再用验签候选运行 `product-edge-deploy`。核对新控制器和包含校验服务的 Compose 已登记为当前版本，再发布依赖新门禁的主栈或运行入口同步。若回退到没有校验服务的网关 Compose，应同时使用仍与它兼容的入口发布版本。
 
 ### 21-prepare-platform-database.sh
 

@@ -67,6 +67,19 @@ services:
     cpus: 0.25
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+  product-edge-verifier:
+    image: ${PRODUCT_EDGE_CONTROLLER_IMAGE:?set reviewed controller image digest}
+    profiles: [verify]
+    command: [node, /app/reconcile.mjs, --verify]
+    read_only: true
+    environment:
+      DATABASE_URL: ${PRODUCT_EDGE_DATABASE_URL:?set dedicated enrolled node database credential}
+      EDGE_NODE_ID: ${PRODUCT_EDGE_NODE_ID:?set enrolled node id}
+    networks: [vxture-prod, edge-control]
+    mem_limit: 96m
+    cpus: 0.25
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
 volumes:
   product-edge-state:
 networks:

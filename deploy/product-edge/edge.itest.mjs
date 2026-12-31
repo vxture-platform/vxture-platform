@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { compileSnapshot, providerMatches } from "./route-snapshot.mjs";
-import { atomicJson } from "./reconcile.mjs";
+import { atomicJson, verifyAppliedRoutes } from "./reconcile.mjs";
 
 // ============================================================================
 // All resources are task-owned, use random local host ports and are cleaned up.
@@ -71,6 +71,8 @@ function initializeState() {
         "compose",
         "-f",
         fileURLToPath(new URL("deploy/compose.product-edge.yml", root)),
+        "--profile",
+        "verify",
         "config",
         "--format",
         "json",
@@ -90,6 +92,24 @@ function initializeState() {
       },
     ),
   );
+  const controller = config.services["product-edge-controller"];
+  const verifier = config.services["product-edge-verifier"];
+  assert.deepEqual(verifier.profiles, ["verify"]);
+  assert.deepEqual(verifier.command, [
+    "node",
+    "/app/reconcile.mjs",
+    "--verify",
+  ]);
+  assert.equal(verifier.image, controller.image);
+  assert.deepEqual(verifier.networks, controller.networks);
+  assert.equal(verifier.read_only, true);
+  assert.equal(verifier.mem_limit, controller.mem_limit);
+  assert.equal(verifier.cpus, controller.cpus);
+  assert.equal(verifier.volumes, undefined);
+  assert.equal(verifier.ports, undefined);
+  assert.equal(verifier.depends_on, undefined);
+  assert.deepEqual(verifier.cap_drop, ["ALL"]);
+  assert.deepEqual(verifier.security_opt, ["no-new-privileges:true"]);
   const initializer = config.services["edge-state-init"];
   assert.equal(initializer.user, "0:0");
   assert.equal(initializer.network_mode, "none");
@@ -210,6 +230,30 @@ async function loaded(compiled) {
   ).json();
   console.error(JSON.stringify(data));
   throw new Error("Real provider did not apply expected generation");
+}
+
+async function verifyLiveProvider(snapshot) {
+  const compiled = compileSnapshot(snapshot);
+  return verifyAppliedRoutes(
+    {
+      connect: async () => {},
+      query: async (statement) => {
+        if (statement.includes("read_edge_snapshot"))
+          return { rows: [{ snapshot }] };
+        return {
+          rows: [
+            {
+              applied_revision: compiled.revision,
+              applied_digest: compiled.digest,
+              status: "applied",
+              heartbeat_at: new Date(),
+            },
+          ],
+        };
+      },
+    },
+    { nodeId: "test-only", controlUrl: "http://127.0.0.1:" + controlPort },
+  );
 }
 try {
   docker("network", "create", "--subnet", `${TEST_EDGE_IP_2}/24`, network);
@@ -474,7 +518,7 @@ http { include /test/maps.conf; include /test/products.conf; include /test/agent
     });
   });
   console.log("PASS 1MiB upload, immediate SSE chunk and real WebSocket echo");
-  const updated = compileSnapshot({
+  const updatedSnapshot = {
     ...original,
     revision: "2",
     routes: [
@@ -484,9 +528,19 @@ http { include /test/maps.conf; include /test/products.conf; include /test/agent
         upstream: `${TEST_EDGE_IP_1}:3301`,
       },
     ],
-  });
+  };
+  const updated = compileSnapshot(updatedSnapshot);
+  assert.equal((await verifyLiveProvider(original)).ok, true);
+  assert.equal(
+    (await verifyLiveProvider(updatedSnapshot)).code,
+    "EDGE_PROVIDER_NOT_APPLIED",
+  );
   await install(updated);
   await loaded(updated);
+  assert.equal((await verifyLiveProvider(updatedSnapshot)).ok, true);
+  console.log(
+    "PASS release gate confirms the provider applied the current registry generation",
+  );
   assert.equal((await call("one.ruyin.work")).status, 404);
   assert.equal(JSON.parse((await call("two.ruyin.work")).body).port, 3301);
   assert.equal(

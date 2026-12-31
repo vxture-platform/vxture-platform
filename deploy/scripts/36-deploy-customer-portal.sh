@@ -34,6 +34,11 @@ for key in TENANT_BFF_TOKEN CUSTOMER_PORTAL_DATABASE_URL CUSTOMER_PORTAL_REDIS_U
   unset "$key"
 done
 unset OIDC_BACKCHANNEL_ISSUER CUSTOMER_PORTAL_FRONTEND_IMAGE TENANT_BFF_IMAGE
+portal_host_list="$(env_value "$ENV_FILE" CUSTOMER_PORTAL_HOSTS)"
+portal_host='(a|[a-z][a-z0-9]{2,7})\.ruyin\.work'
+[[ "$portal_host_list" =~ ^${portal_host}(,${portal_host})*$ ]] ||
+  fail 'CUSTOMER_PORTAL_HOSTS must list the exact configured portal hostnames'
+IFS=, read -r -a portal_hosts <<< "$portal_host_list"
 valid_ref() { [[ "$1" =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$ ]]; }
 valid_tenant_ref() { valid_ref "$1" && [[ "$1" =~ (^|/)platform_bff-tenant@sha256: ]]; }
 read_pair() {
@@ -87,24 +92,42 @@ else
 fi
 
 # ===========================================================================
-# Apply, health gate, and recovery
+# Apply, container health, published homepage and recovery
 # ===========================================================================
+start_and_verify_portal() {
+  if ! "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90 frontend bff; then
+    echo 'customer-portal: Container health check failed.' >&2
+    return 1
+  fi
+  local host
+  for host in "${portal_hosts[@]}"; do
+    if ! "${compose[@]}" exec -T frontend curl -fsS --max-time 30 \
+      -H "Host: $host" -H 'Accept: text/html' \
+      --write-out '\nPORTAL_HTTP_STATUS=%{http_code}\n' http://127.0.0.1:3000/ |
+      awk '/href="\/auth\/login"/ { found = 1 } END { exit !(found && $0 == "PORTAL_HTTP_STATUS=200") }'; then
+      printf 'customer-portal: Published homepage check failed for %s.\n' "$host" >&2
+      return 1
+    fi
+  done
+}
+
 tmp="$(mktemp -d "$STATE_DIR/.release.XXXXXX")"
 trap 'rm -f "$tmp/current" "$tmp/previous"; rmdir "$tmp"' EXIT
-if [ "${#previous[@]}" -eq 2 ]; then
+if ! start_and_verify_portal; then
+  if [ "${#previous[@]}" -eq 2 ]; then
+    export CUSTOMER_PORTAL_FRONTEND_IMAGE="${previous[0]}" TENANT_BFF_IMAGE="${previous[1]}"
+    if start_and_verify_portal; then
+      fail 'Requested release failed verification; previous portal images were restored and verified'
+    fi
+    fail 'Requested release and automatic recovery failed verification; operator intervention is required'
+  fi
+  fail 'First deployment failed verification; no prior portal release exists'
+fi
+if [ "${#previous[@]}" -eq 2 ] &&
+   { [ "${previous[0]}" != "$frontend" ] || [ "${previous[1]}" != "$bff" ]; }; then
   printf '%s\n' "${previous[@]}" > "$tmp/previous"
   mv "$tmp/previous" "$STATE_DIR/previous"
 fi
-if ! "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90 frontend bff; then
-  if [ "${#previous[@]}" -eq 2 ]; then
-    export CUSTOMER_PORTAL_FRONTEND_IMAGE="${previous[0]}" TENANT_BFF_IMAGE="${previous[1]}"
-    if "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90 frontend bff; then
-      fail 'New release failed its health gate; previous portal images were restored'
-    fi
-    fail 'New release and automatic recovery failed; operator intervention is required'
-  fi
-  fail 'First deployment failed its health gate; no prior portal release exists'
-fi
 printf '%s\n' "$frontend" "$bff" > "$tmp/current"
 mv "$tmp/current" "$STATE_DIR/current"
-echo 'Customer portal release is healthy. Database, ingress and other stacks were not changed.'
+echo 'Customer portal release passed container health and published homepage verification.'
