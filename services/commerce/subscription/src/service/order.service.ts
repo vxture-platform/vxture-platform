@@ -1889,6 +1889,7 @@ export class OrderService {
       remark: string;
       operatorId: string;
       clientIp?: string | null;
+      expected?: RefundExpectation;
     },
   ): Promise<RefundRecordView> {
     const refund = await this.orders.getRefundById(refundId);

@@ -707,6 +707,13 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         creditVoucherId: voucher.voucherId,
       });
       await settleWithoutFulfillment(orderId, 100);
+      const provisioningEvents = () =>
+        pool.query(
+          `select d.id from provisioning.webhook_deliveries d
+             join billing.orders o on d.workspace_id = o.workspace_id
+            where o.id = $1 and d.event_type = 'tenant.provisioned'`,
+          [orderId],
+        );
       const before = await orderFacts(orderId);
       expect(before).toMatchObject({
         orderStatus: "paid",
@@ -762,6 +769,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         (await orderEvents(orderId, "fulfillment_manual_required")).rows,
       ).toEqual([{ actor_type: "system", remark: "attempt_failed" }]);
       expect(await orderFacts(orderId)).toEqual(before);
+      expect((await provisioningEvents()).rows).toEqual([]);
 
       const next = await mkOrder(50);
       await declare(next);
@@ -812,6 +820,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         [before.invoice!.id, voucher.voucherId, orderId],
       );
       expect(rows).toEqual([{ cash: 1, vouchers: 1, entitlements: 1 }]);
+      expect((await provisioningEvents()).rows).toHaveLength(1);
     } finally {
       await Promise.all([operator.end(), backend.end()]);
     }
@@ -1243,6 +1252,7 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
     ).rejects.toBeInstanceOf(ConflictException);
 
     const approved = await orders.auditRefund(req(CAPS_SETTLE), orderId, {
+      ...refundBody(pending),
       decision: "approved",
       remark: "e2e approve",
     });
@@ -1682,16 +1692,99 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
         userId,
         reason: "e2e manual refund",
       });
+      const pending = (await adminOrders.getOrder(req(CAPS_SETTLE), orderId))!;
       const approved = await adminOrders.auditRefund(
         req(CAPS_SETTLE),
         orderId,
         {
+          ...refundBody(pending),
           decision: "approved",
           remark: "e2e approved",
         },
       );
       return { orderId, approved, requested };
     }
+
+    it("requires a fresh review of the exact refund shown in the order detail", async () => {
+      const orderId = await mkOrder(300);
+      await declare(orderId);
+      await confirm(orderId, 300);
+      await orderService.requestRefund(orderId, {
+        userId,
+        reason: "First refund request",
+      });
+
+      const pending = (await adminOrders.getOrder(req(CAPS_SETTLE), orderId))!;
+      const review = {
+        ...refundBody(pending),
+        decision: "approved",
+        remark: "Reviewed refund details",
+      };
+      await expect(
+        adminOrders.auditRefund(req(CAPS_SETTLE), orderId, {
+          decision: review.decision,
+          remark: review.remark,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      for (const changed of [
+        { amount: "299.99" },
+        { currency: "USD" },
+        { refundStatus: "processing" },
+        { transferAttempt: 1 },
+      ]) {
+        await expect(
+          adminOrders.auditRefund(req(CAPS_SETTLE), orderId, {
+            ...review,
+            ...changed,
+          }),
+        ).rejects.toBeInstanceOf(ConflictException);
+      }
+      expect((await orderEvents(orderId, "refund_approved")).rows).toEqual([]);
+
+      const rejected = await adminOrders.auditRefund(
+        req(CAPS_SETTLE),
+        orderId,
+        {
+          ...review,
+          decision: "rejected",
+        },
+      );
+      expect(rejected.refund?.auditStatus).toBe("rejected");
+
+      const replacement = await adminOrders.createRefund(
+        req(CAPS_SETTLE),
+        orderId,
+        { reason: "Review the replacement request" },
+      );
+      expect(replacement.refund?.refundNo).not.toBe(pending.refund?.refundNo);
+      await expect(
+        adminOrders.auditRefund(req(CAPS_SETTLE), orderId, review),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(
+        (await adminOrders.getOrder(req(CAPS_SETTLE), orderId))?.refund,
+      ).toMatchObject({
+        refundNo: replacement.refund?.refundNo,
+        auditStatus: "pending",
+      });
+      expect((await orderEvents(orderId, "refund_approved")).rows).toEqual([]);
+
+      const refreshed = await adminOrders.auditRefund(
+        req(CAPS_SETTLE),
+        orderId,
+        {
+          ...review,
+          ...refundBody(replacement),
+        },
+      );
+      expect(refreshed.refund?.auditStatus).toBe("approved");
+      expect((await orderEvents(orderId, "refund_approved")).rows).toHaveLength(
+        1,
+      );
+      expect((await orderEvents(orderId, "refund_rejected")).rows).toHaveLength(
+        1,
+      );
+    });
 
     it("recovers voucher and entitlement effects after cash refund without repeating any leg", async () => {
       const { orderId, approved, requested } = await approvedRefund(
@@ -2110,7 +2203,9 @@ describe.runIf(RUN)("product_321 isolated order regression", () => {
       userId,
       reason: "e2e notify",
     });
+    const pending = (await orders.getOrder(req(CAPS_SETTLE), orderId))!;
     await orders.auditRefund(req(CAPS_SETTLE), orderId, {
+      ...refundBody(pending),
       decision: "approved",
       remark: "e2e approve",
     });

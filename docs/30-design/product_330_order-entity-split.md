@@ -237,6 +237,10 @@ leftover= max(0, credit − P_new)   → 进 billing.credits（trade_type='grant
 - **修订（2026-09-25，批 5）——上一条那个缺口已补**：写入仍是裸 SQL（它带着 `renew` 的 `change_type='renewed'`、试用转付费的 `subscription_kind` 翻转、在库里算 `end_at` 的周期数学），但提交后调 `SubscriptionService.applyExternalStatusChange`，跑的是**同一套** `applyTransitionHooks`。顺带更正上一条的机制表述：`suspended` 既不在 `ACTIVATED` 也不在 `DEACTIVATED` 集合里，所以**按设计暂停本来就不发 deprovision**（平台不停服，产品按权益信封里的状态自己停）——暂停缺的是那一次权益缓存失效，退订才是 deprovision 与失效两样都缺。事务外三件事的顺序是：先对齐产品侧 → 再发消息 → 最后结算钱。
 - **修订（2026-09-25，批 6）——本节这些条件不是绝对的**：上面三条（窗口 / 首购 / 用量）是**政策**，运营有 `POST /api/orders/:id/refund-create` 这条逃生口可以按个案推翻（`commerce:payment.settle` + step-up，理由必填并带「运营发起（绕过自动资格判定）」前缀落 `refund_reason` 与 `order_events`）。**不可推翻的是事实与账目完整性**：未履约、0 元单、已有在途退款单——给什么理由都拒。加这条的判据是本仓那条通则「判据自动算的就必需逃生口」：此前 24 小时一过，计费错误 / 服务事故 / 误驳回全都退不了，而运营连创建一张退款单的入口都没有。逃生口创建的单**仍走审核 → 执行**，库级门一视同仁。
 
+Admin 审核提交操作员确认的退款单号、金额、币种、退款状态和转账轮次。BFF 先核对订单读权限、结算权限、二次验证及当前退款单号。订单域在订单事务锁内核对退款仍待审核，且金额、币种和转账状态与提交时一致。任一事实变化时返回 409，页面关闭旧审核并读取当前详情，由运营重新审核。旧页面缺少确认字段时返回 400 并提示刷新。
+
+审核事件和驳回时释放的资金分配一并提交。钱包退款仍由原资金结算入口执行，退款后的权益撤销与补券按持久意图恢复。 [运行态结算与恢复](./product_321_order-payment-and-settlement.md#运行态结算与履约恢复)
+
 console 订单确认页与订单详情页放「退款说明」链接（新页 `/legal/refund-policy`，官网统一维护，newtab，不打断确认）。
 
 ## 6. 各面改动清单

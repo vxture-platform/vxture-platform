@@ -1465,15 +1465,25 @@ async function postOrderAction(
   return (await response.json()) as OrderOperationDetailRecord;
 }
 
+/**
+ * Submit a review for the refund shown in the order detail.
+ *
+ * @param orderId - The order being reviewed.
+ * @param decision - The operator's review decision.
+ * @param confirmation - The refund details confirmed by the operator.
+ * @returns The updated order detail.
+ * @throws {AdminBffError} When the reviewed refund has changed.
+ */
 export function auditOrderRefund(
   orderId: string,
   decision: "approved" | "rejected",
-  remark: string,
+  confirmation: Omit<OrderRefundConfirmation, "transfer">,
 ): Promise<OrderOperationDetailRecord> {
+  const { reason, ...expected } = confirmation;
   return postOrderAction(
     orderId,
     "refund-audit",
-    { decision, remark },
+    { ...expected, decision, remark: reason },
     "Refund audit failed",
   );
 }
