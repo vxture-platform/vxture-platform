@@ -48,7 +48,7 @@ docker() {
     printf '%s\n' "${EDGE_RUNNING_IMAGE:-$FIXTURE_EDGE_IMAGE}"
     return
   fi
-  if [ "$1" != compose ] || [[ "$*" != *'--profile verify run -T --rm --no-deps --pull never product-edge-verifier' ]]; then
+  if [ "$1" != compose ] || [[ "$*" != *'--profile verify run -T --interactive=false --rm --no-deps --pull never product-edge-verifier' ]]; then
     echo UNEXPECTED_DOCKER_CALL; return 1
   fi
   [ "${EDGE_VERIFY_FAIL:-0}" != 1 ] || { echo EDGE_VERIFY_REJECTED; return 1; }

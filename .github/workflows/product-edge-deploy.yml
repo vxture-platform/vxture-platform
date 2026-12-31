@@ -113,7 +113,8 @@ jobs:
             trap cleanup_registry EXIT
             printf '%s\n' "$EDGE_REGISTRY_TOKEN" | sudo docker --config "$registry_dir" login ghcr.io -u "$EDGE_REGISTRY_USER" --password-stdin
             unset EDGE_REGISTRY_TOKEN
-            sudo bash -seu -- "$EDGE_SHA" "$EDGE_RUN_ID" <<'EDGE_SCRIPT'
+            # Pass the script as an argument so Docker cannot consume its remaining commands.
+            sudo bash -ceu "$(cat <<'EDGE_SCRIPT'
             EDGE_SHA="$1"
             EDGE_RUN_ID="$2"
             stage="/tmp/vxture-product-edge-$EDGE_RUN_ID/edge-candidate"
@@ -146,6 +147,10 @@ jobs:
               trap - EXIT
               if [ "$restore_required" = 1 ]; then
                 restore || printf 'Gateway restore failed; operator review required.\n' >&2
+                if [ "$result" = 0 ]; then
+                  printf 'Gateway release exited before finalization.\n' >&2
+                  result=1
+                fi
               fi
               exit "$result"
             }
@@ -168,3 +173,9 @@ jobs:
             docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' vx-product-router vx-product-edge-controller
             printf 'Gateway prepared; Nginx was not changed or reloaded.\n'
             EDGE_SCRIPT
+            )" product-edge-deploy "$EDGE_SHA" "$EDGE_RUN_ID" </dev/null
+            # Verify persistence outside the deployment shell as well as its exit status.
+            test "$(sudo readlink -f /srv/vxture/runtime/product-edge-current)" = "$release"
+            controller="$(sudo sed -n 's/^PRODUCT_EDGE_CONTROLLER_IMAGE=//p' "$release/images.env")"
+            test -n "$controller"
+            test "$(sudo docker inspect --format '{{if .State.Running}}{{.Config.Image}}{{end}}' vx-product-edge-controller)" = "$controller"
