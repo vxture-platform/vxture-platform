@@ -145,6 +145,8 @@ DDL 三段式单一权威:`deploy/database/ddl/00_baseline.sql`(建三契约 sch
 - **services 槽(预留)**:多服务/多镜像产品用;`build.yml` matrix 与 `06-check-deploy-contracts.py` 同步扩展(该脚本 arda 版硬编码 EXPECTED_ARDA_IMAGES、compose 引用串与 arda 哨兵,属 [P] 参数化改造件而非可原样复制)。模板默认单镜像,不超前建。
 - **L1 管理面(2026-07-28 增)**:L1(atlas/runos)"无 portals"不变,但**不等于无管理 UI**——其运营管理界面以 **admin-module** 形式在自己仓内开发、独立部署,挂载到平台侧能力控制台(外壳归 platform,联邦一档=路径挂载),按 [`product_250_management-plane-contract.md`](./product_250_management-plane-contract.md) M-4 交付;操作者身份/权限词表/审计遵 M-1/M-2/M-5。L1 新增 admin 可配置字段的 PR 同批携带模块 UI 或同批开自仓 TD(M-4 同周期强制)。
 
+- **产品公共入口与门禁**。完整页面统一采用 FW 的入口或门禁，沿用 DS 的排版、留白和语义配色。产品为用户端和运营端分别提供非空的卡片上方 Slogan、卡片下方中文价值描述和英文价值描述。中英文同屏显示，跟随页面语言切换的是门禁状态文案与操作标签。页脚继续承载版权和法律链接。
+
 ### 2.6 文档骨架
 
 十段目录 + 出厂文件:`00-meta/00-index.md`、`10-standards/`(指向平台仓 org 标准的薄索引,不复制正文)、`20-specs/`(产品定义落位)、`30-design/`(域文档用 org 下划线族;产品域码入 taxonomy §5 后启用)、`60-operations/`(空 TD 寄存器 + runbook 位)、`80-liaison/`(对接回函区,YYMMDDHHMM 戳)、`90-memory/10-agent.md`(AI 入口);各 package 一个薄 `AGENTS.md` 指向 docs。
