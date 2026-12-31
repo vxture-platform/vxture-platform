@@ -7,7 +7,7 @@
  * @date 2026-11-15
  */
 import type { CSSProperties } from "react";
-import { Icon, buttonVariants, cn } from "@vxture/design-system";
+import { Icon } from "@vxture/design-system";
 import type { PortalBrand } from "../lib/contracts";
 import { BrandIdentity } from "./BrandIdentity";
 import { SpatialScene } from "./SpatialScene";
@@ -99,7 +99,7 @@ export function LoginPage({
           </div>
           <a
             href={designPreview ? "/workspace" : "/auth/login"}
-            className={cn(buttonVariants({ size: "lg" }), "embodied-sign-in")}
+            className="embodied-sign-in"
           >
             <span>登录</span>
             <span className="embodied-sign-in-arrow">
