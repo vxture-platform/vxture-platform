@@ -382,5 +382,101 @@ describe.skipIf(!RUN)(
       expect(await service.sweepRevoked()).toBe(1);
       expect(await service.sweepRevoked()).toBe(0);
     });
+
+    // A refresh waits after selecting the grants, while revocation competes for
+    // the same tenant lock. Once revocation commits, a new read must miss it.
+    it.each(["workspace", "product", "org_all"] as const)(
+      "prevents an in-flight refresh from restoring a revoked %s grant",
+      async (granteeType) => {
+        const resourceRef = `ds-concurrent-${granteeType}`;
+        const grant = await service.createGrant({
+          tenantId: TENANT,
+          resourceType: "dataset",
+          resourceProductId: PRODUCT,
+          resourceWorkspaceId: WS_OWNER,
+          resourceRef,
+          granteeType,
+          granteeWorkspaceId: granteeType === "workspace" ? WS_GRANTEE : null,
+          granteeProductId: granteeType === "product" ? PRODUCT : null,
+          scope: "read",
+          createdByType: "customer",
+          createdById: USER,
+        });
+        const readerName = `sharing-refresh-${granteeType}`;
+        const writerName = `sharing-revoke-${granteeType}`;
+        const connectionString = process.env.DATABASE_URL;
+        const reader = new Pool({
+          connectionString,
+          application_name: readerName,
+          options: "-c role=platform_svc -c statement_timeout=4000",
+        });
+        const writer = new Pool({
+          connectionString,
+          application_name: writerName,
+          options: "-c role=platform_svc -c statement_timeout=4000",
+        });
+        const blocker = await pool.connect();
+        const pending: Promise<unknown>[] = [];
+        let held = false;
+        async function waitForLock(name: string, event: string) {
+          await vi.waitFor(
+            async () => {
+              const result = await pool.query(
+                `select 1 from pg_stat_activity
+                where application_name = $1 and wait_event_type = 'Lock'
+                  and wait_event = $2 and cardinality(pg_blocking_pids(pid)) > 0`,
+                [name, event],
+              );
+              expect(result.rowCount).toBe(1);
+            },
+            { timeout: 1500 },
+          );
+        }
+        try {
+          await blocker.query("begin");
+          held = true;
+          await blocker.query(
+            "lock table sharing.visible_set_current in share mode",
+          );
+          const inFlight = sharingService(reader).resolveVisibleSet(
+            WS_GRANTEE,
+            "p43data",
+          );
+          pending.push(inFlight.catch(() => {}));
+          await waitForLock(readerName, "relation");
+
+          const revocation = sharingService(writer).revokeGrant({
+            grantId: grant.id,
+            revokedByType: "customer",
+            revokedById: USER,
+          });
+          pending.push(revocation.catch(() => {}));
+          await waitForLock(writerName, "advisory");
+          await blocker.query("commit");
+          held = false;
+
+          const [first, revoked] = await Promise.all([inFlight, revocation]);
+          expect(
+            first.resources.map((resource) => resource.resource_ref),
+          ).toContain(resourceRef);
+          expect(revoked.status).toBe("revoked");
+          expect(await repo.readAnchor(WS_GRANTEE, PRODUCT)).toBeNull();
+
+          const [next, parallel] = await Promise.all([
+            sharingService(reader).resolveVisibleSet(WS_GRANTEE, "p43data"),
+            sharingService(writer).resolveVisibleSet(WS_GRANTEE, "p43data"),
+          ]);
+          expect(
+            next.resources.map((resource) => resource.resource_ref),
+          ).not.toContain(resourceRef);
+          expect(parallel).toEqual(next);
+        } finally {
+          if (held) await blocker.query("rollback");
+          blocker.release();
+          await Promise.allSettled(pending);
+          await Promise.all([reader.end(), writer.end()]);
+        }
+      },
+    );
   },
 );

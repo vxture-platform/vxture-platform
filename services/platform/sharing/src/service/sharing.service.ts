@@ -14,12 +14,7 @@ import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { ProvisioningService } from "@vxture/service-provisioning";
 import { PgSharingRepository } from "../repository/pg-sharing.repository";
 import { SHARING_CONFIG } from "../tokens";
-import {
-  isFresh,
-  mergeVisibleSet,
-  toVisibleResource,
-  type MergedVisibleRow,
-} from "../visible-set";
+import { toVisibleResource } from "../visible-set";
 import type {
   CreateGrantInput,
   GrantRecord,
@@ -44,10 +39,8 @@ export class SharingService {
   ) {}
 
   /**
-   * Resolve the caller's grant-hit visible set (C2 §3.2). Lazy materialization:
-   * a fresh anchor serves the materialized rows; a missing/stale anchor
-   * recomputes from the SoT. Concurrent recomputes are idempotent (delete +
-   * insert converges), so no advisory lock.
+   * Resolve the caller's grant-hit visible set. The repository reads the anchor
+   * and rows together and coordinates any refresh with grant writes.
    */
   async resolveVisibleSet(
     workspaceId: string,
@@ -59,26 +52,12 @@ export class SharingService {
         `unknown workspace ${workspaceId} or product ${productCode}`,
       );
     }
-    const anchor = await this.repo.readAnchor(workspaceId, caller.productId);
-    let rows: MergedVisibleRow[];
-    let refreshedAt: Date;
-    if (anchor && isFresh(anchor, this.cfg.ttlSeconds)) {
-      rows = await this.repo.readRows(workspaceId, caller.productId);
-      refreshedAt = anchor;
-    } else {
-      const hits = await this.repo.listHits(
-        caller.tenantId,
-        workspaceId,
-        caller.productId,
-      );
-      rows = mergeVisibleSet(hits);
-      refreshedAt = await this.repo.materialize(
-        caller.tenantId,
-        workspaceId,
-        caller.productId,
-        rows,
-      );
-    }
+    const { rows, refreshedAt } = await this.repo.resolveVisibleRows(
+      caller.tenantId,
+      workspaceId,
+      caller.productId,
+      this.cfg.ttlSeconds,
+    );
     return {
       workspace_id: workspaceId,
       product: productCode,
