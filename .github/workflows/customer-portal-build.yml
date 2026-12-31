@@ -61,6 +61,12 @@ jobs:
           pnpm --filter @vxture/bff-tenant type-check
           pnpm --filter @vxture/service-customer-portal test
           pnpm --filter @vxture/bff-tenant test
+      - name: Smoke test the production portal login page
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          pnpm --recursive --filter '@vxture/customer-portal...' build
+          node portals/customer-portal/scripts/smoke-login.mjs
 
   # ===========================================================================
   # Dedicated image pair; publication requires an explicit workflow input

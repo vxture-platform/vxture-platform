@@ -314,16 +314,18 @@
 }
 .embodied-sign-in {
   position: relative;
-  display: flex !important;
-  justify-content: center !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   height: calc(var(--vx-spacing) * 12);
-  border-radius: calc(var(--vx-spacing) * 0.75) !important;
-  padding: 0 calc(var(--vx-spacing) * 4.25) !important;
-  font-size: var(--vx-text-xs) !important;
-  font-weight: 500 !important;
-  color: var(--vx-color-white) !important;
-  background: var(--portal-brand) !important;
+  border-radius: calc(var(--vx-spacing) * 0.75);
+  padding: 0 calc(var(--vx-spacing) * 4.25);
+  font-size: var(--vx-text-xs);
+  font-weight: 500;
+  color: var(--vx-color-white);
+  background: var(--portal-brand);
+  text-decoration: none;
 }
 .embodied-sign-in-arrow {
   position: absolute;
@@ -333,6 +335,10 @@
 }
 .embodied-sign-in:hover {
   filter: brightness(1.1);
+}
+.embodied-sign-in:focus-visible {
+  outline: calc(var(--vx-spacing) * 0.5) solid var(--portal-brand);
+  outline-offset: calc(var(--vx-spacing) * 0.75);
 }
 .embodied-access-note {
   display: flex;
