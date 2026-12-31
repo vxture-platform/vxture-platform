@@ -260,9 +260,124 @@ describe.skipIf(!RUN)("usage rollup · 会话 TimeZone ≠ UTC(真库)", () => {
     }
   });
 
-  it("keeps all five totals current when two workers overlap a source commit", async () => {
+  it("previews and repairs a missed hour beyond the automatic window", async () => {
+    const metric = `rollup.repair.${randomUUID()}`;
+    const from = new Date(
+      Math.floor(Date.now() / 3_600_000) * 3_600_000 - 27 * 3_600_000,
+    );
+    const to = new Date(from.getTime() + 3_600_000);
+    const args = [WORKSPACE, PRODUCT, metric, from, to];
+    await admin.query(
+      `insert into metering.usage_events
+         (workspace_id, product_id, metric_key, total_amount, created_at)
+         values ($1, $2, $3, 2, $4), ($1, $2, $3, 3, $4), ($1, $2, $3, 11, $5)`,
+      args,
+    );
+    const runtime = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      options: "-c role=svc_usage_rollup -c lock_timeout=1000",
+      max: 1,
+    });
+    const totalAtStart = async () =>
+      (
+        await admin.query<{ total: string }>(
+          `select total_amount::text as total from metering.usage_summary_hours
+          where workspace_id=$1 and product_id=$2 and metric_key=$3 and period_hour=$4`,
+          args.slice(0, 4),
+        )
+      ).rows[0]?.total;
+    try {
+      const repo = new PgUsageRollupRepository(runtime);
+      await repo.rollup();
+      expect(await totalAtStart()).toBeUndefined();
+      expect(await repo.repairHours(from, to, false)).toEqual({
+        sourceBuckets: 1,
+        changedBuckets: 1,
+        missingSourceBuckets: 0,
+        updatedRows: 0,
+      });
+      expect(await totalAtStart()).toBeUndefined();
+
+      const hold = await admin.connect();
+      try {
+        await hold.query("begin");
+        await hold.query(
+          "lock table metering.usage_summary_years in share mode",
+        );
+        await expect(repo.repairHours(from, to, true)).rejects.toMatchObject({
+          code: "55P03",
+        });
+      } finally {
+        await hold.query("rollback").finally(() => hold.release());
+      }
+      expect(await totalAtStart()).toBeUndefined();
+
+      expect(await repo.repairHours(from, to, true)).toMatchObject({
+        changedBuckets: 1,
+        missingSourceBuckets: 0,
+      });
+      expect(await totalAtStart()).toBe("5");
+      const {
+        rows: [larger],
+      } = await admin.query<{ level_totals: string[] }>(
+        `select array[
+          (select sum(total_amount)::text from metering.usage_summary_days where workspace_id=$1 and product_id=$2 and metric_key=$3),
+          (select sum(total_amount)::text from metering.usage_summary_weeks where workspace_id=$1 and product_id=$2 and metric_key=$3),
+          (select sum(total_amount)::text from metering.usage_summary_months where workspace_id=$1 and product_id=$2 and metric_key=$3),
+          (select sum(total_amount)::text from metering.usage_summary_years where workspace_id=$1 and product_id=$2 and metric_key=$3)
+        ] as level_totals`,
+        args.slice(0, 3),
+      );
+      expect(larger?.level_totals).toEqual(["16", "16", "16", "16"]);
+      expect(await repo.repairHours(from, to, true)).toMatchObject({
+        changedBuckets: 0,
+      });
+      expect(await totalAtStart()).toBe("5");
+      await expect(repo.repairHours(new Date(0), to, false)).rejects.toThrow(
+        "recompute window",
+      );
+    } finally {
+      await runtime.end();
+    }
+  });
+
+  it("refuses to replace an hourly total whose raw source is missing", async () => {
+    const metric = `rollup.orphan.${randomUUID()}`;
+    const from = new Date(
+      Math.floor(Date.now() / 3_600_000) * 3_600_000 - 33 * 3_600_000,
+    );
+    const to = new Date(from.getTime() + 3_600_000);
+    await admin.query(
+      `insert into metering.usage_summary_hours
+         (workspace_id, product_id, metric_key, period_hour, total_amount)
+         values ($1, $2, $3, $4, 5)`,
+      [WORKSPACE, PRODUCT, metric, from],
+    );
+    const runtime = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      options: "-c role=svc_usage_rollup",
+      max: 1,
+    });
+    try {
+      const repo = new PgUsageRollupRepository(runtime);
+      expect(await repo.repairHours(from, to, false)).toMatchObject({
+        missingSourceBuckets: 1,
+        updatedRows: 0,
+      });
+      await expect(repo.repairHours(from, to, true)).rejects.toThrow(
+        "no raw events",
+      );
+    } finally {
+      await runtime.end();
+    }
+  });
+
+  it("keeps all totals current when a scheduled pass and a repair overlap", async () => {
     const metric = "rollup.concurrent." + randomUUID();
-    const timestamp = new Date();
+    const timestamp = new Date(
+      Math.floor(Date.now() / 3_600_000) * 3_600_000 - 2 * 3_600_000,
+    );
+    const end = new Date(timestamp.getTime() + 3_600_000);
     const args = [WORKSPACE, PRODUCT, metric];
     const record = (amount: number) =>
       admin.query(
@@ -293,9 +408,12 @@ describe.skipIf(!RUN)("usage rollup · 会话 TimeZone ≠ UTC(真库)", () => {
       await blocker.query(
         "select pg_advisory_xact_lock(hashtextextended('metering.usage_rollup', 0))",
       );
-      settled = Promise.allSettled(
-        workers.map((worker) => new PgUsageRollupRepository(worker).rollup()),
-      );
+      settled = Promise.allSettled([
+        new PgUsageRollupRepository(workers[0]!).rollup(),
+        new PgUsageRollupRepository(workers[1]!)
+          .repairHours(timestamp, end, true)
+          .then((result) => result.updatedRows),
+      ]);
       await expect
         .poll(
           async () => {
