@@ -13,6 +13,14 @@ trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/scripts/lib" "$fixture/nginx/templates" "$fixture/runtime/customer-portal-releases" "$fixture/nginxconf/sites-enabled"
 cp "$LIB_DIR/../20-sync-nginx-config.sh" "$fixture/scripts/"
 cp "$LIB_DIR/compose-env.sh" "$LIB_DIR/env-values.sh" "$LIB_DIR/site-takeover.sh" "$fixture/scripts/lib/"
+cp "$LIB_DIR/product-edge-verify.sh" "$fixture/scripts/lib/"
+release="$fixture/runtime/product-edge-releases/fixture"
+mkdir -p "$release"
+export FIXTURE_EDGE_IMAGE="registry.test/platform/product-edge-controller@sha256:$(printf 'a%.0s' {1..64})"
+printf 'PRODUCT_EDGE_CONTROLLER_IMAGE=%s\n' "$FIXTURE_EDGE_IMAGE" > "$release/images.env"
+touch "$release/compose.yml" "$fixture/runtime/product-edge.env"
+ln -s "$release" "$fixture/runtime/product-edge-current"
+
 touch "$fixture/nginx/nginx.conf" "$fixture/compose.nginx.yml"
 touch "$fixture/nginx/templates/customer-portal.vhost.template"
 
@@ -24,7 +32,11 @@ SH
 mkdir() { echo MUTATION_REACHED; }
 # No test may reach a real Docker daemon, including unexpected invocations.
 docker() {
-  if [ "$*" != 'exec vx-product-edge-controller node /app/reconcile.mjs --verify' ]; then
+  if [ "$1" = inspect ] && [ "${*: -1}" = vx-product-edge-controller ]; then
+    printf '%s\n' "${EDGE_RUNNING_IMAGE:-$FIXTURE_EDGE_IMAGE}"
+    return
+  fi
+  if [ "$1" != compose ] || [[ "$*" != *'--profile verify run -T --rm --no-deps --pull never product-edge-verifier' ]]; then
     echo UNEXPECTED_DOCKER_CALL; return 1
   fi
   [ "${EDGE_VERIFY_FAIL:-0}" != 1 ] || { echo EDGE_VERIFY_REJECTED; return 1; }
@@ -70,6 +82,9 @@ unset CUSTOMER_PORTAL_ENV_FILE
 export EDGE_VERIFY_FAIL=1
 run_check reject 'unavailable dynamic gateway rejects before configuration mutation'
 unset EDGE_VERIFY_FAIL
+export EDGE_RUNNING_IMAGE=registry.test/unexpected
+run_check reject 'running controller digest mismatch rejects before rendering'
+unset EDGE_RUNNING_IMAGE
 run_check accept 'fresh host without a portal remains supported'
 export CUSTOMER_PORTAL_ENV_FILE="$fixture/runtime/.env.tenant-bff"
 

@@ -60,15 +60,34 @@ case "$1" in
     printf '%s\n' "$CUSTOMER_PORTAL_FRONTEND_IMAGE" > "$FIXTURE/frontend"
     printf '%s\n' "$TENANT_BFF_IMAGE" > "$FIXTURE/bff"
     ;;
+  exec)
+    [[ "$*" == 'exec -T frontend curl -fsS --max-time 30 -H Host: '* ]] || exit 91
+    [[ "${*: -1}" == http://127.0.0.1:3000/ ]] || exit 90
+    host_header="$9"
+    frontend="$(cat "$FIXTURE/frontend")"
+    printf '%s %s\n' "$frontend" "$host_header" >> "$FIXTURE/homepages"
+    if [ -f "$FIXTURE/broken-home" ] &&
+       grep -Fxq "$frontend $host_header" "$FIXTURE/broken-home"; then
+      printf 'PORTAL_HTTP_STATUS=500\n'
+      exit 22
+    fi
+    if [ -f "$FIXTURE/wrong-content" ] &&
+       grep -Fxq "$frontend $host_header" "$FIXTURE/wrong-content"; then
+      printf '<h1>Not found</h1>\nPORTAL_HTTP_STATUS=200\n'
+      exit 0
+    fi
+    printf '<a href="/auth/login">Sign in</a>\nPORTAL_HTTP_STATUS=200\n'
+    ;;
   *) exit 93 ;;
 esac
 DOCKER
 chmod +x "$T/bin/docker"
 reset_case() {
-  rm -f "$T/"{calls,attempts,frontend,bff,fail-pull,fail-up,fail-all,no-network,no-image,bad-config}
+  rm -f "$T/"{calls,attempts,frontend,bff,homepages,broken-home,wrong-content,fail-pull,fail-up,fail-all,no-network,no-image,bad-config}
   rm -rf "$RUNTIME_DIR/customer-portal-releases"
   cat > "$CUSTOMER_PORTAL_ENV_FILE" <<'ENV'
 TENANT_BFF_TOKEN=fixture-token-never-print
+CUSTOMER_PORTAL_HOSTS=a.ruyin.work
 CUSTOMER_PORTAL_DATABASE_URL=postgresql://fixture-only
 CUSTOMER_PORTAL_REDIS_URL=redis://fixture-only
 OIDC_ISSUER=https://accounts.example.test
@@ -87,7 +106,7 @@ no_secrets() {
 }
 run_ok() { bash "$SCRIPT" "$@" > "$T/output" 2>&1 || { cat "$T/output"; exit 1; }; no_secrets; }
 run_bad() { if bash "$SCRIPT" "$@" > "$T/output" 2>&1; then echo "Expected rejection: $*" >&2; exit 1; fi; no_secrets; }
-no_mutation() { if grep -Eq ' (pull|up) ' "$T/calls" 2>/dev/null; then echo 'Unexpected service mutation' >&2; exit 1; fi; }
+no_mutation() { if grep -Eq ' (pull|up|exec) ' "$T/calls" 2>/dev/null; then echo 'Unexpected service mutation' >&2; exit 1; fi; }
 expect_pair() { [ "$(cat "$1")" = "$(printf '%s\n' "$2" "$3")" ]; }
 
 # ===========================================================================
@@ -111,6 +130,10 @@ reset_case
 sed -i '/OIDC_CLIENT_SECRET=/d' "$CUSTOMER_PORTAL_ENV_FILE"
 run_bad deploy "$f" "$b"; no_mutation
 echo 'ok - mutable or malformed references and missing secrets are rejected before pull'
+reset_case
+sed -i '/CUSTOMER_PORTAL_HOSTS=/d' "$CUSTOMER_PORTAL_ENV_FILE"
+run_bad deploy "$f" "$b"; no_mutation
+echo 'ok - deployment requires exact configured homepage hosts'
 for flag in no-network bad-config; do
   reset_case; touch "$T/$flag"; run_bad deploy "$f" "$b"; no_mutation
 done
@@ -153,6 +176,8 @@ reset_case; running_pair
 run_ok deploy "$f" "$b"
 expect_pair "$RUNTIME_DIR/customer-portal-releases/current" "$f" "$b"
 expect_pair "$RUNTIME_DIR/customer-portal-releases/previous" "$old_f" "$old_b"
+run_ok deploy "$f" "$b"
+expect_pair "$RUNTIME_DIR/customer-portal-releases/previous" "$old_f" "$old_b"
 run_ok rollback
 expect_pair "$RUNTIME_DIR/customer-portal-releases/current" "$old_f" "$old_b"
 expect_pair "$RUNTIME_DIR/customer-portal-releases/previous" "$f" "$b"
@@ -164,6 +189,28 @@ expect_pair <(tail -n 2 "$T/attempts") "$old_f" "$old_b"
 [ ! -f "$RUNTIME_DIR/customer-portal-releases/current" ]
 grep -q 'previous portal images were restored' "$T/output"
 echo 'ok - failed health gate restores the prior pair and still returns failure'
+reset_case; running_pair
+sed -i 's/^CUSTOMER_PORTAL_HOSTS=.*/CUSTOMER_PORTAL_HOSTS=a.ruyin.work,studio.ruyin.work/' "$CUSTOMER_PORTAL_ENV_FILE"
+mkdir -p "$RUNTIME_DIR/customer-portal-releases"
+printf '%s\n' "$old_f" "$old_b" > "$RUNTIME_DIR/customer-portal-releases/current"
+printf '%s\n' "$f" "$b" > "$RUNTIME_DIR/customer-portal-releases/previous"
+printf '%s Host: studio.ruyin.work\n' "$f" > "$T/broken-home"
+run_bad deploy "$f" "$b"
+grep -Fq 'Published homepage check failed for studio.ruyin.work' "$T/output"
+grep -Fq 'previous portal images were restored and verified' "$T/output"
+[ "$(wc -l < "$T/homepages")" -eq 4 ]
+grep -Fxq "$old_f Host: studio.ruyin.work" "$T/homepages"
+expect_pair "$RUNTIME_DIR/customer-portal-releases/current" "$old_f" "$old_b"
+expect_pair "$RUNTIME_DIR/customer-portal-releases/previous" "$f" "$b"
+echo 'ok - a homepage 500 on one configured host restores and verifies both prior images'
+reset_case; running_pair
+printf '%s Host: a.ruyin.work\n' "$f" > "$T/wrong-content"
+printf '%s Host: a.ruyin.work\n' "$old_f" > "$T/broken-home"
+run_bad deploy "$f" "$b"
+grep -Fq 'operator intervention is required' "$T/output"
+[ "$(wc -l < "$T/homepages")" -eq 2 ]
+[ ! -f "$RUNTIME_DIR/customer-portal-releases/current" ]
+echo 'ok - a 200 without a login page is rejected and a broken recovery is reported'
 reset_case; running_pair; touch "$T/fail-all"
 run_bad deploy "$f" "$b"
 grep -q 'operator intervention is required' "$T/output"

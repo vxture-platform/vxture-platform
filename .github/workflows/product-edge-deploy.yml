@@ -66,6 +66,7 @@ jobs:
             --status success --json databaseId --jq 'length > 0' | grep -Fx true
           mkdir -p edge-candidate
           cp deploy/compose.product-edge.yml edge-candidate/compose.yml
+          cp deploy/scripts/lib/product-edge-verify.sh edge-candidate/
           printf 'PRODUCT_EDGE_CONTROLLER_IMAGE=%s\nPRODUCT_EDGE_NODE_IMAGE=%s\nPRODUCT_EDGE_TRAEFIK_IMAGE=%s\n' \
             "$CONTROLLER_IMAGE" "$NODE_IMAGE" "$TRAEFIK_IMAGE" > edge-candidate/images.env
       - name: Join tailnet
@@ -101,34 +102,43 @@ jobs:
           script: |
             set -eu
             test "$(hostname -s)" = vx-worker-01
-            stage="/tmp/vxture-product-edge-$EDGE_RUN_ID/edge-candidate"
             release="/srv/vxture/runtime/product-edge-releases/$EDGE_SHA-$EDGE_RUN_ID"
-            runtime=/srv/vxture/runtime/product-edge.env
-            sudo test -f "$runtime"
-            # Dedicated role, policy and trusted proxies must have been approved beforehand.
-            sudo test "$(sudo stat -c %U "$runtime")" = root
-            sudo test "$(sudo stat -c %a "$runtime")" = 600
-            test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 524288
-            sudo install -d -m 0700 "$release"
-            sudo install -m 0600 "$stage/images.env" "$release/images.env"
-            sudo install -m 0644 "$stage/compose.yml" "$release/compose.yml"
             registry_dir="$release/registry-auth"
-            sudo mkdir -m 0700 "$registry_dir"
-            compose() {
-              sudo docker --config "$registry_dir" compose --env-file "$runtime" --env-file "$release/images.env" -f "$release/compose.yml" "$@"
-            }
-            previous="$(sudo readlink -f /srv/vxture/runtime/product-edge-current || true)"
-            restore() {
-              if [ -n "$previous" ] && sudo test -f "$previous/compose.yml"; then
-                sudo docker --config "$registry_dir" compose --env-file "$runtime" --env-file "$previous/images.env" -f "$previous/compose.yml" up -d --no-build
-              else
-                compose stop product-edge-controller product-router
-              fi
-            }
+            sudo install -d -m 0700 "$release" "$registry_dir"
             cleanup_registry() {
               sudo docker --config "$registry_dir" logout ghcr.io >/dev/null 2>&1 || true
               sudo rm -f -- "$registry_dir/config.json"
               sudo rmdir -- "$registry_dir"
+            }
+            trap cleanup_registry EXIT
+            printf '%s\n' "$EDGE_REGISTRY_TOKEN" | sudo docker --config "$registry_dir" login ghcr.io -u "$EDGE_REGISTRY_USER" --password-stdin
+            unset EDGE_REGISTRY_TOKEN
+            sudo bash -seu -- "$EDGE_SHA" "$EDGE_RUN_ID" <<'EDGE_SCRIPT'
+            EDGE_SHA="$1"
+            EDGE_RUN_ID="$2"
+            stage="/tmp/vxture-product-edge-$EDGE_RUN_ID/edge-candidate"
+            release="/srv/vxture/runtime/product-edge-releases/$EDGE_SHA-$EDGE_RUN_ID"
+            runtime=/srv/vxture/runtime/product-edge.env
+            . "$stage/product-edge-verify.sh"
+            product_edge_release_lock /srv/vxture/runtime
+            test -f "$runtime"
+            # Dedicated role, policy and trusted proxies must have been approved beforehand.
+            test "$(stat -c %U "$runtime")" = root
+            test "$(stat -c %a "$runtime")" = 600
+            test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -ge 524288
+            install -m 0600 "$stage/images.env" "$release/images.env"
+            install -m 0644 "$stage/compose.yml" "$release/compose.yml"
+            registry_dir="$release/registry-auth"
+            compose() {
+              docker --config "$registry_dir" compose --env-file "$runtime" --env-file "$release/images.env" -f "$release/compose.yml" "$@"
+            }
+            previous="$(readlink -f /srv/vxture/runtime/product-edge-current || true)"
+            restore() {
+              if [ -n "$previous" ] && test -f "$previous/compose.yml"; then
+                docker --config "$registry_dir" compose --env-file "$runtime" --env-file "$previous/images.env" -f "$previous/compose.yml" up -d --no-build
+              else
+                compose stop product-edge-controller product-router
+              fi
             }
             restore_required=0
             finish() {
@@ -137,26 +147,24 @@ jobs:
               if [ "$restore_required" = 1 ]; then
                 restore || printf 'Gateway restore failed; operator review required.\n' >&2
               fi
-              if ! cleanup_registry; then result=1; fi
               exit "$result"
             }
             trap finish EXIT
-            printf '%s' "$EDGE_REGISTRY_TOKEN" | sudo docker --config "$registry_dir" login ghcr.io -u "$EDGE_REGISTRY_USER" --password-stdin
-            unset EDGE_REGISTRY_TOKEN
             compose config -q
             compose pull
-            controller="$(sudo sed -n 's/^PRODUCT_EDGE_CONTROLLER_IMAGE=//p' "$release/images.env")"
-            test "$(sudo docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$controller")" = "$EDGE_SHA"
+            controller="$(sed -n 's/^PRODUCT_EDGE_CONTROLLER_IMAGE=//p' "$release/images.env")"
+            test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$controller")" = "$EDGE_SHA"
             restore_required=1
             compose up -d --no-build
             verified=0
             for attempt in $(seq 1 20); do
-              if sudo docker exec vx-product-edge-controller node /app/reconcile.mjs --verify; then verified=1; break; fi
+              if product_edge_verify_release /srv/vxture/runtime "$release"; then verified=1; break; fi
               sleep 2
             done
             test "$verified" = 1
-            sudo ln -s "$release" /srv/vxture/runtime/product-edge-current.next
-            sudo mv -Tf /srv/vxture/runtime/product-edge-current.next /srv/vxture/runtime/product-edge-current
+            ln -s "$release" /srv/vxture/runtime/product-edge-current.next
+            mv -Tf /srv/vxture/runtime/product-edge-current.next /srv/vxture/runtime/product-edge-current
             restore_required=0
-            sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' vx-product-router vx-product-edge-controller
+            docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' vx-product-router vx-product-edge-controller
             printf 'Gateway prepared; Nginx was not changed or reloaded.\n'
+            EDGE_SCRIPT

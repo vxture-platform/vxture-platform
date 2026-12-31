@@ -385,6 +385,7 @@ Workbench 使用 `bff/workbench-bff`、`@vxture/bff-workbench`、`platform_bff-w
 - 配置模板见 `deploy/.env.customer-portal.example`。镜像使用 `TENANT_BFF_IMAGE`，前端与 BFF 共用 `TENANT_BFF_TOKEN`；Compose 为前端注入 `TENANT_BFF_URL`，为 BFF 注入 `TENANT_BFF_PORT`。必填项缺失即启动失败，不读取兼容别名。
 - 专属工作流 `customer-portal-build.yml` 产出 `customer_portal_frontend` 与 `platform_bff-tenant`；Compose 和 `36-deploy-customer-portal.sh` 管理这一对镜像。新 BFF 不加入平台主镜像发布集合。
 - 发布前须同时准备新前端、新 BFF 与上述配置文件，执行脚本的 `check`；nginx 同步也须读取同一配置源。`check`、部署及回退均拒绝非 `platform_bff-tenant` 仓库的 BFF 镜像；已有容器的 BFF 镜像也必须通过校验后才能进入托管升级。跨命名版本迁移须单独制定切换方案，不能将新配置与其他身份的旧镜像混用。
+- 发布和回退使用专属配置的 `CUSTOMER_PORTAL_HOSTS`。容器健康以后，以每个配置域名的 Host 请求本机前端首页，要求 HTTP 200 和登录入口实际渲染。检查通过才登记新镜像对。候选首页失败时，恢复切换前的一对镜像，再用同一组域名检查容器与首页。恢复检查失败则报告需要人工介入。公开域名的 TLS、登录回跳和工作区访问仍按独立发布验收执行。
 - 回退仅在使用该配置契约的一对不可变镜像之间执行。不会还原旧配置/旧秘密，也不回退数据库迁移。
 - OIDC client、Cookie、Redis key、HTTP 头和 `svc_customer_portal` 等仍标识客户门户业务契约；业务数据库和 Redis 连接变量也沿用 `CUSTOMER_PORTAL_DATABASE_URL`、`CUSTOMER_PORTAL_REDIS_URL`。它们不作为 BFF 包、目录或镜像名。
 

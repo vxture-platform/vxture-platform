@@ -58,7 +58,7 @@ jobs:
           key: ${{ secrets.DEPLOY_HOST_SSH_KEY }}
           passphrase: ${{ secrets.DEPLOY_HOST_SSH_KEY_PASSPHRASE }}
           fingerprint: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          source: deploy/nginx/sites-enabled/registered-ruyin-products.conf,deploy/nginx/conf.d/05-agent-upstream.conf,deploy/nginx/templates/agents.vhost.template,deploy/nginx/sites-enabled/arda.vxture.com.conf,deploy/nginx/sites-enabled/karda.vxture.com.conf,deploy/nginx/sites-enabled/beta-vxtpl.vxture.com.conf
+          source: deploy/scripts/lib/product-edge-verify.sh,deploy/nginx/sites-enabled/registered-ruyin-products.conf,deploy/nginx/conf.d/05-agent-upstream.conf,deploy/nginx/templates/agents.vhost.template,deploy/nginx/sites-enabled/arda.vxture.com.conf,deploy/nginx/sites-enabled/karda.vxture.com.conf,deploy/nginx/sites-enabled/beta-vxtpl.vxture.com.conf
           target: /tmp/vxture-edge-${{ github.run_id }}
       - name: Install with syntax validation and rollback
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
@@ -75,50 +75,57 @@ jobs:
           script: |
             set -eu
             test "$(hostname -s)" = vx-worker-01
-            stage="/tmp/vxture-edge-$EDGE_RUN_ID"
-            root=/srv/vxture/data/nginx/conf
-            # Verify the prepared provider before touching any live ingress bytes.
-            sudo docker exec vx-product-edge-controller node /app/reconcile.mjs --verify
             # Existing beta vhosts still use the enrolled worker placeholder.
             set -a
             . /srv/vxture/runtime/.env
             set +a
             test -n "${VX_WORKER02_TAILNET_IP:-}"
+            sudo bash -seu -- "$EDGE_RUN_ID" "$EDGE_SHA" "$VX_WORKER02_TAILNET_IP" <<'EDGE_SCRIPT'
+            EDGE_RUN_ID="$1"
+            EDGE_SHA="$2"
+            export VX_WORKER02_TAILNET_IP="$3"
+            stage="/tmp/vxture-edge-$EDGE_RUN_ID"
+            root=/srv/vxture/data/nginx/conf
+            . "$stage/deploy/scripts/lib/product-edge-verify.sh"
+            product_edge_release_lock /srv/vxture/runtime
+            # Verify the prepared provider before touching any live ingress bytes.
+            product_edge_verify_current /srv/vxture/runtime
             files="conf.d/05-agent-upstream.conf conf.d/agents-upstream.map conf.d/product-edge-mode.active.inc sites-enabled/registered-ruyin-products.conf sites-enabled/agents.conf"
             files="$files sites-enabled/arda.vxture.com.conf sites-enabled/karda.vxture.com.conf sites-enabled/beta-vxtpl.vxture.com.conf"
             for mode in "$root/conf.d/"product-edge-mode.*.inc; do
               [ ! -e "$mode" ] || files="$files conf.d/$(basename "$mode")"
             done
             for file in $files; do
-              sudo mkdir -p "$stage/backup/$(dirname "$file")"
-              if sudo test -f "$root/$file"; then sudo cp -a "$root/$file" "$stage/backup/$file"; fi
+              mkdir -p "$stage/backup/$(dirname "$file")"
+              if test -f "$root/$file"; then cp -a "$root/$file" "$stage/backup/$file"; fi
             done
             rollback() {
               for file in $files; do
-                if sudo test -f "$stage/backup/$file"; then
-                  sudo cp -a "$stage/backup/$file" "$root/$file"
+                if test -f "$stage/backup/$file"; then
+                  cp -a "$stage/backup/$file" "$root/$file"
                 else
-                  sudo rm -f -- "$root/$file"
+                  rm -f -- "$root/$file"
                 fi
               done
-              sudo docker exec vxture-nginx nginx -t && sudo docker exec vxture-nginx nginx -s reload || true
+              docker exec vxture-nginx nginx -t && docker exec vxture-nginx nginx -s reload || true
             }
             trap 'rollback' EXIT
-            sudo install -m 0644 "$stage/deploy/nginx/conf.d/05-agent-upstream.conf" "$root/conf.d/05-agent-upstream.conf"
-            sudo install -m 0644 "$stage/deploy/nginx/sites-enabled/registered-ruyin-products.conf" "$root/sites-enabled/registered-ruyin-products.conf"
-            sudo install -m 0644 "$stage/deploy/nginx/templates/agents.vhost.template" "$root/sites-enabled/agents.conf"
+            install -m 0644 "$stage/deploy/nginx/conf.d/05-agent-upstream.conf" "$root/conf.d/05-agent-upstream.conf"
+            install -m 0644 "$stage/deploy/nginx/sites-enabled/registered-ruyin-products.conf" "$root/sites-enabled/registered-ruyin-products.conf"
+            install -m 0644 "$stage/deploy/nginx/templates/agents.vhost.template" "$root/sites-enabled/agents.conf"
             # There is one live path. Rollback restores the saved release files.
-            sudo rm -f -- "$root/conf.d/agents-upstream.map"
+            rm -f -- "$root/conf.d/agents-upstream.map"
             for retired_mode in "$root/conf.d/"product-edge-mode.*.inc; do
-              [ ! -e "$retired_mode" ] || sudo rm -f -- "$retired_mode"
+              [ ! -e "$retired_mode" ] || rm -f -- "$retired_mode"
             done
             for name in arda karda beta-vxtpl; do
               envsubst '${VX_WORKER02_TAILNET_IP}' < "$stage/deploy/nginx/sites-enabled/$name.vxture.com.conf" > "$stage/$name.rendered.conf"
-              sudo install -m 0644 "$stage/$name.rendered.conf" "$root/sites-enabled/$name.vxture.com.conf"
+              install -m 0644 "$stage/$name.rendered.conf" "$root/sites-enabled/$name.vxture.com.conf"
             done
-            sudo docker exec vxture-nginx nginx -t
-            sudo docker exec vxture-nginx nginx -s reload
-            printf '%s\n' "$EDGE_SHA" | sudo tee /srv/vxture/runtime/product-edge-revision >/dev/null
+            docker exec vxture-nginx nginx -t
+            docker exec vxture-nginx nginx -s reload
+            printf '%s\n' "$EDGE_SHA" | tee /srv/vxture/runtime/product-edge-revision >/dev/null
             trap - EXIT
             # Keep the reviewed candidate and backup for an explicit rollback.
             printf 'Saved edge source revision %s; runtime reconciliation is a separate observation.\n' "$EDGE_SHA"
+            EDGE_SCRIPT

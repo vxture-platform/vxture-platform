@@ -12,7 +12,11 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
-import { reconcileOnce, atomicJson } from "./reconcile.mjs";
+import {
+  reconcileOnce,
+  atomicJson,
+  verifyAppliedRoutes,
+} from "./reconcile.mjs";
 import { compileSnapshot } from "./route-snapshot.mjs";
 // ============================================================================
 // Edge contract and behavior
@@ -146,6 +150,113 @@ test("applies full snapshot, confirms provider and reports independent probe", a
     );
     assert.equal(good.revision, "2");
   }));
+
+// ============================================================================
+// Release verification reads the route evidence and never contacts the origin.
+// ============================================================================
+function verifierClient({ heartbeatAt = new Date(), digest, disabled } = {}) {
+  const snapshot = { ...fixture(), enabled: !disabled };
+  const compiled = compileSnapshot(snapshot);
+  return {
+    connect: async () => {},
+    query: async (statement) => {
+      assert.match(statement, /^SELECT /);
+      if (statement.includes("read_edge_snapshot"))
+        return { rows: [{ snapshot }] };
+      return {
+        rows: [
+          {
+            applied_revision: compiled.revision,
+            applied_digest: digest ?? compiled.digest,
+            status: "applied",
+            heartbeat_at: heartbeatAt,
+          },
+        ],
+      };
+    },
+  };
+}
+
+test("release verification confirms the provider and reports timings without an upstream probe", async () =>
+  harness(async (h) => {
+    await reconcileOnce(h.client, h.options);
+    const probes = h.probes();
+    const result = await verifyAppliedRoutes(verifierClient(), h.options);
+    assert.equal(result.ok, true);
+    assert.equal(result.scope, "local_node_provider");
+    assert.equal(result.revision, "2");
+    assert.deepEqual(Object.keys(result.stagesMs), [
+      "database_connect",
+      "snapshot_read",
+      "snapshot_compile",
+      "node_heartbeat",
+      "provider_configuration",
+    ]);
+    assert.equal(h.probes(), probes);
+  }));
+
+test("release verification rejects stale or mismatched database evidence before contacting the provider", async () => {
+  const options = { nodeId: "test-node", controlUrl: "http://127.0.0.1:0" };
+  for (const evidence of [
+    { heartbeatAt: new Date(Date.now() - 31000) },
+    { digest: "wrong" },
+  ]) {
+    const result = await verifyAppliedRoutes(verifierClient(evidence), options);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "EDGE_NODE_NOT_CURRENT");
+    assert.equal(result.stage, "node_heartbeat");
+    assert.equal("provider_configuration" in result.stagesMs, false);
+  }
+  const disabled = await verifyAppliedRoutes(
+    verifierClient({ disabled: true }),
+    options,
+  );
+  assert.equal(disabled.code, "EDGE_RECONCILIATION_DISABLED");
+  assert.equal(disabled.stage, "snapshot_read");
+});
+
+test("release verification distinguishes provider mismatch, timeout, and connection failure", async () =>
+  harness(async (h) => {
+    h.setRaw({ routers: {}, services: {} });
+    const result = await verifyAppliedRoutes(verifierClient(), h.options);
+    assert.equal(result.stage, "provider_configuration");
+    assert.equal(result.code, "EDGE_PROVIDER_NOT_APPLIED");
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write("{");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const slow = await verifyAppliedRoutes(verifierClient(), {
+        ...h.options,
+        controlUrl: "http://127.0.0.1:" + server.address().port,
+      });
+      assert.equal(slow.stage, "provider_configuration");
+      assert.equal(slow.code, "EDGE_PROVIDER_TIMEOUT");
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    const unreachable = await verifyAppliedRoutes(verifierClient(), {
+      ...h.options,
+      controlUrl: "http://127.0.0.1:0",
+    });
+    assert.equal(unreachable.code, "EDGE_PROVIDER_UNAVAILABLE");
+  }));
+
+test("release verification omits sensitive driver error details", async () => {
+  const result = await verifyAppliedRoutes(
+    {
+      async connect() {
+        throw new Error("driver error with private endpoint and credentials");
+      },
+    },
+    { nodeId: "test-node", controlUrl: "http://127.0.0.1:0" },
+  );
+  assert.equal(result.code, "EDGE_SOURCE_UNAVAILABLE");
+  assert.equal(result.stage, "database_connect");
+  assert.doesNotMatch(JSON.stringify(result), /private|credentials/);
+});
 test("source outage leaves the last loaded file unchanged", async () =>
   harness(async (h) => {
     await reconcileOnce(h.client, h.options);

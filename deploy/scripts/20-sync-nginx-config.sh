@@ -19,6 +19,7 @@ COMPOSE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$COMPOSE_DIR/scripts/lib/env-values.sh"
 . "$COMPOSE_DIR/scripts/lib/site-takeover.sh"
 . "$COMPOSE_DIR/scripts/lib/nginx-idp-port.sh"
+. "$COMPOSE_DIR/scripts/lib/product-edge-verify.sh"
 load_compose_env
 load_workbench_desktop_env
 validate_workbench_desktop_runtime "$COMPOSE_DIR"
@@ -38,7 +39,8 @@ fi
 
 # Single-path ingress requires a verified, pre-provisioned gateway before writes.
 # A missing gateway must stop deployment instead of installing a static fallback.
-docker exec vx-product-edge-controller node /app/reconcile.mjs --verify
+product_edge_release_lock "$COMPOSE_ENV_RUNTIME_DIR"
+product_edge_verify_current "$COMPOSE_ENV_RUNTIME_DIR"
 
 echo "==> 同步 Nginx 配置：$SRC → $DST"
 mkdir -p "$DST/conf.d" "$DST/sites-enabled" "$DST/snippets"

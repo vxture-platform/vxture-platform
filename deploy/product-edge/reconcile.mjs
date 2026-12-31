@@ -177,30 +177,39 @@ export async function reconcileOnce(client, options) {
 }
 
 // ============================================================================
-// Bounded polling; a database outage never rewrites an existing routing file.
+// Read-only release verification with independent evidence for each stage.
 // ============================================================================
-/** @returns {Promise<void>} Runs until a shutdown signal; no HTTP management listener. */
-export async function main() {
-  const { Client } = await import("pg");
-  if (process.argv.includes("--verify")) {
-    const client = new Client({
-      connectionString: process.env.DATABASE_URL,
-      connectionTimeoutMillis: 3000,
-      query_timeout: 5000,
-    });
+/** Verify the current registry, node report and applied proxy configuration. */
+export async function verifyAppliedRoutes(client, { nodeId, controlUrl }) {
+  const stagesMs = {};
+  let stage;
+  let compiled;
+  const timed = async (name, action) => {
+    stage = name;
+    const started = performance.now();
     try {
-      await client.connect();
-      const source = (
-        await client.query("SELECT product.read_edge_snapshot() AS snapshot")
-      ).rows[0]?.snapshot;
-      if (!source?.enabled) throw new Error("EDGE_RECONCILIATION_DISABLED");
-      const compiled = compileSnapshot(source);
-      const node = (
-        await client.query(
-          "SELECT applied_revision::text,applied_digest,status,heartbeat_at FROM product.edge_route_nodes WHERE node_id=$1 AND enabled",
-          [process.env.EDGE_NODE_ID],
-        )
-      ).rows[0];
+      return await action();
+    } finally {
+      stagesMs[name] = Math.round(performance.now() - started);
+    }
+  };
+  try {
+    await timed("database_connect", () => client.connect());
+    const source = await timed("snapshot_read", async () => {
+      const result = await client.query(
+        "SELECT product.read_edge_snapshot() AS snapshot",
+      );
+      if (!result.rows[0]?.snapshot?.enabled)
+        throw new Error("EDGE_RECONCILIATION_DISABLED");
+      return result.rows[0].snapshot;
+    });
+    compiled = await timed("snapshot_compile", () => compileSnapshot(source));
+    await timed("node_heartbeat", async () => {
+      const { rows } = await client.query(
+        "SELECT applied_revision::text,applied_digest,status,heartbeat_at FROM product.edge_route_nodes WHERE node_id=$1 AND enabled",
+        [nodeId],
+      );
+      const node = rows[0];
       if (
         !node ||
         node.status !== "applied" ||
@@ -210,23 +219,91 @@ export async function main() {
         Date.now() - node.heartbeat_at.getTime() > 30000
       )
         throw new Error("EDGE_NODE_NOT_CURRENT");
-      const response = await fetch(
-        (process.env.EDGE_CONTROL_URL ?? "http://product-router:8080") +
-          "/api/rawdata",
-        { signal: AbortSignal.timeout(3000) },
-      );
-      if (!response.ok || !providerMatches(await response.json(), compiled))
+    });
+    await timed("provider_configuration", async () => {
+      const response = await fetch(controlUrl + "/api/rawdata", {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
         throw new Error("EDGE_PROVIDER_NOT_APPLIED");
-      console.log(
+      }
+      if (!providerMatches(await response.json(), compiled))
+        throw new Error("EDGE_PROVIDER_NOT_APPLIED");
+    });
+  } catch (error) {
+    const known = [
+      "EDGE_RECONCILIATION_DISABLED",
+      "EDGE_SNAPSHOT_INVALID",
+      "EDGE_ROUTE_POLICY_DENIED",
+      "EDGE_NODE_NOT_CURRENT",
+      "EDGE_PROVIDER_NOT_APPLIED",
+    ];
+    let code = error.message;
+    if (!known.includes(code)) {
+      code = "EDGE_SOURCE_UNAVAILABLE";
+      if (stage === "snapshot_compile") code = "EDGE_SNAPSHOT_INVALID";
+      if (stage === "provider_configuration")
+        code =
+          error.name === "TimeoutError"
+            ? "EDGE_PROVIDER_TIMEOUT"
+            : "EDGE_PROVIDER_UNAVAILABLE";
+    }
+    return { ok: false, code, stage, stagesMs };
+  }
+  return {
+    ok: true,
+    revision: compiled.revision,
+    digest: compiled.digest,
+    scope: "local_node_provider",
+    stagesMs,
+  };
+}
+
+// ============================================================================
+// Bounded polling; a database outage never rewrites an existing routing file.
+// ============================================================================
+/** @returns {Promise<void>} Performs a release check or runs until shutdown. */
+export async function main() {
+  const { Client } = await import("pg");
+  if (process.argv.includes("--verify")) {
+    const { DATABASE_URL, EDGE_NODE_ID } = process.env;
+    let client;
+    try {
+      if (!DATABASE_URL || !EDGE_NODE_ID)
+        throw new Error("Missing configuration");
+      client = new Client({
+        connectionString: DATABASE_URL,
+        connectionTimeoutMillis: 3000,
+        query_timeout: 5000,
+        options: "-c default_transaction_read_only=on",
+        application_name: "product-edge-verify",
+      });
+    } catch {
+      console.error(
         JSON.stringify({
-          revision: compiled.revision,
-          digest: compiled.digest,
-          scope: "local_node_provider",
+          ok: false,
+          code: "EDGE_CONFIG_REQUIRED",
+          stage: "database_config",
         }),
       );
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const result = await verifyAppliedRoutes(client, {
+        nodeId: EDGE_NODE_ID,
+        controlUrl:
+          process.env.EDGE_CONTROL_URL ?? "http://product-router:8080",
+      });
+      if (result.ok) console.log(JSON.stringify(result));
+      else {
+        console.error(JSON.stringify(result));
+        process.exitCode = 1;
+      }
       return;
     } finally {
-      await client.end();
+      await client.end().catch(() => {});
     }
   }
   const stateDir = process.env.EDGE_STATE_DIR ?? "/state";
