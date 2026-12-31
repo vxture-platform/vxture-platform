@@ -337,8 +337,8 @@
   filter: brightness(1.1);
 }
 .embodied-sign-in:focus-visible {
-  outline: 2px solid var(--portal-brand);
-  outline-offset: 3px;
+  outline: calc(var(--vx-spacing) * 0.5) solid var(--portal-brand);
+  outline-offset: calc(var(--vx-spacing) * 0.75);
 }
 .embodied-access-note {
   display: flex;

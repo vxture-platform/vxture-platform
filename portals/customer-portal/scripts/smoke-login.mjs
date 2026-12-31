@@ -22,7 +22,7 @@ const brand = {
   name: "Smoke Portal",
   title: "Registered portal smoke test",
   subtitle: "Customer Portal release verification",
-  brandColor: "#14532d",
+  brandColor: "var(--vx-color-brand-700)",
   appearance: "light",
   density: "comfortable",
   logo: null,
