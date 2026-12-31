@@ -16,6 +16,21 @@ import { setupOpenApi } from "@vxture/core-config/openapi";
 import { AllExceptionsFilter } from "./filters/all-exceptions.filter";
 
 async function bootstrap() {
+  if (process.argv[2] === "usage-rollup-repair") {
+    Logger.overrideLogger(["error"]);
+    const { runUsageRollupRepair } = await import("./jobs/usage-rollup-repair");
+    try {
+      const result = await runUsageRollupRepair(process.argv.slice(3));
+      console.log(JSON.stringify(result));
+    } catch (error) {
+      Logger.error(
+        error instanceof Error ? error.message : "Usage rollup repair failed",
+        "UsageRollupRepair",
+      );
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (process.argv[2] === "usage-rollup-worker") {
     const { runUsageRollupWorker } = await import("./jobs/usage-rollup.worker");
     const controller = new AbortController();

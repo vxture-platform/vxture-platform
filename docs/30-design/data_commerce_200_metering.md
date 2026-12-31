@@ -345,11 +345,13 @@ Console 用量分析 `GET /api/usage/analytics` 直接读取原始事件，用�
 | 月   | UTC 当前月及此前两个月     |
 | 年   | UTC 当前年及上一年         |
 
-计量域负责根据原始分区与上游留存量确定补算范围，平台运维负责确认作业心跳、故障窗口和运行。漏跑跨出自动重算窗口时，先核查源数据仍覆盖缺口，再以固定范围在隔离库验证补算，生产执行单独登记和验收。测试在新增事件提交后人为阻塞年表写入，验证其余四级也回滚，恢复运行后五级与原始用量合计一致，且重跑不多算。双实例回归在两个执行者等待事务锁期间提交新事件，验证两者结束后五级都保留新合计。[汇总真库回归](../../services/commerce/subscription/src/repository/pg-usage-rollup.repository.itest.spec.ts)
+计量域负责补算范围与五级数据的正确性。平台运维负责确认作业心跳、缺口与执行。超出 26 小时且仍在 35 天 UTC 日重算范围内，可用 Platform API 镜像的一次性命令 `usage-rollup-repair`。输入为完整 UTC 小时的半开区间，默认只读预览。命令检查每个涉及的原始用量月份分区，以及是否存在失去原始来源的小时汇总。应用时与常驻汇总共享事务锁，从源账本重算指定小时，再按完整 UTC 日、ISO 周、月、年重算受影响的周期。任一层失败会回滚，值已追平时重跑零更新。 [真库回归](../../services/commerce/subscription/src/repository/pg-usage-rollup.repository.itest.spec.ts) · [运维入口](../50-deployment/09-deployment-scripts.md#用量汇总补算)
+
+更早的缺口先核对可恢复的原始事件与分池扣减、整周和整月的天表、整年的月表。删档预演表明，仍参与重算的半周、半月和半年数据会覆写原总量。普通用量分区仍有分池明细及运营结算的复合外键。Token 的既有回执由幂等记录保存，但原始明细脱挂后不再通过在线父表查询。生产留存需完成归档查询、外键对账和恢复预演。
 
 ### 五级汇总独立调度
 
-五级投影的计算和事务归计量域。生产默认由 Platform API 调度。独立运行时，两端设置 `USAGE_ROLLUP_SCHEDULER=worker`，Platform API 取消这一项调度，保留 HTTP、其他作业和告警。独立进程从同一 Platform API 镜像以 `node main.cjs usage-rollup-worker` 启动，仅接入 `USAGE_ROLLUP_DATABASE_URL` 所指数据库，使用 `svc_usage_rollup`，启动前检查实际登录身份和心跳权限。
+五级投影的计算和事务归计量域。生产主栈已由独立 worker 调度五级汇总。切换时，两端设置 `USAGE_ROLLUP_SCHEDULER=worker`，Platform API 取消这一项调度，保留 HTTP、其他作业和告警。独立进程从同一 Platform API 镜像以 `node main.cjs usage-rollup-worker` 启动，仅接入 `USAGE_ROLLUP_DATABASE_URL` 所指数据库，使用 `svc_usage_rollup`，启动前检查实际登录身份和心跳权限。
 
 开通域继续保存作业心跳。独立进程调用 `metering.start_usage_rollup_run(integer)` 和 `metering.finish_usage_rollup_run(timestamptz, integer, integer, text)`，两者固定作用于 `usage-rollup` 行。计量角色无需心跳表权限，Opera 继续通过只读连接查看，告警沿用现有失败与静默判定。默认五分钟一轮，静默阈值为十五分钟，监控器重启后的十分钟宽限期适用。
 
